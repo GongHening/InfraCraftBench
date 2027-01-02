@@ -6,6 +6,7 @@ from contextlib import redirect_stdout
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import shutil
 import tempfile
@@ -189,7 +190,81 @@ class BuildTrialTests(unittest.TestCase):
             self.assertFalse((out / "result.json").exists())
 
 
+class PairTests(unittest.TestCase):
+    def concurrency(self, path, side, gib):
+        args = SimpleNamespace(out=path, bootstrap=False, regional_only=False)
+        with patch.dict(os.environ, ICB_PAIR_SIDE=side, ICB_PAIR_DIR=str(path)), \
+                patch("regional.os.sched_getaffinity", create=True, return_value=set(range(36))), \
+                patch("regional.shutil.disk_usage", return_value=SimpleNamespace(free=gib * 1024**3)):
+            return regional.case_concurrency(args)
+
+    def test_more_space_must_not_increase_reference_parallelism(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            self.assertEqual(self.concurrency(path, "submission", 59), 2)
+            self.assertEqual(self.concurrency(path, "reference", 61), 2)
+            self.assertEqual(self.concurrency(path, "reference", 61), 2)
+
+    def test_insufficient_capacity_invalidates_reference(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            self.assertEqual(self.concurrency(path, "submission", 61), 3)
+            with self.assertRaises(regional.Unprepared):
+                self.concurrency(path, "reference", 59)
+            self.assertEqual(self.concurrency(path, "reference", 60), 3)
+
+    def test_paired_inputs_do_not_depend_on_client_interleaving(self):
+        from private_draw import private_rng
+        from simaccel import device_salt
+
+        def inputs(pair, side):
+            serving = Serving(SimpleNamespace(seed=11, family="partition", client=Mock(), sink=Mock()))
+            if side == "reference":
+                serving.region = serving.region[::-1]
+            streams = {"east": [], "west": []}
+            serving.request = lambda index, *args, fixed, original, **kw: streams[fixed].append((index, original))
+            plan = dict(tenant="delta", content_bytes=7, hot_region_index=serving.region.index("west"), overlap_pairs=4)
+            with patch.dict(os.environ, ICB_PAIR_SIDE=side, ICB_PAIR_SEED=pair):
+                for after in (False, True):
+                    serving.quota_round(plan, after_promotion=after)
+                return (device_salt("partition", 11), streams, private_rng("recovery/kill/0").uniform(.2, 2))
+
+        submission = inputs("first", "submission")
+        self.assertEqual(submission, inputs("first", "reference"))
+        other = inputs("second", "submission")
+        self.assertTrue(all(a != b for a, b in zip(submission, other)))
+        with patch.dict(os.environ, ICB_PAIR_SEED="first"):
+            self.assertNotEqual(device_salt("upgrade", 11), submission[0])
+            self.assertNotEqual(device_salt("partition", 12), submission[0])
+
+
 class TrafficTests(unittest.TestCase):
+    def test_first_write_is_independent_of_snapshot_and_blackout(self):
+        case = regional.Case.__new__(regional.Case)
+        case.steps, case.sink = {}, Mock()
+        started = threading.Event()
+        case.role = lambda *args: True
+        case.write = lambda *args: (started.set() or {"status": 200}, b"")
+        case.snapshot = lambda *args: self.assertTrue(started.wait(2))
+
+        def paused(*args, **kwargs):
+            self.assertTrue(started.wait(2))
+            return {"transport": "timeout"}, b""
+
+        case.read = paused
+        case.promotion(blackout=True)
+        self.assertEqual(case.steps["survivor-write"], "PASS")
+
+    def test_transient_refusal_does_not_reuse_the_refused_object_key(self):
+        case = regional.Case.__new__(regional.Case)
+        case.promotion_deadline = regional.time.monotonic() + 180
+        case.write = Mock(side_effect=[({"status": 421}, b""), ({"status": 200}, b"")])
+        with patch.object(regional.time, "sleep"):
+            case.survivor_write()
+        first, second = case.write.call_args_list
+        self.assertNotEqual(first.args[1], second.args[1])
+        self.assertEqual(case.survivor_key, second.args[1])
+
     def test_failover_window_tracks_real_sends_from_first_cut(self):
         loss = 100 * NS
         rows = [None] + [{"scheduled_ns": loss + s * NS} for s in (29, 30, 31, 150, 151)]
@@ -397,11 +472,13 @@ class TrafficTests(unittest.TestCase):
                 release.set()
 
         stop.wait.side_effect = tick
-        case = SimpleNamespace(write=lambda *args: writes.append(args), serving=SimpleNamespace(burst=burst), diagnostics={})
+        case = SimpleNamespace(write=lambda *args: writes.append(args), serving=SimpleNamespace(burst=burst),
+                               sink=Mock(), diagnostics={})
         regional.Case.transfer_traffic(case, stop)
         self.assertEqual(sum(calls), 72)
         self.assertEqual(case.diagnostics["transfer-live"], {"planned": 96, "sent": 66, "saturated": 24,
-                                                            "no_target": 6, "no_route": 0, "complete": True})
+                                                            "no_target": 6, "no_route": 0, "complete": False,
+                                                            "selection_failure_fraction": 6 / 72})
         self.assertEqual(len({key for _, key, _ in writes}), 48)
 
     def test_no_route_does_not_invent_an_observation(self):
@@ -445,12 +522,15 @@ class TrafficTests(unittest.TestCase):
         case.pointers.scan("west", "alpha", [])
         self.assertIn("/api/v1/registry/aliases/prod-small", polls)
 
-    def test_real_switchover_window_and_minima(self):
+    @patch("serving.verify_outputs")
+    def test_real_switchover_window_and_minima(self, verify):
         start, end = 5 * NS, 16 * NS
         records = {i: dict(send_ns=start + i, status=200) for i in range(50)}
         records["timeout"] = dict(transport="timeout", status=None)
         e = SimpleNamespace(http=lambda c, k: records[k], ok=lambda r: r["status"] == 200)
         c = dict(switchovers=[dict(kind="planned")], writes=[dict(http_id=i) for i in range(40)],
+                 transfer_ticks=[dict(label="transfer-live", at_ns=start, planned=60, sent=50,
+                                      saturated=0, no_route=8, no_target=2)],
                  requests=[dict(kind="route", scheduled_ns=start + i,
                                 attempt_http_ids=["timeout"]) for i in range(50)],
                  alias_polls=[dict(region=r, http_id=i) for i in range(5) for r in regional.REGIONS])
@@ -463,7 +543,14 @@ class TrafficTests(unittest.TestCase):
                 request["attempt_http_ids"] = [0]
             self.assertEqual(reduce(switchover_continuity, e, c)["status"], "FAIL")
             c["requests"][10]["attempt_http_ids"] = [0]
-            self.assertEqual(reduce(switchover_continuity, e, c)["detail"]["success"], .8)
+            detail = reduce(switchover_continuity, e, c)["detail"]
+            self.assertEqual((detail["success"], detail["selection_failure_fraction"]), (.8, 10 / 60))
+            self.assertEqual(len(verify.call_args.args[2]), 40)
+            c["transfer_ticks"][0].update(no_route=0, saturated=8)
+            detail = reduce(switchover_continuity, e, c)["detail"]
+            self.assertEqual((detail["success"], detail["selection_failure_fraction"]), (.8, 2 / 52))
+            self.assertEqual((detail["complete"], detail["saturated"]), (False, 8))
+            c["transfer_ticks"][0].update(no_route=8, saturated=0)
             # A send inside the window counts even when it finishes later.
             records["late"] = dict(send_ns=end, end_ns=end + NS, status=200)
             c["alias_polls"].append(dict(region="west", http_id="late"))

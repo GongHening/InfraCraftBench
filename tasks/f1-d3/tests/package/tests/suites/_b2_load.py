@@ -1,6 +1,8 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 """Public load/checker integration; artifacts are retained in ctx.out."""
+import hashlib
 import json
+import re
 import subprocess
 import time
 
@@ -58,16 +60,42 @@ def exact_bound(ctx, stats, *, ok_only=False):
 
 
 def verify_put_witness(ctx, summary, *, preloaded=True):
-    """Read back the key with the highest acknowledged PUT version after writers stop."""
+    """Check the independent workload history and sample the final state before and after power loss."""
     key, version = summary.get('put_witness_key'), summary.get('put_witness_version')
     ctx.check(isinstance(key, str) and len(key) == 16 and key.startswith('k')
               and key.isascii() and key[1:].isdigit() and int(key[1:]) < 1000000
               and type(version) is int and version >= (2 if preloaded else 1),
               'missing successful workload PUT evidence')
-    with Wire(ctx) as c:
-        written = c.get(key.encode('ascii'))
-        ctx.check(written['Version'] >= version and len(written['Value']) == 1024,
-                  'acknowledged workload PUT not visible after the load')
+    errors = summary.get('key_errors')
+    ctx.check(type(errors) is int and errors == 0, 'missing or inconsistent per-key workload history')
+    samples = summary.get('verified_keys')
+    ctx.check(isinstance(samples, list) and samples, 'missing final workload keys')
+    expected = {}
+    for sample in samples:
+        ctx.check(isinstance(sample, dict), 'malformed workload sample')
+        name, v, digest = (sample.get(k) for k in ('key', 'version', 'sha256'))
+        ctx.check(isinstance(name, str) and re.fullmatch(r'k[0-9]{15}', name) and int(name[1:]) < 1000000
+                  and name not in expected and type(v) is int and v >= 1
+                  and isinstance(digest, str) and re.fullmatch(r'[0-9a-f]{64}', digest),
+                  'invalid or repeated final workload key')
+        expected[name] = (v, digest)
+
+    def readback(phase):
+        with Wire(ctx) as c:
+            written = c.get(key.encode('ascii'))
+            ctx.check(written.status == 'OK' and written['Version'] >= version and len(written['Value']) == 1024,
+                      f'acknowledged workload PUT not visible {phase}')
+            for name, wanted in expected.items():
+                row = c.get(name.encode('ascii'))
+                ctx.check(row.status == 'OK' and len(row['Value']) == 1024 and
+                          (row['Version'], hashlib.sha256(row['Value']).hexdigest()) == wanted,
+                          f'{name} differs from the last successful workload PUT {phase}')
+
+    readback('after the load')
+    ctx.note('workload_power_loss', ctx.power_loss())
+    ctx.restart(timeout=90)
+    readback('after power loss')
+    ctx.note('verified_after_power_loss', len(expected))
 
 
 def judge_load(ctx, summary, thresholds=None, require_no_errors=True):

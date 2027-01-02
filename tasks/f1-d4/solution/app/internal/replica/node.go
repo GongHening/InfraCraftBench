@@ -149,6 +149,8 @@ func (h *readHeap) Pop() any {
 }
 
 type applyTask struct {
+	retire  bool   // release the materialized data once this batch is applied
+	lookup  func() // query session results after a read barrier
 	ents    []raft.Entry
 	install string     // path of a snapshot received from the leader
 	snap    *snapStart // take a local snapshot at this point
@@ -203,6 +205,7 @@ type Node struct {
 
 	applyMu   sync.Mutex
 	applyQ    []applyTask
+	retired   bool // apply loop: only the durable recovery prefix remains
 	applyNote chan struct{}
 
 	// Raft loop state.
@@ -279,15 +282,9 @@ func Open(cfg Config) (*Node, error) {
 	}
 	if len(snaps) > 0 {
 		s := snaps[len(snaps)-1]
-		meta, err = readSnapshot(s.path, func(m snapMeta, ss *sessions) {
-			n.fsm.sess, n.fsm.voters, n.fsm.confIndex = ss, m.Voters, m.Index
-			n.fsm.clock.Store(m.Clock)
-		}, func(m *engine.Mutation) { cfg.Engine.Load(m, 0) })
-		if err != nil {
+		if meta, err = n.loadSnapshot(s.path); err != nil {
 			return nil, err
 		}
-		cfg.Engine.SortTombQueue()
-		n.fsm.applied, n.fsm.appliedTerm = meta.Index, meta.Term
 		n.snapIndex.Store(meta.Index)
 		for _, old := range snaps[:len(snaps)-1] {
 			os.Remove(old.path)
@@ -338,15 +335,8 @@ func Open(cfg Config) (*Node, error) {
 
 	// Apply what is known to be committed.
 	commit := max(S, min(n.wal.CommitHint(), last))
-	for i := S + 1; i <= commit; {
-		ents, err := n.wal.Entries(i, commit+1, 16<<20)
-		if err != nil {
-			return nil, err
-		}
-		for k := range ents {
-			n.fsm.apply(&ents[k])
-		}
-		i = ents[len(ents)-1].Index + 1
+	if err := n.replay(commit); err != nil {
+		return nil, err
 	}
 	n.applied.Store(n.fsm.applied)
 	var tail []raft.Entry
@@ -364,7 +354,7 @@ func Open(cfg Config) (*Node, error) {
 	n.applyHanded = commit
 	n.r = raft.New(raft.Options{
 		ID: cfg.Self, Peers: peers, ElectionTicks: electionTicks, HeartbeatTicks: heartbeatTicks,
-		MaxMsgBytes: 512 << 10, MaxInflight: 64, LeavingTicks: 1000, Seed: uint64(time.Now().UnixNano()),
+		MaxMsgBytes: 512 << 10, MaxInflight: 64, Seed: uint64(time.Now().UnixNano()),
 		CacheBytes: cmp.Or(cfg.CacheBytes, cacheBytes), FetchBytes: cmp.Or(cfg.FetchBytes, fetchBytes),
 	}, raft.Restored{
 		Hard: hard, SnapIndex: S, SnapTerm: T, First: first, Last: last, Terms: terms, Tail: tail,
@@ -373,6 +363,9 @@ func Open(cfg Config) (*Node, error) {
 	// The log on disk counts toward the next snapshot, as if just written.
 	n.logAtSnap.Store(-n.wal.Bytes())
 	n.publish()
+	if n.pub.Role == raft.RoleSpare && commit > 0 {
+		n.retire()
+	}
 	n.log.Info("replica recovered", "snapshot_index", S, "applied_index", commit, "last_index", last,
 		"term", hard.Term, "members", strings.Join(n.fsm.voters, ","))
 	return n, nil

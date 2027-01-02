@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "python"))
 try:
     from multinode.multinode_capacity import CapacityFault
     from multinode.multinode_faults import Corruption, Site, file_digest
+    from multinode.multinode_files import scan_proxy_trace
     from multinode.multinode_observe import identity
 finally:
     sys.path.pop(0)
@@ -46,7 +47,7 @@ class FaultTests(unittest.TestCase):
         tail = b'"rank_states":[]}'
         extra = stage / "extra.json"
         extra.write_bytes(prefix)
-        self.gate.wait.return_value = dict(path=str(extra.relative_to(self.root)), pid=15, offset=len(prefix),
+        self.gate.wait.return_value = dict(path=str(extra.relative_to(self.root)), pid=15, offset=len(prefix), inode=extra.stat().st_ino,
                                            request_bytes=len(tail), payload=base64.b64encode(tail))
         self.gate.restore_capacity.return_value = {"at_ns": 10}
         fault.wait_phase = Mock(return_value=("a", [{"record": {"rank": 0}, "pid": 14}]))
@@ -69,6 +70,60 @@ class FaultTests(unittest.TestCase):
         self.gate.release.assert_called_once_with(enospc=True)
         self.gate.disarm.assert_called_once_with()
         self.assertEqual([call.args[1] for call in self.controller.command.call_args_list], ["cancel", "resume"])
+
+    def test_capacity_snapshot_with_one_request_or_one_final_byte(self):
+        for prefix in (b"", b'{"completed_step":49'):
+            with self.subTest(prefix=prefix):
+                fault = self.fault
+                stage = self.job / ".staging-49-a"
+                stage.mkdir(exist_ok=True)
+                for name in ("model.safetensors", "optim.safetensors"):
+                    (stage / name).write_bytes(b"shard")
+                extra = stage / "extra.json"
+                extra.write_bytes(prefix + b" " * 60)  # preallocation
+                payload = b'{"completed_step":49}'
+                tail = payload[len(prefix):]
+                self.gate.wait.return_value = dict(path=str(extra.relative_to(self.root)), pid=15,
+                                                   offset=len(prefix), inode=extra.stat().st_ino,
+                                                   request_bytes=len(tail), payload=base64.b64encode(tail))
+                self.gate.restore_capacity.return_value = {"at_ns": 10}
+                fault.plan["kind"] = "enospc_retry"
+                fault.output = self.root / f"test-{len(prefix)}.json"
+                fault.wait_phase = Mock(return_value=("a", [{"record": {"rank": 0}, "pid": 14}]))
+                fault.gated_writer = Mock(return_value={"pid": 14})
+                fault.write_error = Mock(return_value={"at_ns": 5})
+                fault.deliver()
+                self.assertEqual((self.root / fault.results[-1]["failed_snapshot"] / "extra.json").read_bytes(),
+                                 payload)
+
+    def test_retry_clock_is_the_first_write_to_the_failed_transaction(self):
+        self.fault.plan["kind"] = "enospc_retry"
+        self.fault.results = [dict(observed_trigger_step=49, at_ns=12, failed_snapshot="failed",
+                                   preserved_commits=[], released={"at_ns": 15})]
+        self.fault.digest = Mock(return_value={"model": "same"})
+        commit = dict(step=49, durable_ns=90, sut_path="/shared/ckpt/job-job-a/49", snapshot="success")
+        for filename in ("extra.json", "model.safetensors", ".tmp-xyz"):
+            with self.subTest(filename=filename):
+                steps = [
+                    '1 rx 1: MKDIR n1 "ckpt" p15', '2 tx 1: OK, {n2 g1 i1:2 ',
+                    '3 rx 2: MKDIR n2 "job-job-a" p15', '4 tx 2: OK, {n3 g1 i1:3 ',
+                    '5 rx 3: MKDIR n3 ".staging-49-a" p15', '6 tx 3: OK, {n4 g1 i1:4 ',
+                    '7 rx 4: CREATE n4 "extra.json" p15', '8 tx 4: OK, {n5 g1 i1:5 ',
+                    '9 rx 5: WRITE n5 p15', '10 tx 5: OK',
+                    '11 rx 6: WRITE n5 p15', '12 tx 6: 28=no space',
+                    '13 rx 7: WRITE n5 p15', '14 tx 7: 28=no space',
+                    '16 rx 8: WRITE n2 p15', '19 tx 8: OK',
+                    f'60 rx 9: CREATE n4 "{filename}" p15', '61 tx 9: OK, {n6 g1 i1:6 ',
+                    '73 rx 10: WRITE n6 p15', '80 tx 10: OK',
+                    '81 rx 11: WRITE n6 p15', '85 tx 11: OK',
+                ]
+                path = self.root / "trace"
+                path.write_text("\n".join(steps) + "\n")
+                events = scan_proxy_trace(path, "worker-0", 1, include_metadata=True)
+                retry, = self.fault.shape(events, [commit], [])["checkpoint_retries"]
+                self.assertEqual(retry["at_ns"], 73)
+                self.assertEqual(retry["snapshot_digest"], {"model": "same"})
+                self.assertEqual(len([row for row in events if row["op"] == "write_error"]), 1)
 
     def test_resume_uses_first_http_status_after_command_completed(self):
         fault = self.fault

@@ -30,13 +30,36 @@ def read(name=None, version=None):
     return dict(dict(op="get", key=KEY, args_hash="get", version=None), **answer)
 
 
-def legal(*calls):
+def legal(*calls, crashes=()):
     """Judge calls that follow each other without overlap."""
     history = [dict(call, id=index, invoke=2*index, **{"return":2*index+1}) for index, call in enumerate(calls)]
-    return check_history(history, {KEY:{}})[0]
+    return check_history(history, {KEY:{}}, crashes=crashes)[0]
 
 
 class HistoryTests(unittest.TestCase):
+    def test_a_power_loss_ends_in_flight_work(self):
+        for prefix in ([], [put("old", 0, SUCCESS, "1")]):
+            previous = read("old", "1") if prefix else read()
+            lost = put("x", len(prefix), UNANSWERED)
+            version = str(len(prefix)+1)
+            current = read("x", version)
+            cut = (2*(len(prefix)+1),)
+            self.assertTrue(legal(*prefix, lost, previous, current))
+            self.assertTrue(legal(*prefix, lost, previous, previous, crashes=cut))
+            self.assertTrue(legal(*prefix, lost, current, current, crashes=cut))
+            self.assertFalse(legal(*prefix, lost, previous, current, crashes=cut))
+            self.assertTrue(legal(*prefix, lost, previous, put("x", len(prefix), SUCCESS, version), current,
+                                  crashes=cut))
+
+    def test_pre_admission_refusal_during_replay(self):
+        success = put("x", 0, SUCCESS, "1")
+        for code in ("NOT_LEADER", "UNAVAILABLE"):
+            refused_once = put("x", 0, dict(refused(code), retryable=True))
+            self.assertTrue(legal(refused_once, success, read("x", "1")))
+            self.assertTrue(legal(success, refused_once, success, read("x", "1")))
+            self.assertFalse(legal(success, refused_once, dict(success, version="2")))
+            self.assertFalse(legal(success, refused_once, read()))
+
     def test_an_unanswered_write_takes_effect_later_or_never(self):
         for lost in (put("x", 0, UNANSWERED), put("x", 0, INDEFINITE)):
             self.assertTrue(legal(lost, read()))

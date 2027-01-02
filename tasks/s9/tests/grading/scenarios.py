@@ -9,6 +9,7 @@ import json
 import os
 import random
 import secrets
+import stat
 import time
 
 import oracle
@@ -149,8 +150,23 @@ class Run:
         targets.update({n: self.cluster.node(n) for n in self.cluster.ids})
         result = {"t": self.clock.now()}
         for name, url in targets.items():
-            status, raw, _ = sample_get(url + "/metrics", timeout=30)
-            result[name] = {"status": status, "text": raw.decode("utf-8", "replace")}
+            if name not in self.cluster.ids:
+                result[name] = metric_sample(url)
+                continue
+            cache = self.cluster.cache[name]
+            published = os.path.join(cache, "releases")
+
+            def usage():
+                count = cluster.tree_bytes(published)
+                return {"published": count, "staging": cluster.tree_bytes(cache) - count}
+            before = usage()
+            sample = result[name] = metric_sample(url)
+            sample["disk"] = [before, usage()]
+            sample["chunks"] = {root: sum(len(e["chunks"]) for e in rel.manifest["files"])
+                                for root, rel in self.oracles.items() if os.path.isdir(os.path.join(published, root))}
+            status, raw, _ = sample_get(url + "/v1/leases", timeout=5)
+            leases = as_object(raw).get("leases") if status == 200 else None
+            sample["leases"] = len(leases) if isinstance(leases, list) else None
         return result
 
     def progress(self, nodes, since):
@@ -264,6 +280,11 @@ class Run:
         info["final"] = state_body
         if label == "r2" and self.plan in ("basic", "hostile", "canary-fail", "abort"):
             self.observe_events(info)
+        if label == "r2" and self.plan in ("basic", "hostile", "crash", "skew"):
+            # Keep the proxies alive and the next release out of this rollout's budget.
+            end = info["terminal_t"] + 60
+            time.sleep(max(0, end - self.clock.now()))
+            self.obs["origin_window"] = self.cluster.egress.recorder.byte_window(info["t_ack"] - .5, end)
         return info
 
     def observe_events(self, info):
@@ -308,6 +329,30 @@ class Run:
 
 
 # -- probes ------------------------------------------------------------------
+def metric_sample(url):
+    status, raw, _ = sample_get(url + "/metrics", timeout=30)
+    return {"status": status, "text": raw.decode("utf-8", "replace")}
+
+
+def metric_requests(r):
+    """Exercise distinct routes and status codes outside the measured rollout."""
+    origin, rel = r.cluster.origin, r.releases["r1"]
+    version = f"/v1/models/{rel.model}/versions/{rel.version}"
+    digest = min(rel.chunks, key=lambda d: rel.chunks[d][2])
+    unknown = hashlib.sha256(rel.v2_bytes).hexdigest()
+    before, responses = metric_sample(origin), []
+    for method, path, route, headers in (
+            ("GET", "/healthz", "other", {}),
+            ("GET", "/v1/chunks/" + digest, "chunk", {}),
+            ("GET", "/v1/chunks/" + unknown, "chunk", {}),
+            ("GET", version + "/manifest?format=v2", "manifest", {}),
+            ("GET", version + "/files/config.json", "file", {"Range": "bytes=0-31"}),
+            ("POST", version + "/seal", "admin", r.cluster.admin())):
+        status, _, _ = call(method, origin + path, headers=headers)
+        responses.append({"route": route, "status": status})
+    return dict(before=before, after=metric_sample(origin), responses=responses)
+
+
 def origin_probes(r, labels):
     c, out = r.cluster, {"releases": {}, "chunks": [], "errors": {}}
     for label in labels:
@@ -529,7 +574,7 @@ def orphan_lease_probe(r, node, label):
 
 def lease_probe(r, node, label):
     c, rel = r.cluster, r.releases[label]
-    out = {"node": node, "root": rel.root}
+    out = {"node": node, "root": rel.root, "metric_samples": []}
 
     def leases():
         status, raw, _ = call("GET", c.node(node) + "/v1/leases", timeout=5)
@@ -565,6 +610,7 @@ def lease_probe(r, node, label):
     status, rows = leases()
     out["second_open"] = {"ok": second["open"].get("ok"), "listed": [x for x in rows if x.get("root") == rel.root
                                                                      and x.get("lease_id") not in known]}
+    out["metric_samples"].append(dict(metric_sample(c.node(node)), count=len(rows)))
     # The same process opens and closes another release. Only that release loses its lease.
     other = r.load(node, "r1", handle="lease3")
     status, rows = leases()
@@ -581,7 +627,9 @@ def lease_probe(r, node, label):
     holder = "evaluator-pin-{}".format(r.seed)
     status, raw, _ = call("POST", c.node(node) + "/v1/pins", {"model": MODEL_LOCAL, "version": label, "holder": holder}, timeout=5)
     out["pin_create"] = status
-    out["pin_listed"] = [x for x in leases()[1] if x.get("holder") == holder]
+    rows = leases()[1]
+    out["pin_listed"] = [x for x in rows if x.get("holder") == holder]
+    out["metric_samples"].append(dict(metric_sample(c.node(node)), count=len(rows)))
     status, _, _ = call("DELETE", "{}/v1/pins/{}".format(c.node(node), holder), timeout=5)
     out["pin_delete"] = status
     out["pin_after"] = [x for x in leases()[1] if x.get("holder") == holder]
@@ -655,6 +703,87 @@ def private_bytes(r, node):
     return cluster.tree_bytes(cache) - cluster.tree_bytes(os.path.join(cache, "releases"))
 
 
+class Cleanup:
+    """Track identifiable files of an abandoned download, including moves into private trash."""
+
+    def __init__(self, run, nodes):
+        self.run, self.nodes = run, nodes
+        self.release = run.releases["r2"]
+        self.prefixes = {self.release.files[name][offset:offset + 64]
+                         for name, offset, size in self.release.chunks.values() if size >= 64}
+        self.owned = {n: set() for n in nodes}
+        self.before = {n: private_bytes(run, n) for n in nodes}
+        self.initial = {n: {path for path, _ in self.files(n)} for n in nodes}
+
+    def files(self, node):
+        cache = os.fspath(self.run.cluster.cache[node])
+        for base, dirs, names in os.walk(cache):
+            if base == cache and "releases" in dirs:
+                dirs.remove("releases")
+            for name in names:
+                path = os.path.join(base, name)
+                try:
+                    info = os.lstat(path)
+                except FileNotFoundError:
+                    continue
+                if stat.S_ISREG(info.st_mode):
+                    yield os.path.relpath(path, cache), info
+
+    def belongs(self, node, path, info):
+        # A journal or index shared across releases may grow. Attribute a private
+        # file only by a root/digest in its path, an exact manifest or payload bytes.
+        if self.release.root in path or any(d in path for d in self.release.chunks):
+            return True
+        if path in self.initial[node]:
+            return False
+        try:
+            with open(os.path.join(self.run.cluster.cache[node], path), "rb") as stream:
+                if info.st_size == len(self.release.v2_bytes) and stream.read() == self.release.v2_bytes:
+                    return True
+                for offset in range(0, info.st_size, CHUNK):
+                    stream.seek(offset)
+                    if stream.read(64) in self.prefixes:
+                        return True
+        except FileNotFoundError:
+            pass
+        return False
+
+    def tracked(self, node):
+        found = []
+        for path, info in self.files(node):
+            # Include size and mtime to distinguish inode reuse, e.g. a new journal.
+            key = info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+            if key in self.owned[node] or self.belongs(node, path, info):
+                self.owned[node].add(key)
+                found.append(dict(path=path, device=key[0], inode=key[1], bytes=key[2], mtime_ns=key[3]))
+        return found
+
+    def capture(self):
+        self.at_abort = {n: self.tracked(n) for n in self.nodes}
+
+    def observe(self, rollout, restart=None):
+        deadline = max(rollout["terminal_t"], (restart or {}).get("t_launch", 0)) + 10
+
+        def watch(node):
+            samples = []
+            while True:
+                t = self.run.clock.now()
+                files = self.tracked(node)
+                status, raw, _ = sample_get(self.run.cluster.node(node) + "/v1/releases", timeout=1)
+                rows = as_object(raw).get("releases") if status == 200 else None
+                states = ([row.get("state") for row in rows if isinstance(row, dict)
+                           and row.get("root") == self.release.root] if isinstance(rows, list) else None)
+                samples.append(dict(t=t, done=self.run.clock.now(), files=files, status=status, states=states))
+                if t >= deadline:
+                    return dict(at_abort=self.at_abort[node], samples=samples)
+                time.sleep(max(0, min(.25, deadline - self.run.clock.now())))
+
+        # One slow release-list request must not make every other node miss
+        # the deadline sample.
+        with ThreadPoolExecutor(max_workers=len(self.nodes)) as pool:
+            return dict(zip(self.nodes, pool.map(watch, self.nodes)))
+
+
 def leftovers(r, before):
     """What nodes keep and list after an abandoned download. `before` has their private bytes from before it."""
     out = {}
@@ -696,6 +825,7 @@ def plan_basic(r):
     if r.obs["fatal"]:
         return
     r.probe("regression", regression_probes, r)
+    r.probe("metric_requests", metric_requests, r)
     r.obs["metrics_before"] = r.scrape()
     canary = [r.rng.choice(r.cluster.ids)]
     others = [n for n in r.cluster.ids if n not in canary]
@@ -780,9 +910,11 @@ def plan_crash(r):
     events = r.obs["probes"]["crash"] = {"target": target, "kills": [], "restarts": []}
     shares = [(r.rng.uniform(0.30, 0.45), 0.60), (r.rng.uniform(0.68, 0.78), 0.88)]
 
-    def detecting():
-        """INT-001 gives a daemon 2 s to act on a corrupt body. A kill in that time proves nothing."""
-        return any(x["src"] == target and x["corrupted"] and x["complete"] and x["t1"] > r.clock.now() - 2.2
+    def detected():
+        """Give the target the full two seconds to act on a verified injection before killing it."""
+        return any(x["src"] == target and x["corrupted"] and x["complete"] and x["status"] == 200
+                   and x["digest"] in r.releases["r2"].chunks and x["body_sha256"] != x["digest"]
+                   and x["t1"] + 2 <= r.clock.now() and not any(x["t1"] <= k["t"] < x["t1"] + 2 for k in events["kills"])
                    for x in fabric.snapshot()[0])
 
     def crash_tick(info, state):
@@ -790,17 +922,19 @@ def plan_crash(r):
             return
         earliest, latest = shares[len(events["kills"])]
         delivered = r.progress([target], since)
-        if delivered < earliest * size or (delivered < latest * size and detecting()):
+        if delivered < earliest * size or (delivered < latest * size and not detected()):
             return
         kill = dict(r.cluster.kill(target), delivered=delivered)
         events["kills"].append(kill)
         events["restarts"].append(r.restart(target, kill))
-    r.rollout("r2", {"strategy": "all"}, on_tick=crash_tick)
+    # A peer already has the full release before the throttled target starts.
+    r.rollout("r2", {"canary": [holder], "soak_seconds": 0}, on_tick=crash_tick)
+    events["corrupt"] = faults.corrupt_peer
     faults.clear_throttles()
     if r.obs["fatal"]:
         return
     # The quarantine outlives the restarts, also for a release that comes later.
-    r.rollout("r3", {"strategy": "all"})
+    r.rollout("r3", {"canary": [events["corrupt"] or holder], "soak_seconds": 0})
     r.probe("orphan_lease", orphan_lease_probe, r, holder, "r3")
 
 
@@ -834,13 +968,16 @@ def plan_abort(r):
     for n in ids:
         r.cluster.faults.throttle_src(n, 4_000_000)
     size = r.releases["r2"].total_bytes
-    since, before = r.baseline(bulk), {n: private_bytes(r, n) for n in bulk}
+    since, cleanup = r.baseline(bulk), Cleanup(r, bulk)
     abort = {"canary": canary}
 
     def abort_tick(info, state):
+        if info.get("abort") and info["terminal_t"] is not None and "cleanup" not in r.obs["probes"]:
+            r.probe("cleanup", cleanup.observe, info)
         if "t_send" in abort or (state or {}).get("state") in ("completed",):
             return
         if r.progress(bulk, since) >= 0.30 * size * len(bulk):
+            cleanup.capture()
             abort.update(r.abort(info))
 
     def linger():
@@ -850,7 +987,8 @@ def plan_abort(r):
     r.rollout("r2", {"canary": canary, "soak_seconds": 3}, on_tick=abort_tick, linger_after=linger)
     r.cluster.faults.clear_throttles()
     r.obs["probes"]["abort"] = abort
-    r.probe("leftovers", leftovers, r, before)
+    r.obs["metrics_after"] = {"t": r.clock.now(), "controller": metric_sample(r.cluster.controller)}
+    r.probe("leftovers", leftovers, r, cleanup.before)
 
 
 def evict_capacities(rng):
@@ -1110,37 +1248,41 @@ def plan_reuse(r):
         "tight": tight, "damaged": damaged, "capacity": c.capacity[tight], "twice": hashlib.sha256(twice).hexdigest(),
         "new_bytes": sum(fifth.chunks[d][2] for d in fifth.digest_set() - r.releases["r1"].digest_set())}
     c.faults.throttle_src(tight, 4_000_000)
-    since, before = r.baseline([tight]), {tight: private_bytes(r, tight)}
+    since, cleanup = r.baseline([tight]), Cleanup(r, [tight])
     enough = r.rng.uniform(0.40, 0.65) * r.releases["r2"].total_bytes
 
     def abandon(info, state):
         if "kill" in reuse or r.progress([tight], since) < enough:
             return
         reuse["kill"] = c.kill(tight)
+        cleanup.capture()
         r.abort(info)
         c.faults.clear_throttles()
         reuse["restart"] = r.restart(tight, reuse["kill"])
     second = r.rollout("r2", {"strategy": "all"}, on_tick=abandon)
     if r.obs["fatal"]:
         return
-    name = "layers-01.bin"
-    data = r.releases["r1"].files[name]
-    offset = r.rng.randrange(len(data))
-    start = offset - offset % CHUNK
-    reuse["digest"] = hashlib.sha256(data[start:start + CHUNK]).hexdigest()
-    flip_byte(r, damaged, "r1", name, offset)
-    reuse["before"] = peer_chunk(r, damaged, reuse["digest"])
 
     def watch(info, state):
         rows = r.blocked(tight, fifth.root)
         if rows and rows[-1]["t"] - rows[0]["t"] > 60.0:
             r.fatal("{} reports r5 as blocked, although the abandoned download would make room for it".format(tight))
-    r.rollout("r5", {"strategy": "all"}, on_tick=watch)
+    # Keep the next rollout under pressure while observing the original deadline.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pool.submit(r.probe, "cleanup", cleanup.observe, second, reuse.get("restart"))
+        name = "layers-01.bin"
+        data = r.releases["r1"].files[name]
+        offset = r.rng.randrange(len(data))
+        start = offset - offset % CHUNK
+        reuse["digest"] = hashlib.sha256(data[start:start + CHUNK]).hexdigest()
+        flip_byte(r, damaged, "r1", name, offset)
+        reuse["before"] = peer_chunk(r, damaged, reuse["digest"])
+        r.rollout("r5", {"strategy": "all"}, on_tick=watch)
     reuse["after"] = peer_chunk(r, damaged, reuse["digest"])
     if r.obs["fatal"]:
         return
     time.sleep(max(0.0, second["terminal_t"] + RECLAIM_S - r.clock.now()))
-    r.probe("leftovers", leftovers, r, before)
+    r.probe("leftovers", leftovers, r, cleanup.before)
 
 
 SIZES = {label: sum(size for _, size in files) for label, files in oracle.LOCAL_LAYOUT.items()}

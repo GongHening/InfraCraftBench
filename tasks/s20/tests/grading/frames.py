@@ -37,6 +37,21 @@ def parse_wsb2(body: bytes, sids: list[int]) -> list[bytes]:
     return rows
 
 
+def damage_crc(body: bytes, record: int, effect: str) -> bytes:
+    """Change a token in a valid WSB2 frame and leave exactly one checksum invalid."""
+    data = bytearray(body)
+    start = 8 + record * RECORD
+    data[start + 10] ^= 1
+    if effect == "trailer_crc":
+        # A correct record with its appended CRC has a fixed residue. Flip the outer CRC explicitly.
+        end = start + RECORD - 4
+        struct.pack_into("<I", data, end, zlib.crc32(data[start:end]))
+    elif effect != "record_crc":
+        raise ValueError(f"unknown checksum fault {effect}")
+    struct.pack_into("<I", data, len(data) - 4, zlib.crc32(data[:-4]) ^ int(effect == "trailer_crc"))
+    return bytes(data)
+
+
 def query_sids(path: str) -> list[int]:
     # Standard URL encoders escape the comma as %2C. Read the same decoded
     # ordered list as the worker, including repeated IDs.

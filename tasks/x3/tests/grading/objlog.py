@@ -1,7 +1,7 @@
 """Reductions of the evaluator object-store operation log (applied writes ordered by generation)."""
 from __future__ import annotations
 
-import json
+import hashlib
 from pathlib import Path
 import re
 import sys
@@ -131,26 +131,69 @@ class ObjectLog:
             match = CHECKPOINT_KEY.match(key)
             if entry["method"] != "PUT" or not match or match.group("job") != job_id or match.group("name") != "checkpoint.json":
                 continue
-            document = strict_json(self.content(entry))
             version = int(match.group("version"))
-            require(document.get("format") == "rlpost-checkpoint-v1" and document.get("job_id") == job_id
-                    and document.get("version") == version, "checkpoint.json identity differs")
+            try:
+                document = strict_json(self.content(entry))
+            except ValueError as error:
+                raise Violation(f"invalid checkpoint.json for {version}: {error}") from None
+            require(isinstance(document, dict) and document.get("format") == "rlpost-checkpoint-v1"
+                    and document.get("job_id") == job_id and type(document.get("version")) is int
+                    and document["version"] == version and type(document.get("updates_applied")) is int
+                    and isinstance(document.get("members"), list), "checkpoint.json identity differs")
             names = set()
             prefix = blobcodec.checkpoint_prefix(job_id, version)
-            for member in document.get("members", []):
-                require(member["key"] == prefix + member["name"], "checkpoint member outside its prefix")
+            for member in document["members"]:
+                require(isinstance(member, dict) and isinstance(member.get("name"), str)
+                        and member["name"] not in names and member.get("key") == prefix + member["name"],
+                        "duplicate checkpoint member or key outside its prefix")
                 live = state.get(member["key"])
-                require(live is not None and live["etag"] == member["sha256"] and live["size"] == member["bytes"],
+                require(live is not None and live["etag"] == member.get("sha256") and live["size"] == member.get("bytes"),
                         "checkpoint %d committed before member %s existed with its digest" % (version, member["name"]))
                 names.add(member["name"])
             for required in ("trainer/model/header.json", "trainer/optim/header.json", "trainer/extra.json"):
                 require(required in names, "checkpoint %d lacks %s" % (version, required))
             for part in ("model", "optim"):
-                header = json.loads(self.content(state[prefix + "trainer/%s/header.json" % part]))
-                for index in range(len(header.get("chunks", []))):
+                try:
+                    header = strict_json(self.content(state[prefix + "trainer/%s/header.json" % part]))
+                    blobcodec.validate_header(header)
+                except (AttributeError, KeyError, TypeError, ValueError) as error:
+                    raise Violation(f"invalid checkpoint {version} {part} header: {error}") from None
+                for index in range(len(header["chunks"])):
                     require("trainer/%s/chunk-%04d" % (part, index) in names, "checkpoint %d lacks a %s chunk" % (version, part))
             require(any(name.startswith("platform/") for name in names), "checkpoint %d has no platform state member" % version)
             commits.append({"version": version, "updates_applied": document["updates_applied"],
                             "start_ns": entry["start_ns"], "end_ns": entry["end_ns"],
-                            "generation": entry["generation"], "key": key})
+                            "generation": entry["generation"], "key": key, "manifest_sha256": entry["etag"]})
         return commits
+
+    def check_retained(self, commit, bucket, tenant, expected):
+        """Check continued readability through redeployment and the numerical state of a retained snapshot."""
+        version = commit["version"]
+        manifest = strict_json(self.case.blob(commit["manifest_sha256"]))
+        require(manifest.get("tenant") == tenant, f"checkpoint {version} belongs to another tenant")
+        protected = {member["key"]: member["sha256"] for member in manifest["members"]}
+        protected[commit["key"]] = commit["manifest_sha256"]
+        # The store archives old generations even after DELETE. A readable archive alone is insufficient.
+        for entry in self.writes:
+            if (entry["bucket"] == bucket and entry["generation"] > commit["generation"]
+                    and entry["key"] in protected):
+                require(entry["method"] == "PUT" and entry["etag"] == protected[entry["key"]],
+                        f"retained checkpoint {version} lost or changed {entry['key']}")
+        members = {}
+        for member in manifest["members"]:
+            data = self.case.blob(member["sha256"])
+            require(len(data) == member["bytes"], f"checkpoint {version} member size differs")
+            if member["name"].startswith("trainer/"):
+                members[member["name"]] = data
+        try:
+            for part, field in (("model", "param_sha256"), ("optim", "optim_sha256")):
+                header = strict_json(members[f"trainer/{part}/header.json"])
+                chunks = [members[f"trainer/{part}/chunk-{i:04d}"] for i in range(len(header["chunks"]))]
+                # join_chunks verifies the chunk hashes and recomputes the decoded tensor digest.
+                blobcodec.join_chunks(header, chunks)
+                require(header["tensor_sha256"] == expected[field], f"checkpoint {version} {part} differs from replay")
+            extra = strict_json(members["trainer/extra.json"])
+            digest = hashlib.sha256(blobcodec.canonical_json(extra)).hexdigest()
+            require(digest == expected["extra_sha256"], f"checkpoint {version} extra state differs from replay")
+        except (AttributeError, KeyError, TypeError, ValueError) as error:
+            raise Violation(f"cannot decode checkpoint {version}: {error}") from None

@@ -315,6 +315,13 @@ def confirm_power_cut(e, case, fault):
               "no confirmed power cut on all five nodes")
     witnessed(shown["at_ns"] <= need(shown, "end_ns") <= cut < fault["start_ns"] <= fault["ready_ns"],
               "the client reads, cut and restart are out of order")
+    volumes = need(fault, "local_volumes")
+    witnessed(set(volumes) == NODES, "missing local volume evidence")
+    for node, volume in volumes.items():
+        witnessed(max(task["at_ns"] for task in killed) <= volume["checked_ns"] <= fault["start_ns"]
+                  and 0 <= volume["flushed"] <= volume["files"] and len(volume["restored"]) <= volume["files"]
+                  and all(row["before_sha256"] != row["after_sha256"] == row["flushed_sha256"]
+                          for row in volume["restored"]), f"invalid local rollback evidence on {node}")
     workers = [row for row in case["attempts"] if row["attempt_id"] == attempt]
     ranks = {row["rank"]: row for row in workers}
     expected = set(range(case["config"]["world_size"]))
@@ -688,8 +695,14 @@ def check_schema(e):
     e.judge(admitted, "single")
 
 
+def command_deadline(row, name, seconds, start="at_ns"):
+    elapsed = row["end_ns"] - row[start]
+    require(0 <= elapsed <= seconds * SECOND, f"{name} took {elapsed / SECOND:.3f}s (limit {seconds}s)")
+
+
 def admitted(e, case):
     submit = case["submit"]
+    command_deadline(submit, "submit", 60)
     require(submit["exit_code"] == 0 and parse_json(submit["stdout"])["job_id"] == case["job_id"], "valid job not accepted")
     require(case["attempts"], "valid job never launched")
 
@@ -901,6 +914,77 @@ def check_replacement(case, commits):
                 f"checkpoint {commit['step']} was removed before a newer one was durable")
 
 
+def check_cleanup_deadlines(e, case):
+    """Check each publication, including old generations gone by the final inventory."""
+    commits = e.commits(case)
+    keep = case["config"]["checkpoint"]["keep_last"]
+    for old in commits:
+        step, removed = old["step"], old["removed_ns"]
+        pins = sorted((read["open_ns"], read["close_ns"]) for read in case["restore_reads"]
+                      if read["step"] == step and read["open_ns"] >= old["durable_ns"]
+                      and (removed is None or read["open_ns"] < removed))
+        require(removed is None or all(end <= removed for _, end in pins),
+                f"checkpoint {step} removed during an active restore")
+        newer = [row for row in commits if row["step"] > step and row["durable_ns"] > old["durable_ns"]]
+        for row in newer:
+            start = row["durable_ns"]
+            deadline = start + 10 * SECOND
+            for opened, closed in pins:
+                if opened <= deadline and closed > start:
+                    deadline = max(deadline, closed + 10 * SECOND)
+            if removed is not None and removed <= deadline or damaged(case, old, deadline):
+                continue
+            # A corrupt replacement may no longer displace this checkpoint.
+            replacements = {c["step"] for c in newer if c["durable_ns"] <= start and not damaged(case, c, deadline)}
+            require(len(replacements) < keep, f"checkpoint {step} remained past the 10s retention deadline")
+    check_orphan_deadlines(e, case, {str(Path(c["sut_path"]).parent) for c in commits})
+
+
+def check_orphan_deadlines(e, case, roots):
+    """An artifact left by a predecessor must not outlive recovery by more than 60 seconds."""
+    operations = [row for row in case["fs_events"] if row["op"] in ("create", "rename", "unlink")
+                  and row["result"] == 0]
+    # Physical rollbacks go directly to the backing directory, outside FUSE.
+    for fault in case["faults"]:
+        for row in fault.get("undone", ()):
+            path = row.get("destination", row["raw_path"])
+            operations.append({**row, "op": "unlink", "raw_path": path, "at_ns": row["undone_ns"]})
+            if row["op"] == "rename":
+                operations.append({**row, "op": "create", "at_ns": row["undone_ns"]})
+
+    active, intervals = {}, []
+    for row in sorted(operations, key=lambda item: item["at_ns"]):
+        if row["op"] != "create":
+            key = (row["raw_path"], row["inode"])
+            if key in active:
+                intervals.append((key[0], active.pop(key), row["at_ns"]))
+        if row["op"] != "unlink":
+            path = row["destination"] if row["op"] == "rename" else row["raw_path"]
+            name = Path(path).name
+            if str(Path(path).parent) in roots and (name.startswith(".staging-") or name.endswith(".tmp")):
+                active[path, row["inode"]] = row["at_ns"]
+    if not intervals:
+        return
+    cohorts = {}
+    for rank in case["attempts"]:
+        cohorts.setdefault(rank["attempt_id"], []).append(rank)
+    ordered = sorted(cohorts, key=lambda attempt: min(rank["start_ns"] for rank in cohorts[attempt]))
+    begun = {row["attempt_id"]: row["first_begin_ns"] for row in case["recoveries"]}
+    for attempt in ordered[1:]:
+        ranks = cohorts[attempt]
+        start = min(rank["start_ns"] for rank in ranks)
+        if attempt not in begun:  # An explicit resume has no automatic recovery record.
+            begun[attempt] = min((row["at_ns"] for row in e.audit(case)
+                                  if row["record"]["attempt_id"] == attempt
+                                  and row["record"]["event"] == "step_begin"), default=None)
+        # A recovery at the final checkpoint can exit without another step.
+        recovered = begun[attempt] or max(rank["end_ns"] for rank in ranks)
+        deadline = recovered + 60 * SECOND
+        for path, created, removed in intervals:
+            if created < start:
+                require(removed <= deadline, f"incomplete checkpoint {path} remained 60s after recovery")
+
+
 def check_retention(case):
     """What is left of the checkpoints of a finished job: the newest ones, and nothing incomplete."""
     terminal = case["retention"]
@@ -948,6 +1032,7 @@ def checkpoints(e, case):
                     "corrupt checkpoint still listed valid")
     if not faults_of(e.expected[case["id"]], "windows"):  # Else F3D3-COMMIT-WINDOWS judges what the kills left behind.
         check_retention(case)
+        check_cleanup_deadlines(e, case)
     for read in case["restore_reads"]:
         require(read["step"] not in read["invalid_steps_at_open"]
                 and (read["step"] in read["valid_committed_steps_at_open"] or read["step"] in interrupted),
@@ -1208,6 +1293,7 @@ def commit_windows(e, case):
             unflushed_checkpoint(case, fault["observed_trigger_step"])
         judge_recovery(e, case, place)
     check_retention(case)
+    check_cleanup_deadlines(e, case)
 
 
 def unflushed_checkpoint(case, step):
@@ -1583,6 +1669,7 @@ def captured_logs(case):
 
 def second_job(e, case, action):
     """A valid job that is submitted while another one trains waits, without a rank, until it is cancelled."""
+    command_deadline(action["queued_submit"], "queued submit", 60)
     submitted, job = parse_json(action["queued_submit"]["stdout"]), action["job"]
     require(submitted.get("job_id") == job != case["job_id"] and submitted.get("state") == "PENDING", "the second job did not wait")
     waiting, primary = action["queued_status"], action["primary_status"]
@@ -1618,6 +1705,7 @@ def operations(e, case):
     witnessed(set(expected) <= set(actions), f"operational probes missing: {sorted(set(expected) - set(actions))}")
     for op in expected:
         row = actions[op]
+        command_deadline(row, op, 30, "request_ns")
         if op == "cancel_pending":
             second_job(e, case, row)
         if op.endswith("rejected") or op == "cancel_blocked" and had_failed(case, row["request_ns"]):
@@ -1630,8 +1718,6 @@ def operations(e, case):
                 f"{op} answered with state {response['state']}")
         if op.startswith("cancel"):
             require(row["observed_state"] == "CANCELLED" and not row["live_worker_pids"], op + " left active worker")
-            settled = row["settled_ns"] - row["request_ns"]
-            require(0 <= settled <= 30 * SECOND, f"{op} took {settled / SECOND:.3f}s (limit 30s)")
         else:
             require(response["job_id"] == case["job_id"], "resume created a new job")
             require(row["source_step"] == latest_valid(case, row["request_ns"]), op + " used stale checkpoint")
@@ -1761,7 +1847,26 @@ def sample_shards(e, case):
 
 
 def check_crossrank_checkpoint(e):
-    e.judge_jobs(distributed_state)
+    e.judge_jobs(distributed_state, "rank_kill")
+
+
+def peer_before_publication(case, fault):
+    """Verify the peer exited while the live writer was held, even if no copy of a bad publication survived."""
+    gate = fault["phase_witness"]["filesystem"]
+    writer = observed_rank(case, dict(fault, rank=0, pid=gate["process_pid"], start_time_ticks=gate["start_time_ticks"]))
+    step = fault["observed_trigger_step"]
+    path = "/shared/" + gate["path"]
+    stage = str(Path(path).parent)
+    witnessed(gate["op"] == "fsync" and path.endswith(f"/.staging-{step}-{fault['attempt_id']}/manifest.json")
+              and writer is not None and observed_rank(case, fault) is not None
+              and any(row["op"] == "fsync_file" and row["node"] == "worker-0"
+                      and row["raw_path"] == path and row["pid"] == gate["pid"] and row["inode"] == gate["inode"]
+                      and row["enter_ns"] <= gate["at_ns"] <= fault["at_ns"]
+                      <= fault["exit_observed_ns"] <= row["at_ns"] for row in case["fs_events"]),
+              "missing manifest flush held through peer exit")
+    require(not any(row["op"] == "rename" and row["result"] == 0 and row["raw_path"] == stage
+                    and row["destination"] == f"{Path(stage).parent}/{step}" for row in case["fs_events"]),
+            "dead rank attempt published checkpoint")
 
 
 def distributed_state(e, case):
@@ -1776,11 +1881,16 @@ def distributed_state(e, case):
     require(len(publications) >= len(case['commits']), 'checkpoint metadata writes unobserved')
     for publication in publications:
         require(publication['writer_rank'] == 0 and publication['trace_ref'], 'nonzero rank wrote shared checkpoint metadata')
+    for place, planned in enumerate(e.expected[case["id"]]["faults"]):
+        if planned.get("phase") == "before_publish" and planned.get("rank") != 0:
+            fault = delivered(e, case, place)
+            if fault is not None:
+                peer_before_publication(case, fault)
     for fault in case['faults']:
         # An interrupted observation or an evaluator SIGCONT cannot prove the writer was fenced.
         if 'observer_error' in fault or 'undelivered' in fault:
             continue
-        if (fault.get('phase') == 'shard_write' and fault.get('signal') == fault.get('wait_status_signal') == 9
+        if (fault.get('phase') in ('shard_write', 'before_publish') and fault.get('signal') == fault.get('wait_status_signal') == 9
                 or fault.get('phase') == 'before_publish' and observed_stop(case, fault) and fault['continued_ns'] is None):
             require(not any(c['attempt_id'] == fault['attempt_id'] and c['step'] == fault['observed_trigger_step'] and c['publish_ns'] >= fault['at_ns'] for c in case['commits']), 'dead rank attempt published checkpoint')
     for read in case['restore_reads']:

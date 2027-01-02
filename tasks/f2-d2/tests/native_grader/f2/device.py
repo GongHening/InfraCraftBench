@@ -11,6 +11,19 @@ class Device(SimAccelDevice):
         self.sync()
         return {tag: list(self._events.get(tag, [])) for tag in tags}
 
+    def step_lateness(self, start_ns, end_ns):
+        """Nearest-rank P99 for completed Steps in a replay, including warm-up."""
+        self.sync()
+        # simaccel_admin.proto StepRecord: t_release_ns is field 5,
+        # late_ns and wake_late_ns are signed fields 8 and 9.
+        steps = [s for s in self.steps.values() if start_ns <= s[4] <= end_ns]
+        if not steps:
+            return None
+        rank = (99 * len(steps) + 99) // 100
+        return {'steps': len(steps),
+                'wake_late_p99_ns': sorted(s[8] for s in steps)[rank-1],
+                'release_late_p99_ns': sorted(s[7] for s in steps)[rank-1]}
+
     def tags(self):
         """The accounting of every tag that the device has seen."""
         offset = 0

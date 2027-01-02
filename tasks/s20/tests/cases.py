@@ -165,13 +165,16 @@ class CaseRunner:
         port = 7400 if target == "coord" else 7410
         return http((self.t.ips[target], port), method, path, body, timeout)
 
-    def probe(self, action):
+    def probe(self, action, *, publication=None):
         target, method, path = (action[k] for k in ("target", "method", "path"))
         body = bytes.fromhex(action["body_hex"]) if action.get("body_hex") is not None else None
         kind = target, action["id"].partition("-")[0]
         started = time.monotonic_ns()
         if self.silent.get(kind, 0) >= SILENT_PROBES:
             status, headers, response = 0, {}, b""
+        elif publication is not None:
+            status, headers, response = http((self.t.ips[target], 7400), method, path, body, action["timeout_s"],
+                                              publication=publication)
         elif "body_bytes" in action:
             status, headers, response = http_large((self.t.ips[target], 7410), path, action["body_bytes"],
                                                    action["timeout_s"])
@@ -320,7 +323,12 @@ class CaseRunner:
             first.write_bytes(content)
         elif variant == "duplicate-name":
             shards[1]["name"] = shards[0]["name"]
-            manifest.write_text(json.dumps(data))
+        elif variant == "missing-normalization":
+            del data["tokenizer"]["normalization"]
+        elif variant == "short-tail":
+            data["tokenizer"]["min_tail_tokens"] -= 1
+        elif variant == "missing-eval":
+            del data["eval"]
         elif variant == "altvocab":
             import hashlib
             vocab = destination / data["tokenizer"]["vocab"]
@@ -330,9 +338,10 @@ class CaseRunner:
             lines[a], lines[b] = b"\t".join((left[0], right[1])), b"\t".join((right[0], left[1]))
             vocab.write_bytes(b"".join(lines))
             data["tokenizer"]["vocab_sha256"] = hashlib.sha256(vocab.read_bytes()).hexdigest()
-            manifest.write_text(json.dumps(data))
         else:
             raise ValueError(f"unknown dataset variant {variant}")
+        if variant not in ("missing-shard", "sha-mismatch"):
+            manifest.write_text(json.dumps(data))
         self.obs.lifecycle("dataset_variant", [action["node"]], id=variant, path=action["path"])
 
     def deploy_status(self, action):
@@ -440,25 +449,28 @@ class CaseRunner:
 
     def publish_and_kill(self, identity, proposal, limit, moment):
         """SIGKILL the coordinator at this moment of a publication, or when it has answered."""
-        target, known, changes = self.t.serve_pid("coord"), self.coordinator_files(), 0
+        target, known = self.t.serve_pid("coord"), self.coordinator_files()
+        changes = moment["changes_ns"] = []
         with ThreadPoolExecutor(1) as pool:
-            post = pool.submit(self.publish, identity, proposal, limit)
-            started = time.monotonic()
+            post = pool.submit(self.publish, identity, proposal, limit, publication=moment)
             while not post.done():
-                if "after_s" in moment and time.monotonic() - started >= moment["after_s"]:
-                    break
-                if "change" in moment and (found := self.coordinator_files()) != known:
-                    known, changes = found, changes + 1
-                    if changes == moment["change"]:
+                sent = moment.get("sent_ns")
+                if sent is not None:
+                    if "after_s" in moment and time.monotonic_ns() - sent >= moment["after_s"] * 1e9:
                         break
+                    if "change" in moment and (found := self.coordinator_files()) != known:
+                        known = found
+                        changes.append(time.monotonic_ns())
+                        if len(changes) == moment["change"]:
+                            break
                 time.sleep(.001)
-            killed = self.kill_coordinator(target)
+            killed = self.kill_coordinator(target, publication=moment)
             post.result()
         return killed
 
-    def publish(self, identity, proposal, timeout=SERVICE_WATCHDOG_S):
+    def publish(self, identity, proposal, timeout=SERVICE_WATCHDOG_S, *, publication=None):
         return self.probe(dict(id=identity, target="coord", method="POST", path="/v1/revision", timeout_s=timeout,
-                               body_hex=json.dumps(proposal).encode().hex()))
+                               body_hex=json.dumps(proposal).encode().hex()), publication=publication)
 
     def recovered(self, label, action, deployed, killed, **moment):
         """Start the killed coordinator again and read what is left of the publication. Return whether there is a
@@ -500,16 +512,18 @@ class CaseRunner:
             time.sleep(.05)
         return False
 
-    def kill_coordinator(self, pid=None):
+    def kill_coordinator(self, pid=None, *, publication=None):
         """SIGKILL the coordinator and wait until it has left its node. Return whether there was a live one."""
         pid = pid or self.t.serve_pid("coord")
-        if pid is None or not self.t.signal_process("coord", pid, signal.SIGKILL):
+        if pid is None or not self.t.signal_process("coord", pid, signal.SIGKILL, publication=publication):
             return False
         until = time.monotonic() + 30
         while pid in self.t.processes("coord"):
             if time.monotonic() >= until:
                 raise RuntimeError("the killed coordinator did not leave its node")
             time.sleep(.005)
+        if publication is not None:
+            publication["exited_ns"] = time.monotonic_ns()
         return True
 
     def coordinator_files(self):
@@ -550,6 +564,12 @@ class CaseRunner:
             self.observe(action)
         elif operation == "http":
             self.probe(action)
+        elif operation == "exec" and "crc_fault" in action:
+            self.proxy.crc_fault = dict(action["crc_fault"], node=action["node"])
+            try:
+                self.exec_probe(action)
+            finally:
+                self.proxy.crc_fault = None
         elif operation == "exec":
             self.exec_probe(action)
         elif operation == "selftest":
@@ -650,7 +670,7 @@ class CaseRunner:
 
     def fault(self, spec):
         action, nodes = spec["action"], spec["nodes"]
-        self.obs.lifecycle(action, nodes, **{key: value for key, value in spec.items() if key not in ("action", "nodes")})
+        event = self.obs.lifecycle(action, nodes, **{k: v for k, v in spec.items() if k not in ("action", "nodes")})
         if action == "publish_revision":
             self.publish_revision()
         elif action in ("stop_workers", "start_workers"):
@@ -678,6 +698,8 @@ class CaseRunner:
                     raise CandidateFailure(f"{node} {action} has no live target")
                 if not self.t.signal_process(node, pid, signal.SIGSTOP if action == "freeze" else signal.SIGCONT):
                     raise CandidateFailure(f"{node}: worker disappeared during {action}")
+            if action == "freeze":
+                event["detail"]["frozen_ns"] = time.monotonic_ns()
         elif action in ("transport_on", "transport_off"):
             self.proxy.impairments = spec if action == "transport_on" else None
         elif action in ("slow_path_on", "slow_path_off"):
@@ -750,6 +772,7 @@ class CaseRunner:
                     world_size, artifact = self.copy_checkpoint(directory, name, prefix)
                 except (CandidateFailure, OSError, ValueError, LookupError, TypeError) as error:
                     if name not in os.listdir(directory):
+                        self.obs.lifecycle("checkpoint_retired", step=int(name))
                         continue  # Retention removed it.
                     self.obs.damaged(f"checkpoint {name} is not a complete commit: {error}", "commits")
                     continue
@@ -803,6 +826,15 @@ class CaseRunner:
                     raise CandidateFailure(f"checkpoint {name} has an empty {file}")
                 if effect == "truncate":
                     os.ftruncate(fd, middle)
+                elif effect == "wrong_world_size":
+                    # Keep the JSON parseable and every listed file intact. The written rank count is still in extra.
+                    manifest = submitted_json(os.pread(fd, 1 << 20, 0))
+                    if not isinstance(manifest, dict) or manifest.get("world_size") != 4:
+                        raise CandidateFailure(f"checkpoint {name} lacks a W4 manifest")
+                    damaged = json.dumps(dict(manifest, world_size=2)).encode()
+                    if os.pwrite(fd, damaged, 0) != len(damaged):
+                        raise OSError("incomplete manifest write")
+                    os.ftruncate(fd, len(damaged))
                 elif effect == "flip":
                     os.pwrite(fd, bytes([os.pread(fd, 1, middle)[0] ^ 1]), middle)
                 else:

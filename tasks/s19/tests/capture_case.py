@@ -7,7 +7,8 @@ import time
 import traceback
 
 from cluster import Cluster, ROLES, dump, strict_json
-from evaluator.plan import EVENT_PAGE_LIMITS, HEALTHY_KINDS
+from evaluator.plan import CANCEL_DRAIN_NS, EVENT_PAGE_LIMITS, HEALTHY_KINDS
+from evaluator.schedule_model import BUBBLE_WINDOW
 from faults import Faults
 from observe import Observer
 from readiness import observe_readiness
@@ -77,6 +78,12 @@ def daemon_status(cluster, observer, role):
             "daemon": observer.daemon(role, pid) if type(pid) is int else None}
 
 
+def job_status(cluster, job):
+    # Bracket the state observation, so a poll crossing the cancellation
+    # deadline can be distinguished from one begun after it.
+    return {"started_ns": time.monotonic_ns(), **cluster.http(f"/v1/jobs/{job}")}
+
+
 def queued_job(cluster, spec):
     """Submit another job while one runs, cancel it while it waits, and submit an oversized body."""
     submit = cluster.http("/v1/jobs", method="POST", body=json.dumps({**spec, "name": "queued"}).encode())
@@ -86,7 +93,16 @@ def queued_job(cluster, spec):
         rows["job_id"] = job
         rows["waiting"] = cluster.http(f"/v1/jobs/{job}")
         rows["cancel"] = cluster.http(f"/v1/jobs/{job}/cancel", method="POST")
-        rows["cancelled"] = cluster.http(f"/v1/jobs/{job}")
+        pending = rows["pending"] = []
+        deadline = rows["cancel"]["at_ns"] + CANCEL_DRAIN_NS
+        while True:
+            status = job_status(cluster, job)
+            if (status["status"] != 200 or field(status, "state") != "PENDING"
+                    or status["started_ns"] > deadline):
+                rows["cancelled"] = status
+                break
+            pending.append(status)
+            time.sleep(0.05)
     rows["jobs"] = job_ids(cluster)
     return rows
 
@@ -99,9 +115,11 @@ def command_line(cluster, job):
         ("submit", "/etc/heron-topology.json"), ("--api", "http://127.0.0.1:9", "status", job))]
 
 
-def listed_steps(view):
+def listed_checkpoints(view):
     rows = field(view, "checkpoints")
-    return [row.get("step") for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+    if not isinstance(rows, list):
+        return []
+    return [(row.get("step"), row.get("attempt_id")) for row in rows if isinstance(row, dict)]
 
 
 def records(observer, case, directory, rel):
@@ -120,7 +138,9 @@ def records(observer, case, directory, rel):
             fs.append({**row, "at_ns": row["clock_ns"], "result": row.get("result", 0), "trace_ref": rel("hooks.jsonl")})
         elif kind in ("send", "recv"):
             src, dst = (row["stage"], row["peer"]) if kind == "send" else (row["peer"], row["stage"])
-            key = row["attempt_id"], src, dst, row.get("rendezvous_id")
+            # Gloo provides FIFO matching within each tag. A receiver can
+            # consume payloads and asynchronous metadata in different orders.
+            key = row["attempt_id"], src, dst, row.get("rendezvous_id"), row.get("group_name"), row["tag"]
             if kind == "send":
                 sent[key].append(index)
             elif not sent[key]:
@@ -137,7 +157,8 @@ def records(observer, case, directory, rel):
                 messages.append({"attempt_id": row["attempt_id"], "src_stage": src, "dst_stage": dst,
                                  "src_pid": first["pid"], "dst_pid": row["pid"], "bytes": row["bytes"],
                                  "src_hook": source, "dst_hook": index,
-                                 **{k: first[k] for k in ("rendezvous_id", "shape", "dtype", "contiguous") if k in first},
+                                 **{k: first[k] for k in ("rendezvous_id", "group_name", "tag", "shape", "dtype",
+                                                          "contiguous") if k in first},
                                  "first_byte_ns": first["clock_ns"], "last_byte_ns": row["clock_ns"], "trace_ref": rel("hooks.jsonl")})
     if any(sent.values()):
         conflicts.extend({"reason": "unpaired send", **hooks[i]} for values in sent.values() for i in values)
@@ -149,7 +170,7 @@ def records(observer, case, directory, rel):
         candidates = [r for r in fs if r.get("target") == target and r["attempt_id"] == commit["attempt_id"]]
         if candidates:
             listed = [view["at_ns"] for view in case["checkpoint_views"] if view["status"] == 200
-                      and commit["step"] in listed_steps(view)]
+                      and (commit["step"], commit["attempt_id"]) in listed_checkpoints(view)]
             commit.update(rename_ns=candidates[0]["at_ns"], writer_pid=candidates[0]["pid"],
                           writer_attempt_id=commit["attempt_id"], first_listed_ns=min(listed, default=None))
         else:
@@ -244,7 +265,10 @@ def drive(cluster, observer, plan, probes, case, found, run):
     case["job_id"] = faults.job = job
     submit_time = time.monotonic()
     seen, current_events = set(), []
-    next_status, next_scrape, next_events = 0.0, 0.0, 0.0
+    next_status, next_scrape, next_events, next_inventory = 0.0, 0.0, 0.0, 0.0
+    # Use the longer healthy pipeline case for supplementary monitoring.
+    # Keep inventory and catalog polling independent of the extra scrapes.
+    monitor = plan["kind"] == "pipeline" and plan["spec"].get("max_steps", 0) > BUBBLE_WINDOW
     terminal_at = None
     local_spec = plan["spec"] if plan["spec"].get("recovery_mode") == "local_stage" else None
 
@@ -272,7 +296,7 @@ def drive(cluster, observer, plan, probes, case, found, run):
             case.update(outcome="agent_fail", reason=f"no terminal state within {plan['timeout_seconds']} s")
             break
         if now >= next_status:
-            snap = cluster.http(f"/v1/jobs/{job}")
+            snap = job_status(cluster, job)
             case["status_history"].append(snap)
             if snap["status"] == 200 and field(snap, "state") in TERMINAL and terminal_at is None:
                 terminal_at = now
@@ -286,11 +310,13 @@ def drive(cluster, observer, plan, probes, case, found, run):
                     seen.add(key)
                     case["event_observations"].append({"first_seen_ns": observed_ns, "event": event})
             next_events = now + 0.09
-        if now >= next_scrape:
+        if now >= next_inventory:
             take_inventory()
             case["checkpoint_views"].append(cluster.http(f"/v1/jobs/{job}/checkpoints"))
+            next_inventory = now + 0.90
+        if now >= next_scrape:
             scrape_metrics()
-            next_scrape = now + 0.90
+            next_scrape = now + (0.25 if monitor else 0.90)
         prior_faults = len(faults.rows)
         try:
             faults.visit(current_events)

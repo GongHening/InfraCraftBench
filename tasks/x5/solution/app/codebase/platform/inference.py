@@ -14,6 +14,7 @@ import threading
 import time
 
 import simaccel
+from completions import MAX_TOKENS, PENDING, TOKEN, output_buffer, recover, response
 from lease import APIError
 
 REQUEST_ID = re.compile(r"[A-Za-z0-9._-]{1,48}")
@@ -166,7 +167,7 @@ class Inference:
         seed = body.get("seed", 0)
         temp = body.get("temperature", 0)
         top_p = body.get("top_p", 1)
-        if not (type(limit) is int and 1 <= limit <= 512 and type(seed) is int and -(1 << 63) <= seed < (1 << 63)
+        if not (type(limit) is int and 1 <= limit <= MAX_TOKENS and type(seed) is int and -(1 << 63) <= seed < (1 << 63)
                 and type(temp) in (float, int) and 0 <= temp <= 2 and type(top_p) in (float, int) and 0 < top_p <= 1):
             raise APIError("BAD_REQUEST")
         if any(not isinstance(m, dict) or m.get("role") not in ("assistant", "system", "user")
@@ -235,7 +236,27 @@ class Inference:
             lora = result.lora
         return model, lora
 
-    def step(self, client, model, lora, device, request_id, parsed):
+    @staticmethod
+    def samples(client, device, sequence, blocks, prompt, maximum, buffer):
+        def slot(index):
+            return (buffer, index * TOKEN.size) if buffer is not None else None
+
+        index = 0
+        while index < len(prompt):
+            tokens = prompt[index:index + device.max_step_tokens]
+            last = index + len(tokens) == len(prompt)
+            flags = simaccel.SA_STEP_PREFILL | (0 if last else simaccel.SA_STEP_NO_SAMPLE)
+            appended = blocks if index == 0 else []
+            token = client.step(sequence, [flags], [index], [len(tokens)], [0 if appended else len(blocks)],
+                                [len(appended)], tokens, appended, token_output=slot(0) if last else None)[0][0]
+            index += len(tokens)
+        yield token
+        for i in range(1, maximum):
+            token = client.step(sequence, [0], [len(prompt) + i - 1], [1], [len(blocks)], [0], [token], [],
+                                token_output=slot(i))[0][0]
+            yield token
+
+    def step(self, client, model, lora, device, request_id, parsed, ledger, header):
         _, prompt, stops, maximum, seed, temperature, top_p = parsed
         if not prompt or len(prompt) + maximum - 1 > model.max_context:
             raise APIError("BAD_REQUEST")
@@ -244,41 +265,39 @@ class Inference:
         sequence = None
         try:
             sequence, _ = client.open_seqs([(request_id, model.model, lora, temperature, top_p, seed)])
-            index = 0
-            token = None
-            while index < len(prompt):
-                tokens = prompt[index:index + device.max_step_tokens]
-                last = index + len(tokens) == len(prompt)
-                flags = simaccel.SA_STEP_PREFILL | (0 if last else simaccel.SA_STEP_NO_SAMPLE)
-                appended = blocks if index == 0 else []
-                token = client.step(sequence, [flags], [index], [len(tokens)], [0 if appended else len(blocks)],
-                                    [len(appended)], tokens, appended)[0][0]
-                index += len(tokens)
-            parts = []
-            with self.tokenizer.stream(stops) as stream:
-                for i in range(maximum):
-                    if i:
-                        token = client.step(sequence, [0], [len(prompt) + i - 1], [1], [len(blocks)], [0],
-                                            [token], [])[0][0]
-                    if token == device.eos_token:
-                        parts.append(stream.finish())
-                        return "".join(parts), "stop", i + 1
-                    parts.append(stream.push(token))
-                    if stream.stopped:
-                        return "".join(parts), "stop", i + 1
-                parts.append(stream.finish())
-            return "".join(parts), "length", maximum
+            header.update(prompt=len(prompt), maximum=maximum, eos=device.eos_token, stops=stops)
+            with output_buffer(ledger, header) as buffer:
+                tokens = self.samples(client, device, sequence, blocks, prompt, maximum, buffer)
+                result = response(self.tokenizer, header, tokens)
+                if result is None:
+                    raise APIError("UNAVAILABLE")
+                if ledger is not None:
+                    ledger.complete(*header["unit"], result)
+                return result
         finally:
             self.last_step = time.monotonic()
             self.release_sequence(client, sequence, blocks, epoch)
 
-    def complete(self, tenant, rid, parsed, version):
+    def complete(self, tenant, rid, parsed, version, ledger, unit, fingerprint):
         if not self.healthy():
             raise APIError("NOT_SERVING")
+        release = version["native_release"]
+        if version["adapter"]:
+            release += "+" + version["adapter"]["release"]
+        header = {"unit": [tenant, unit, fingerprint],
+                  "response": {"id": rid, "object": "chat.completion", "created": int(time.time()),
+                               "model": version["ref"], "system_fingerprint": release}}
         started = False
         try:
             # LoadModel requires an empty block pool. This lock guards the release cache and the pool together.
             with self.device_lock:
+                if ledger is not None and (ledger.journal.directory / PENDING).exists():
+                    recover(ledger, self.tokenizer)
+                    with ledger.journal.lock:
+                        replay = ledger.replay(tenant, unit, fingerprint)
+                        if replay is not None:
+                            ledger.abort(tenant, unit)
+                            return replay
                 if self.device is None:
                     self.device = self.connection()
                 if not self.healthy():
@@ -289,18 +308,10 @@ class Inference:
                     raise APIError("NOT_SERVING")
                 model, lora = self.load(self.device, tenant, version, report)
                 started = True
-                text, finish, completion = self.step(self.device, model, lora, report, tenant + "/" + rid, parsed)
+                return self.step(self.device, model, lora, report, tenant + "/" + rid, parsed, ledger, header)
         except simaccel.SimAccelError as error:
             with self.device_lock:
                 if self.device is not None:
                     self.device.close()
                     self.device = None
             raise APIError("UNAVAILABLE" if started else "NOT_SERVING") from error
-        release = version["native_release"]
-        if version["adapter"]:
-            release += "+" + version["adapter"]["release"]
-        prompt = len(parsed[1])
-        return {"id": rid, "object": "chat.completion", "created": int(time.time()), "model": version["ref"],
-                "system_fingerprint": release,
-                "choices": [{"index": 0, "message": {"role": "assistant", "content": text}, "finish_reason": finish}],
-                "usage": {"prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": prompt + completion}}

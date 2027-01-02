@@ -9,9 +9,23 @@ from __future__ import annotations
 
 import functools
 import json
+import threading
 
 from . import ckpt
 from .store import Store
+
+
+# HTTP readers have separate SQLite connections. Keep a generation's row
+# and name together across verification, quarantine, publication and removal.
+_registry_lock = threading.RLock()
+
+
+def serialized(action):
+    @functools.wraps(action)
+    def call(*args, **kwargs):
+        with _registry_lock:
+            return action(*args, **kwargs)
+    return call
 
 
 class Registry:
@@ -21,6 +35,7 @@ class Registry:
         self.store, self.job_id, self.attempt_id = store, job_id, attempt_id
         self.world_size, self.keep_last = spec["world_size"], spec["checkpoint"]["keep_last"]
 
+    @serialized
     def source(self, step: int | None = None) -> int | None:
         """The checkpoint from which the attempt goes on: the newest intact one, or the given one if it is intact.
         The checkpoints after the given one are given up then, since the job computes them again."""
@@ -35,6 +50,7 @@ class Registry:
         self.retain()                                    # a kill may have interrupted the last cleanup
         return newest
 
+    @serialized
     def recover(self) -> int | None:
         """Put in order what the cohort before left, wherever it was killed; returns the newest intact step."""
         # A rank might have died just before the rename. Remove only a publication that was explicitly
@@ -74,12 +90,14 @@ class Registry:
         self.store.record_removed(self.job_id, self.attempt_id, step)
         return False
 
+    @serialized
     def commit(self, step: int, manifest_sha256: str) -> None:
         """Record what rank zero has just published, then drop what is no longer among the newest."""
         self.store.record_commit(self.job_id, self.attempt_id, step, manifest_sha256,
                                  ckpt.fingerprint(self.job_id, step))
         self.retain()
 
+    @serialized
     def retain(self) -> None:
         """Keep the newest intact checkpoints and remove the others."""
         kept = 0
@@ -95,8 +113,9 @@ class Registry:
         return row is not None and row["status"] == "valid" and row["files"] == ckpt.fingerprint(self.job_id, step)
 
     def drop(self, step: int) -> None:
-        ckpt.discard(self.job_id, step)
-        self.store.record_removed(self.job_id, self.attempt_id, step)
+        if self.unchanged(step) or self.admit(step):
+            ckpt.discard(self.job_id, step)
+            self.store.record_removed(self.job_id, self.attempt_id, step)
 
 
 @functools.lru_cache(maxsize=256)
@@ -109,6 +128,7 @@ def _intact(job_id: str, step: int, world_size: int, attempt_id: str, manifest_s
     return (manifest["attempt_id"], digest) == (attempt_id, manifest_sha256)
 
 
+@serialized
 def listing(store: Store, job) -> list[dict]:
     """The recorded checkpoints of a job that are intact, in the order of their steps."""
     items, job_id, world_size = [], job["job_id"], json.loads(job["spec"])["world_size"]
@@ -118,4 +138,12 @@ def listing(store: Store, job) -> list[dict]:
                 job_id, step, world_size, row["attempt_id"], row["manifest_sha256"], files)):
             items.append({"step": step, "attempt_id": row["attempt_id"], "path": str(ckpt.directory(job_id, step)),
                           "manifest_sha256": row["manifest_sha256"], "committed_at_ms": row["committed_at_ms"]})
+            continue
+        # A reader can be the first to discover damage, even on a finished job.
+        # Make the event durable first, so a crash can only leave the move to finish.
+        path = ckpt.directory(job_id, step)
+        store.report_damage(row, str(path))
+        if path.is_dir():
+            ckpt.quarantine(job_id, step)
+        store.forget_damage(row)
     return items

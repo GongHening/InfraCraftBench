@@ -166,15 +166,37 @@ def mixture_under_faults(ctx, seed):
     return "; ".join(details)
 
 
+def checkpoint_steps(run: Run) -> list[int]:
+    interval = run.job["checkpoint"]["interval_steps"]
+    return sorted({*range(interval - 1, run.max_steps, interval), run.max_steps - 1})
+
+
+def _scheduled_commits(run: Run) -> list[dict]:
+    """All ordinary jobs must publish each due step once, including those later retired."""
+    commits = run.commits()
+    if run.kind == "checkpoint":
+        # Storage damage requires repeated commits. damaged_checkpoints checks their order and identity.
+        return commits
+    expected = checkpoint_steps(run)
+    observed = sorted(c["step"] for c in commits)
+    require(len(observed) == len(set(observed)) and set(observed) <= set(expected),
+            f"{run.case.id}: repeated or unexpected checkpoint steps {observed}, expected {expected}")
+    missing = sorted(set(expected) - set(observed))
+    if missing:
+        retired = {r["detail"]["step"] for r in run.lifecycle("checkpoint_retired")}
+        raise Missing(f"{run.case.id}: checkpoint evidence missing, never observed {sorted(set(missing) - retired)}, "
+                      f"retired during capture {sorted(set(missing) & retired)}")
+    return commits
+
+
 def _retained(run: Run) -> None:
     """The finished job keeps its newest keep_last checkpoints and no other checkpoint directory."""
     listing = run.lifecycle("job_directory")
     needed(listing, f"{run.case.id}: job directory not listed")
     directories = listing[-1]["detail"]["directories"]
     files = {"model.safetensors", "optim.safetensors", "extra.json", "manifest.json"}
-    policy = run.job["checkpoint"]
-    interval, keep = policy["interval_steps"], policy["keep_last"]
-    saved = sorted({*range(interval - 1, run.max_steps, interval), run.max_steps - 1})[-keep:]
+    keep = run.job["checkpoint"]["keep_last"]
+    saved = checkpoint_steps(run)[-keep:]
     # Only a directory with checkpoint files is an outdated or abandoned checkpoint.
     found = {name for name, names in directories.items() if files & set(names) or name.isdecimal()}
     require(found == {str(step) for step in saved},
@@ -304,7 +326,7 @@ def check_states(ctx, seed, kinds):
                         f"{run.case.id}: state_dict after step {step} rank {rank} (W={world}) differs from "
                         f"reference {want['format']}")
                 checked_steps += 1
-        for commit in run.commits():
+        for commit in _scheduled_commits(run):
             directory = ctx.need_bundle().path(commit["artifact"])
             extra = json.loads((directory / "extra.json").read_text())
             manifest = json.loads((directory / "manifest.json").read_text())
@@ -352,7 +374,7 @@ def _compare_numerics(run: Run, reference_rows: dict, label: str) -> int:
 
 def _compare_artifacts(ctx, run: Run, reference_rows: dict, final_digest: str | None) -> int:
     count = 0
-    for commit in run.commits():
+    for commit in _scheduled_commits(run):
         row = reference_rows.get((commit["step"], commit["world_size"]))
         needed(row is not None and row.get("state"), f"replay lacks state at step {commit['step']}")
         directory = ctx.need_bundle().path(commit["artifact"])
@@ -386,8 +408,7 @@ def replay_segments(ctx, seed) -> dict[str, dict]:
     """Replay plans derived from observed attempts (called by the grader before checks)."""
     plans = {}
     w4 = Run(ctx, "clean", seed)
-    save = sorted({s for s in range(w4.max_steps) if (s + 1) % w4.job["checkpoint"]["interval_steps"] == 0}
-                  | {w4.max_steps - 1})
+    save = checkpoint_steps(w4)
     plans["w4"] = {"job": w4.job, "segments": [{"world_size": 4, "start_step": 0, "end_step": w4.max_steps - 1,
                                                  "restore": None, "save_steps": save}]}
     rescale = Run(ctx, "rescale", seed)

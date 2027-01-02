@@ -63,13 +63,30 @@ class Predicates(unittest.TestCase):
                                       after_sha256=hashlib.sha256(b"flipped").hexdigest(), after_snapshot=str(step)))
             finished(e, case, mutations=mutations, restore_reads=[],
                      commits=[commit(step, at * SECOND) for step, at in ((9, 10), (9, 20), (19, 30), (29, 40))],
-                     recoveries=[recovery(None, 16 * SECOND), recovery(9, 46 * SECOND)],
+                     recoveries=[recovery(None, 16 * SECOND), recovery(9, 46 * SECOND, attempt="c", fault=1)],
                      events=[event(0, "checkpoint_corrupt", step=9, reason="CHECKSUM_MISMATCH"),
                              event(1, "recovery", from_step=None, next_step=0),
                              event(2, "checkpoint_corrupt", step=29, reason="CHECKSUM_MISMATCH"),
                              event(3, "checkpoint_corrupt", step=19, reason="CHECKSUM_MISMATCH"),
                              event(4, "recovery", from_step=9, next_step=10)])
+            for i, row in enumerate(case["events"]):
+                row["attempt_id"] = "b" if i < 2 else "c"
             verify.check_corruption(e)
+            case["events"][:0] = [event(0, "recovery", from_step=None, next_step=0),
+                                  event(1, "checkpoint_committed", step=9)]
+            case["events"].insert(4, event(4, "checkpoint_committed", step=9))
+            for i, row in enumerate(case["events"]):
+                row["seq"] = i
+            verify.check_corruption(e)
+            case["events"][0]["attempt_id"] = case["events"][3]["attempt_id"] = None
+            verify.check_corruption(e)
+            case["events"][3]["attempt_id"] = "a"
+            self.fails(verify.check_corruption, e, "decision not recorded")
+            case["events"][3]["attempt_id"] = "b"
+            case["events"].pop(4)
+            del case["events"][:2]
+            for i, row in enumerate(case["events"]):
+                row["seq"] = i
             decision = case["events"].pop(1)
             self.fails(verify.check_corruption, e, "decision not recorded")
             case["events"].insert(1, decision)
@@ -258,8 +275,14 @@ class Predicates(unittest.TestCase):
         rows = [dict(id=p["id"], input=p, exit_code=2, stdout="", stderr=error, jobs_before=0, jobs_after=0,
                      workers_before=0, workers_after=0) for p in verify.invalid_jobs()]
         e.capture["invalid_jobs"] = rows
+        plan = verify.yaml_probe()
+        e.capture["valid_yaml"] = dict(input=plan["raw"], submit=reply(job_id="two", state="PENDING"),
+                                       http_status=200, job=job("PENDING", "two", plan["job"]["name"]))
         case.update(submit=reply(job_id="one", state="PENDING"), attempts=[{}])
         verify.check_schema(e)
+        e.capture["valid_yaml"]["job"]["name"] = "trial"
+        self.fails(verify.check_schema, e, "YAML job name changed")
+        e.capture["valid_yaml"]["job"]["name"] = plan["job"]["name"]
         rows[0].update(jobs_before=None, jobs_after=None)
         self.fails(verify.check_schema, e, "train_jobs")
 
@@ -314,7 +337,10 @@ class DriverTests(unittest.TestCase):
         self.assertEqual(probe.hold("after_commit", 49, {}), {"hit": True})
         self.assertEqual(node.gate.call_count, 1)
         node.sandbox.data.call.return_value = {"hit": False}
-        self.assertIsNone(probe.hold("publication", 49, {}))
+        self.assertIsNone(probe.hold("after_commit", 49, {}))
+        node.oplog.records.items, node.oplog.published = [], []
+        with self.assertRaisesRegex(driver.InfraError, "missed shard write"):
+            probe.hold("publication", 49, {})
         probe.stalled = lambda: "no process"
         with self.assertRaises(driver.AgentFailure):
             probe.hold("publication", 59, {})

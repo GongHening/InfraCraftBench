@@ -153,7 +153,7 @@ def capture():
                   devices=[dict(node=n, role="prefill" if n == "n3" else "decode") for n in devices])
     return dict(plan="decode-migrate", seed=seed, calls=calls + [second], devices=list(devices.values()),
                 config_ops=[dict(method="GET", status=200, ended_ms=at, body_b64=encode(json.dumps(config).encode()))
-                            for at in (100, t + 120, t + 400, t + 800)],
+                            for at in (100, t + 120, t + 400, t + 800, second["sent_ms"] + 500)],
                 clock_offset_error_ms=0, phases=[dict(name="migrate", start_ms=30000)], faults=faults + again)
 
 
@@ -353,7 +353,8 @@ class AbandonedMigration(Records):
         self.assertEqual(self.check(), {"source": "n1", "copies": 1, "left_after_ms": 140, "cleanup_ms": 265})
 
     def test_copy_that_the_close_cancels(self):
-        self.xfer("n4", "import", "5").update(outcome="CANCELLED", released=False, at_ms=self.close + 5)
+        self.xfer("n4", "import", "5").update(outcome="CANCELLED", released=False,
+                                             t_end_ms=self.close + 1, at_ms=self.close + 5)
         self.xfer("n1", "release", "5").update(cause="ReleaseExport", at_ms=self.close + 9)
         self.sequence("n4")["closed_ms"] = self.close + 6
         self.sequence("n1")["closed_ms"] = self.close + 10
@@ -396,6 +397,29 @@ class AbandonedMigration(Records):
             self.call["client_close_ms"] = close
             with self.assertRaisesRegex(evidence.Missing, "did not leave during"):
                 self.check()
+
+    def test_close_waiting_for_import_reply_is_too_late(self):
+        line = self.xfer("n4", "import", "5")
+        self.call["client_close_ms"] = line["t_end_ms"] + 1
+        with self.assertRaisesRegex(evidence.Missing, "did not leave during"):
+            self.check()
+
+    def test_prompt_import_required_before_migration(self):
+        self.devices["n1"]["xfers"].remove(self.xfer("n1", "import", "2"))
+        with self.assertRaisesRegex(evidence.Violation, "prompt import"):
+            self.check()
+
+    def test_copied_prefix_must_be_large_and_immutable(self):
+        for blocks in (191, 230):
+            for line in (self.xfer("n1", "export", "5"), self.xfer("n4", "import", "5")):
+                line.update(blocks=blocks, bytes=blocks << 24)
+            with self.assertRaisesRegex(evidence.Violation, "immutable prefix"):
+                self.check()
+
+    def test_cancelled_migration_uses_the_computing_sequence(self):
+        self.xfer("n1", "export", "5")["seq"] += 1
+        with self.assertRaisesRegex(evidence.Violation, "computing sequences"):
+            self.check()
 
     def test_no_attempt(self):
         copy = self.xfer("n4", "import", "5")

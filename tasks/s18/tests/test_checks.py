@@ -61,8 +61,9 @@ def reference(start, count, blocks):
 class Capture:
     """What the evaluator records while a correct platform runs one case: one step takes one second."""
 
-    def __init__(self, kind):
+    def __init__(self, kind, abandon=None):
         self.kind, self.case = kind, schedule.cases(SEED)[kind]
+        self.abandon = abandon
         self.spec = self.case["spec"]
         self.v3 = "parity" in self.spec["checkpoint"]
         self.last = self.spec["max_steps"] - 1
@@ -90,6 +91,8 @@ class Capture:
         self.timeline.append((now, copy.deepcopy(self.catalog), len(self.events)))
 
     def io(self, ts, op, path, other="", size=4, pid=1, **extra):
+        if op == "write":
+            extra.setdefault("offset", 0)
         self.disk.append(dict(ts=ts, op=op, path=path, other=other, size=size, pid=pid, **extra))
 
     def record(self, now, name, rank, pid, attempt, world, **extra):
@@ -102,7 +105,10 @@ class Capture:
         old = ATTEMPTS[self.kind][index - 1][0] if index else world
         if old != world:
             sent = self.held if self.kind == "resize_inflight" else now - SECOND // 2
-            request = dict(at_ns=sent, status=202, body=json.dumps({"accepted": True, "from": old, "to": world}))
+            if self.kind == "commit_crash":
+                sent = next(p["started_ns"] for p in self.peers if p["attempt_id"] == "a2") + SECOND
+            request = dict(at_ns=sent, end_ns=sent + 1, status=202,
+                           body=json.dumps({"accepted": True, "from": old, "to": world}))
             self.faults.append(dict(action="resize", reply=request))
             self.event(now - SECOND // 2, "resize_requested", **{"from": old, "to": world})
         elif index:
@@ -120,6 +126,8 @@ class Capture:
                                    workload_sha256="w", job_spec={**self.spec, "world_size": world}))
             self.record(begin, "process_start", rank, pid, name, world, restored_step=resume, seed=SEED,
                         runtime="lock", backend="gloo", threads=1, workload_sha256="w", **state)
+            if last < first:
+                self.record(begin + 1, "stopped", rank, pid, name, world, next_step=first)
         if resume is not None:
             imported = "init_from" in self.spec and first == ATTEMPTS[self.kind][0][1]
             source = self.spec["init_from"]["path"] if imported else f"{ROOT}/step-{resume:08d}"
@@ -205,6 +213,11 @@ class Capture:
                 ts += SECOND * 3 // 2
                 self.io(ts + 2, "released", f"{base}/{file}", pid=pid)
             self.io(ts + 3, "fsync", f"{base}/{file}", pid=pid)
+        if self.abandon == step:
+            for file in files:
+                self.io(ts + 4, "unlink", f"{base}/{file}", pid=pids[0])
+            self.flushed = ts + 5
+            return
         tmp = f"{base}/.tmp-manifest.{txn}.json"
         self.io(ts + 4, "write", tmp, pid=pids[0])
         self.io(ts + 5, "fsync", tmp, pid=pids[0])
@@ -292,8 +305,8 @@ class Capture:
         elif self.kind == "retention":
             held = f"{ROOT}/step-00000017/shard-00000-of-00006.t17.osd"
             restart = min(p["observed_ns"] for p in self.peers if p["attempt_id"] == "a2")
-            self.io(restart - SECOND, "hold", held, pid=2000)
-            self.io(restart - 1, "released", held, pid=2000)
+            for offset, op in ((-SECOND - 1, "hold"), (-1, "released"), (0, "read")):
+                self.io(restart + offset, op, held, pid=2000, node="worker-0", phase="read", fault="h")
             self.held = restart - SECOND // 2
         elif self.agent:
             self.poll_agent()
@@ -429,6 +442,94 @@ class CaseTest(unittest.TestCase):
             final["events_tail"]["reply"]["body"] = json.dumps({"events": capture.events})
         self.assertEqual(self.violations("clean", everything), {"OBS-003"})
 
+    def test_abandoned_resize_save_is_not_due_after_a_later_stop(self):
+        for change in ("none", "published", "leftover", "never_started", "removed", "stop_missing", "bad_resume"):
+            with self.subTest(change=change):
+                capture = Capture("resize_inflight", abandon=7)
+                directory = f"{ROOT}/step-00000007"
+                if change == "published":
+                    capture.io(capture.held + 10, "rename", directory + "/.tmp-manifest.t7.json",
+                               directory + "/manifest.json")
+                if change == "never_started":
+                    capture.disk[:] = [r for r in capture.disk if not r["path"].startswith(directory + "/")]
+                if change == "removed":
+                    retired = max(r["ts"] for r in capture.disk if r["op"] == "unlink")
+                    capture.faults[0]["reply"].update(at_ns=retired + 1, end_ns=retired + 2)
+                if change == "stop_missing":
+                    del capture.snapshots["t8"]
+                    for _, catalog, _ in capture.timeline:
+                        catalog.pop(8, None)
+                if change == "bad_resume":
+                    next(r["record"] for r in capture.ranks if r["record"]["attempt_id"] == "a2"
+                         and r["record"]["event"] == "process_start")["restored_step"] = 7
+                def mutate(_, final, __):
+                    if change == "leftover":
+                        final["contents"]["step-00000007"] = ["abandoned.osd"]
+                verdicts, details = capture.judge(mutate)
+                if change == "none":
+                    self.assertEqual({k: details[k] for k, ok in verdicts.items() if ok is not True}, {})
+                self.assertIs(verdicts["CKP-001"], change == "none", details["CKP-001"])
+                self.assertIs(verdicts["RSH-003"], change == "none", details["RSH-003"])
+
+    def test_a_periodic_stop_still_needs_a_commit(self):
+        plan = [(4, 0, 7, (3, 7)), (6, 8, 23, (11, 15, 19, 23))]
+        with patch.dict(ATTEMPTS, resize_inflight=plan):
+            self.assertEqual(self.violations("resize_inflight", lambda *_: None), set())
+            verdicts, _ = Capture("resize_inflight", abandon=7).judge()
+            for key in ("CKP-001", "RSH-001", "RSH-003"):
+                self.assertIs(verdicts[key], False)
+        verdicts, _ = Capture("resize_inflight", abandon=8).judge()
+        self.assertFalse(verdicts["CKP-001"])
+
+    def test_a_later_due_call_can_wait_for_the_abandoned_save(self):
+        plan = [(4, 0, 11, (3, 7, 11)), (6, 12, 23, (15, 19, 23))]
+        with patch.dict(ATTEMPTS, resize_inflight=plan):
+            capture = Capture("resize_inflight", abandon=7)
+        # Steps 8 through 11 finish during the hold. The step 11 call remains blocked until after the resize.
+        end = capture.ends(7)
+        for row in capture.ranks:
+            r = row["record"]
+            if 8 <= r.get("step", 0) <= 11 and r["event"] != "checkpoint_return":
+                row["at_ns"] = end + (row["at_ns"] - end) // 4
+        call = max(row["at_ns"] for row in capture.ranks
+                   if row["record"]["event"] == "checkpoint_call" and row["record"]["step"] == 11)
+        for gap in (-1, 1):
+            capture.faults[0]["reply"].update(at_ns=call + gap, end_ns=call + gap + 1)
+            self.assertTrue(all(capture.judge()[0].values()))
+        capture.io(call - 1, "write", ROOT + "/step-00000011/shard-00000-of-00004.t11.osd")
+        self.assertFalse(capture.judge()[0]["CKP-001"])
+
+    def test_checkpoint_job_fields_and_saving_attempt(self):
+        for kind, txn in (("clean", "t23"), ("reshard", "t7"), ("stripe_import", "t15")):
+            with self.subTest(case=kind):
+                for key in ("seed", "max_steps", "model", "job_id", "world_size"):
+                    def mismatch(capture, *_):
+                        saved = capture.snapshots[txn]
+                        if key == "job_id":
+                            saved["manifest"]["job_id"] = "j-ffffffffffff"
+                        elif key == "world_size":
+                            saved["manifest"]["world_size"] = saved["world"] = 1
+                        else:
+                            saved["job_fields"][key] = (dict(capture.spec["model"], memory_warmup_steps=7)
+                                                       if key == "model" else 1)
+                    self.assertIn("CKP-001", self.violations(kind, mismatch), key)
+
+    def test_overlap_stops_at_the_first_sync_after_publication(self):
+        def cleanup(capture, *_):
+            capture.io(capture.end, "fsync", f"{ROOT}/step-00000003")
+        self.assertEqual(self.violations("clean", cleanup), set())
+        def finished_late(capture, *_):
+            capture.io(capture.ends(21), "fsync", f"{ROOT}/step-00000019")
+            for r in capture.ranks:
+                if r["record"]["event"] == "step_end" and r["record"]["step"] == 20:
+                    r["at_ns"] += SECOND * 3 // 4
+        def terminal_early(capture, *_):
+            capture.io(capture.ends(20), "write", f"{ROOT}/step-00000023/job-state.t23.json")
+        def missing_return(capture, *_):
+            capture.ranks.remove(next(r for r in capture.ranks if r["record"]["event"] == "checkpoint_return"))
+        for change in (finished_late, terminal_early, missing_return):
+            self.assertIn("ASY-002", self.violations("clean", change), change.__name__)
+
     def test_resize_reply_and_metrics(self):
         def reply(_, final, __):
             final["faults"][0]["reply"]["body"] = json.dumps({"accepted": True})
@@ -543,8 +644,9 @@ class CaseTest(unittest.TestCase):
             for row in capture.ranks:
                 if row["record"]["event"] == "process_start" and row["record"]["attempt_id"] == "a2":
                     row["record"].update(restored_step=7, dense_sha256="d7", full_sha256="f7")
-        for change in (unlisted, self.rewrite(late), again, older):
+        for change in (unlisted, self.rewrite(late), older):
             self.assertEqual(self.violations("commit_crash", change), {"REC-004"})
+        self.assertEqual(self.violations("commit_crash", again), {"REC-004", "RSH-005"})
         def lost(events):
             events.remove(next(e for e in events if e["detail"].get("transaction_id") == "t11"))
         self.assertLessEqual({"REC-004", "CKP-001"}, self.violations("commit_crash", self.rewrite(lost)))
@@ -560,6 +662,94 @@ class CaseTest(unittest.TestCase):
         def saved(capture, *_):
             capture.snapshots["t15"]["attempt"] = "a2"
         self.assertLessEqual({"RSH-005", "CKP-001"}, self.violations("commit_crash", saved))
+
+    def test_resize_preserves_the_selected_checkpoint_during_cleanup(self):
+        directory = f"{ROOT}/step-00000011"
+        old = directory + "/job-state." + "c" * 32 + ".json"
+        hidden = directory + "/.tmp-cleanup"
+        state = directory + "/job-state.t11.json"
+        shard = directory + "/shard-00000-of-00006.t11.osd"
+        manifest = directory + "/manifest.json"
+
+        def cleanup(op, path, other=""):
+            def change(capture, *_):
+                at = next(r["ts"] for r in capture.disk if r["op"] == "rename" and r["other"] == manifest)
+                capture.io(at - 6, "create", old, pid=1000)
+                capture.io(at - 5, "write", old, pid=1000)
+                capture.io(at + 300, op, path, other)
+                if other == hidden:
+                    capture.io(at + 301, "unlink", hidden)
+            return change
+
+        for change in (cleanup("unlink", old), cleanup("rename", old, hidden)):
+            self.assertEqual(self.violations("commit_crash", change), set())
+        for change in (cleanup("unlink", state), cleanup("unlink", manifest), cleanup("truncate", shard),
+                       cleanup("write", old), cleanup("rename", hidden, old), cleanup("rename", old, state),
+                       cleanup("rename", shard, hidden), cleanup("rename", directory, ROOT + "/.old")):
+            self.assertIn("RSH-005", self.violations("commit_crash", change))
+
+    def test_crash_durability_precedes_the_first_successor_pid(self):
+        def move_start(delta):
+            def change(capture, *_):
+                first = min(p["started_ns"] for p in capture.peers if p["attempt_id"] == "a2")
+                for peer in capture.peers:
+                    if peer["attempt_id"] == "a2":
+                        peer["started_ns"] = first + delta
+            return change
+        self.assertEqual(self.violations("commit_crash", move_start(SECOND)), set())
+        self.assertIn("REC-004", self.violations("commit_crash", move_start(-SECOND)))
+        verdicts, details = Capture("commit_crash").judge(move_start(-checks.START_TICK_NS // 2))
+        self.assertIsNone(verdicts["REC-004"])
+        self.assertIn("timing_uncertain", details["REC-004"])
+
+        def late_event(_, __, responses):
+            poll = next(r for r in responses if (r["view"]["attempt"] or {}).get("id") == "a2")
+            poll["events"]["body"] = json.dumps({"events": []})
+        self.assertEqual(self.violations("commit_crash", late_event), {"REC-004"})
+
+    def test_ordinary_resize_does_not_prove_stop_before_the_first_step(self):
+        plan = [(6, 0, 11, (3, 7, 11)), (6, 12, 12, (12,)), (4, 13, 23, (15, 19, 23))]
+        with patch.dict(ATTEMPTS, commit_crash=plan):
+            capture = Capture("commit_crash")
+            self.assertIs(capture.judge()[0]["RSH-005"], False)
+            # An accepted request before the first step was ignored above. A late request lacks timing evidence.
+            started = min(r["at_ns"] for r in capture.ranks if r["record"]["event"] == "step_begin"
+                          and r["record"]["attempt_id"] == "a2")
+            capture.faults[0]["reply"].update(at_ns=started + 1, end_ns=started + 2)
+            verdicts, details = capture.judge()
+            self.assertIsNone(verdicts["RSH-005"])
+            self.assertIn("timing_uncertain", details["RSH-005"])
+        def missing(capture, *_):
+            capture.ranks[:] = [r for r in capture.ranks if r["record"]["event"] != "stopped"]
+        def removed(capture, *_):
+            capture.io(capture.end - SECOND, "unlink", f"{ROOT}/step-00000011/manifest.json")
+        for change in (missing, removed):
+            self.assertIn("RSH-005", self.violations("commit_crash", change))
+
+    def test_restore_delay_must_cover_a_successful_recovery_read(self):
+        def controller(capture, *_):
+            for row in capture.disk:
+                if row.get("fault") == "h":
+                    row.update(pid=99, node="controller")
+        def early(capture, final, _):
+            for row in capture.disk:
+                if row.get("fault") == "h":
+                    row["ts"] -= 5 * SECOND
+            final["inventory_samples"][0]["at_ns"] -= 5 * SECOND
+        def late(capture, final, _):
+            for row in capture.disk:
+                if row.get("fault") == "h":
+                    row["ts"] += 5 * SECOND
+            final["inventory_samples"][0]["at_ns"] += 5 * SECOND
+        def failed_read(capture, *_):
+            capture.disk[:] = [r for r in capture.disk if r.get("fault") != "h" or r["op"] != "read"]
+        def wrong_file(capture, *_):
+            next(r for r in capture.disk if r.get("fault") == "h" and r["op"] == "read")["path"] += ".other"
+        def deleted(capture, *_):
+            capture.io(capture.held + 5, "unlink", f"{ROOT}/step-00000017/job-state.t17.json")
+        self.assertEqual(self.violations("retention", controller), set())
+        for change in (early, late, failed_read, wrong_file, deleted):
+            self.assertIn("CKP-004", self.violations("retention", change), change.__name__)
 
     def test_agent_that_dies(self):
         def forgotten(_, final, __):
@@ -623,6 +813,39 @@ class CaseTest(unittest.TestCase):
             with self.subTest(change=change.__name__):
                 self.assertEqual(self.violations("eio_retry", change), {"CKP-005"})
 
+    def test_retries_cover_all_offsets_before_the_next_sync(self):
+        for phase in ("write", "fsync"):
+            def chunks(ranges):
+                def change(capture, *_):
+                    failed = next(r for r in capture.disk if r["op"] == "eio" and r["phase"] == phase)
+                    path = failed["path"]
+                    capture.disk[:] = [r for r in capture.disk if not (
+                        r["op"] == "write" and r["path"] == path and r["ts"] > failed["ts"])]
+                    for index, (offset, size) in enumerate(ranges):
+                        capture.io(failed["ts"] + 0.5 * (1 + index), "write", path, size=size, offset=offset)
+                return change
+            for ranges, expected in (
+                    ([(50, 50), (0, 50)], set()), ([(0, 75), (50, 50)], set()),
+                    ([(0, 50), (25, 50)], {"CKP-005"}), ([(0, 49), (50, 51)], {"CKP-005"}),
+                    ([(1, 100)], {"CKP-005"})):
+                with self.subTest(phase=phase, ranges=ranges):
+                    self.assertEqual(self.violations("eio_retry", chunks(ranges)), expected)
+
+    def test_partial_flushes_during_a_complete_rewrite(self):
+        def split(capture, *_):
+            error = next(r for r in capture.disk if r["op"] == "eio" and r["phase"] == "fsync")
+            path, ts = error["path"], error["ts"]
+            next(r for r in capture.disk if r["path"] == path and r["op"] == "write" and r["ts"] > ts)["size"] = 50
+            capture.io(ts + 1.5, "fsync", path)
+            capture.io(ts + 2, "write", path, offset=50, size=50)
+        self.assertEqual(self.violations("eio_retry", split), set())
+        def late(capture, *_):
+            split(capture)
+            trigger = capture.disk[-1]
+            trigger["ts"] = capture.end - 2
+            capture.io(capture.end - 1, "fsync", trigger["path"])
+        self.assertIn("CKP-005", self.violations("eio_retry", late))
+
     def test_rejections_newest_first_and_a_start_from_nothing(self):
         def reverse(events):
             first, second = [e for e in events if e["type"] == "checkpoint_rejected"]
@@ -635,12 +858,33 @@ class CaseTest(unittest.TestCase):
         self.assertEqual(self.violations("truncate", resumed), {"REC-001"})
         self.assertEqual(self.violations("v1_import", resumed), {"DET-001", "REC-003"})
 
-    def test_replicated_state_of_the_large_job(self):
+    def test_large_job_memory_limits_and_coverage(self):
         for allowance, expected in ((500, set()), (700, {"MEM-002"}), (800, {"MEM-002", "MEM-003"})):
             capture = Capture("large_state")
             capture.worker_bytes = allowance * 1_000_000
-            verdicts, _ = capture.judge()
+            verdicts, details = capture.judge()
             self.assertEqual({key for key, ok in verdicts.items() if not ok}, expected)
+        self.assertEqual(details["MEM-002"]["steady"]["4"]["windows"], 0)
+        self.assertEqual(details["MEM-002"]["steady"]["6"]["windows"], 1)
+        self.assertEqual(details["MEM-003"]["save"]["4"]["windows"], 1)
+        self.assertEqual(details["MEM-003"]["restore"]["4"]["windows"], 1)
+        # The public allowance alone does not identify which tensors occupy it.
+        full_moments = 8 * capture.blocks * L.BLOCK
+        self.assertEqual(full_moments, 553 * 1024**2)
+        self.assertEqual(details["MEM-002"]["steady"]["6"]["limit_bytes"], 569 * 1024**2)
+        self.assertGreaterEqual(details["MEM-002"]["steady"]["6"]["limit_bytes"], full_moments)
+        for attempt, world in (("a1", 6), ("a2", 4)):
+            diagnostic = details["MEM-002"]["training_diagnostics"][attempt]
+            self.assertEqual(diagnostic["world_size"], world)
+            self.assertGreater(diagnostic["samples"], 0)
+            self.assertEqual(diagnostic["peak_delta_bytes"], {"worker-0": capture.worker_bytes - 100})
+            self.assertEqual(sum(diagnostic["expected_moment_bytes"].values()), full_moments)
+        # A shorter second segment has neither kind of sample. No extra gate applies to the diagnostic.
+        plan = [(6, 0, 6, (6,)), (4, 7, 8, (8,))]
+        with patch.dict(ATTEMPTS, large_state=plan):
+            verdicts, details = Capture("large_state").judge()
+            self.assertTrue(verdicts["MEM-002"])
+            self.assertEqual(details["MEM-002"]["training_diagnostics"]["a2"]["samples"], 0)
 
     def test_uninterpretable_data_stays_in_its_check(self):
         def garbled(_, final, __):

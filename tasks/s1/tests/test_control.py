@@ -1,6 +1,7 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 """The verdicts of the control plan, over synthetic records of a deployment that meets both requirements."""
 import copy
+import json
 from pathlib import Path
 import random
 import sys
@@ -155,6 +156,28 @@ class ControlTests(unittest.TestCase):
         self.device[SELECTIVE].append((ns(25), 2))
         self.assertEqual(self.failed(), {"DET-003"})
         self.assertIn("invalid", self.result["DET-003"])
+        self.setUp()
+        self.device[TARGET].append((ns(25), 1))
+        self.assertEqual(self.failed(), {"DET-003"})
+        self.assertIn("invalid", self.result["DET-003"])
+
+    def test_selective_delays_cover_reads_writes_and_flushes(self):
+        seeds = json.loads(Path(__file__).with_name("profile.json").read_text())["seeds"]
+        kinds = [control.choose(seed, "trial", seeds)[1]["kind"] for seed in seeds]
+        self.assertCountEqual(kinds, ("read", "write", "flush"))
+        for kind in kinds:
+            with self.subTest(kind=kind):
+                self.setUp()
+                self.log["kind"] = kind
+                cluster = Mock()
+                control.compare(cluster, Mock(), dict(selective=SELECTIVE, kind=kind, marks={}))
+                cluster.record_fault.assert_any_call(SELECTIVE, True, (kind,))
+                op = tuple(control.KINDS).index(kind)
+                common = [(t, k) for t, k in self.device[SELECTIVE] if t < ns(23)]
+                self.device[SELECTIVE] = common+[(ns(t), op) for t in range(23, 32)]
+                self.assertEqual(self.failed(), set())
+                self.device[SELECTIVE] = common+[(ns(t), op) for t in range(23, 25)]
+                self.assertEqual(self.failed(), {"DET-003"})
 
     def test_the_incident_outlives_every_controller(self):
         # A controller that comes back without memory, and one that comes back with an old placement.

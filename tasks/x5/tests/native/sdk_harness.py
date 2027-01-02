@@ -514,10 +514,40 @@ def scenario_definite(ctx, language, seed):
     return run
 
 
+def scenario_last_refusal(ctx, language, seed):
+    """A refusal on the last permitted attempt still invalidates the next call's route."""
+    run = Run(ctx, language, "last-refusal", seed, {"max_retries": 0})
+    epoch = TWO53 + 7 + seed
+
+    def primary(region, number):
+        run.scenario.routes.update({r: route_doc(number, region, r, run.regions.url, 5000)
+                                    for r in ("east", "west")})
+
+    def handler(region, x, n):
+        if region == "east":
+            primary("west", epoch + 1)
+            return error_reply(421, "REGION_NOT_PRIMARY", True, True, region, str(epoch + 1), primary="west")
+        return put_ok(region, epoch + 1, x, n)
+
+    primary("east", epoch)
+    run.scenario.handler = handler
+    run.configure()
+    refused = run.op(1, "put_object", put_args(seed, 1))
+    run.expect(refused.get("error", {}).get("code") == "REGION_NOT_PRIMARY" and len(run.exchanges("PUT")) == 1,
+               "redirect ignored the zero retry budget")
+    next_call = run.op(2, "put_object", put_args(seed, 2))
+    puts = run.exchanges("PUT")
+    run.expect(next_call.get("result") == "ok" and [x.region for x in puts] == ["east", "west"]
+               and any(puts[0].ended <= x.started <= puts[1].started for x in run.exchanges("GET", "/geo/v1/routes")),
+               "stale primary reused after a final refusal")
+    return run
+
+
 def write_redirect(ctx, seed):
     """X5-SDK-002 (REQ-X5-SDK-002)."""
-    problems, _ = run_both(ctx, seed, [scenario_redirect_421, scenario_redirect_fenced, scenario_definite])
-    return finish(problems, {"scenarios": 3})
+    problems, _ = run_both(ctx, seed, [scenario_redirect_421, scenario_redirect_fenced, scenario_definite,
+                                       scenario_last_refusal])
+    return finish(problems, {"scenarios": 4})
 
 
 # ---------------------------------------------------------------------------------------------- SDK-003 retries
@@ -707,11 +737,42 @@ def scenario_not_serving_reply(ctx, language, seed):
     return run
 
 
+def scenario_partial_then_refused(ctx, language, seed):
+    """Only the region that sent the partial response can replay this call."""
+    run = Run(ctx, language, "partial-then-refused", seed, {"max_retries": 2})
+    epoch = TWO53 + 29 + seed
+    run.scenario.routes.update({r: route_doc(epoch, "east", r, run.regions.url, 3000, weights={"east": 100, "west": 0})
+                                for r in ("east", "west")})
+
+    def handler(region, x, n):
+        reply = chat_ok(region, epoch)
+        if n == 1 and region == "east":
+            return Reply("partial", 200, reply.headers, raw=json.dumps(reply.value).encode(), sent=8)
+        if n == 2:
+            return error_reply(503, "NOT_SERVING", True, True, region, str(epoch))
+        return reply
+
+    run.scenario.handler = handler
+    run.configure()
+    args = chat_args(seed, 1, request_id="pq-%d" % seed, idempotency_key="pk-%d" % seed,
+                     traceparent=traceparent(seed, 1))
+    result = run.op(1, "chat", args)
+    posts = run.exchanges("POST")
+    regions = [x.region for x in posts]
+    run.expect((regions == ["east", "east", "east"] and result.get("result") == "ok")
+               or (regions == ["east", "east"] and result.get("error", {}).get("code") == "NOT_SERVING"),
+               "replay after partial response and refusal: %r" % (regions,))
+    _identity_equal(run, posts, args["idempotency_key"], args["traceparent"])
+    run.expect(all(x.headers.get("x-idd-request-id") == args["request_id"] for x in posts),
+               "request ID changed during same-region replay")
+    return run
+
+
 def read_failover(ctx, seed):
     """X5-SDK-004 (REQ-X5-SDK-004)."""
     problems, _ = run_both(ctx, seed, [scenario_refused_region, scenario_not_serving, scenario_partial,
-                                       scenario_not_serving_reply])
-    return finish(problems, {"scenarios": 4})
+                                       scenario_not_serving_reply, scenario_partial_then_refused])
+    return finish(problems, {"scenarios": 5})
 
 
 # ---------------------------------------------------------------------------------------------- SDK-005 portability

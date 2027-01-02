@@ -6,6 +6,9 @@ from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import queue
+import re
+import select
+import socket
 import subprocess
 import sys
 import threading
@@ -93,11 +96,60 @@ class IngressServer(ThreadingHTTPServer):
     request_queue_size = 128
 
 
+class StreamTap:
+    """Observe the first SSE role and stop the downstream bytes exactly at a cancellation boundary."""
+
+    def __init__(self, limit):
+        self.limit = limit
+        self.pending = b""
+        self.first = True
+        self.begun = False
+        self.delivered = 0
+
+    def forward(self, chunk):
+        if not self.first and self.limit is None:
+            return chunk, False
+        self.pending += chunk
+        while boundary := re.search(rb"\r?\n\r?\n", self.pending):
+            block, self.pending = self.pending[:boundary.start()], self.pending[boundary.end():]
+            data = b"\n".join(line[5:].lstrip(b" ") for line in block.splitlines() if line.startswith(b"data:"))
+            if not data:
+                continue
+            obj = mapping(data) or {}
+            choices = obj.get("choices")
+            choice = choices[0] if isinstance(choices, list) and len(choices) == 1 else None
+            delta = choice.get("delta") if isinstance(choice, dict) else None
+            if self.first:
+                self.first = False
+                self.begun = (isinstance(obj.get("halyard"), dict) and isinstance(delta, dict)
+                              and delta.get("role") == "assistant" and "error" not in obj)
+                if self.limit is None:
+                    self.pending = b""
+                    break
+            elif (isinstance(delta, dict) and isinstance(delta.get("content"), str)
+                  and choice.get("finish_reason") is None):
+                self.delivered += 1
+                if self.delivered == self.limit:
+                    # The same upstream read can contain several events, even the end of the stream.
+                    return chunk[:len(chunk) - len(self.pending)], True
+        return chunk, False
+
+
+def client_closed(connection, timeout):
+    """Observe the downstream EOF or reset, while withholding events past the requested count."""
+    try:
+        ready, _, _ = select.select([connection], [], [], timeout)
+        return bool(ready) and not connection.recv(1, socket.MSG_PEEK)
+    except ConnectionResetError:
+        return True
+
+
 class Proxy:
     def __init__(self, upstream, clock, rows):
         self.upstream, self.clock, self.rows = upstream, clock, rows
         self.attempts = defaultdict(int)
-        self.begun, self.ended = set(), set()  # Calls that have received a part of a body, and calls with an ended attempt.
+        self.begun, self.ended = set(), set()  # A valid role was delivered, or a 200 attempt ended.
+        self.abort_after = {}
         self.lock = threading.Lock()
         owner = self
 
@@ -132,6 +184,8 @@ class Proxy:
         excluded = {"host", "connection", "transfer-encoding", "keep-alive"}
         upstream_headers = {k: v for k, v in headers.items() if k not in excluded}
         chunks, response_headers, status, first = [], {}, 0, None
+        first_event, closed = None, False
+        response = None
         sent = self.clock.now()
         try:
             connection.request("POST", handler.path, body=raw, headers=upstream_headers)
@@ -144,20 +198,33 @@ class Proxy:
                 if name not in excluded:
                     handler.send_header(name, value)
             handler.end_headers()
+            stream = status == 200 and "text/event-stream" in response_headers.get("content-type", "")
+            tap = StreamTap(self.abort_after.get(ident)) if stream else None
             while chunk := response.read1(65536):
+                chunk, at_limit = tap.forward(chunk) if tap else (chunk, False)
                 handler.wfile.write(chunk)
                 handler.wfile.flush()
                 chunks.append(chunk)
-                self.begun.add(ident)
+                if tap and tap.begun and first_event is None:
+                    first_event = self.clock.now()
+                    self.begun.add(ident)
+                if at_limit:
+                    closed = client_closed(handler.connection, max(0, 30 - (self.clock.now() - sent) / 1000))
+                    break
         except (HTTPException, OSError):
             pass
         finally:
+            ended = self.clock.now()
+            if response is not None:
+                response.close()
             connection.close()
             self.rows.append(dict(id=f"{ident}/{attempt}", call_id=ident, attempt=attempt, sent_ms=sent,
-                                  first_byte_ms=first, ended_ms=self.clock.now(), status=status,
+                                  first_byte_ms=first, first_event_ms=first_event, ended_ms=ended, status=status,
+                                  client_closed=closed,
                                   request_headers=headers, request_body_b64=b64(raw), response_headers=response_headers,
                                   body_gzip_b64=b64(gzip.compress(b"".join(chunks), mtime=0))))
-            self.ended.add(ident)
+            if status == 200:
+                self.ended.add(ident)
 
 
 class Adapter:
@@ -216,6 +283,9 @@ class Adapter:
             if row is None or not isinstance(frame.get("sdk_result"), dict):
                 self.malformed += 1
                 continue
+            if row["abort_after_events"] and (frame["sdk_result"].get("result"), frame["sdk_result"].get("code")) != (
+                    "error", "cancelled"):
+                self.problems.append(f"{ident}: sdk-load did not report cancellation")
             row["sdk_result"] = json.dumps(frame["sdk_result"], ensure_ascii=False, separators=(",", ":"))
             row["finished_ms"] = at
 

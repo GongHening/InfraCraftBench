@@ -9,6 +9,8 @@ from socketserver import TCPServer
 import threading
 from urllib.parse import urlsplit
 
+from driver import MAX_RUNNING, QUEUE_LIMIT
+
 FRONT = {"c1": "127.0.1.1", "c2": "127.0.1.2", "c3": "127.0.1.3"}
 DEVICE = {"n1": "127.0.2.1", "n2": "127.0.2.2", "n3": "127.0.2.3"}
 NODES = {**FRONT, **DEVICE}
@@ -177,6 +179,7 @@ def configuration_problems(inventory, started):
                 node = next(node for node in inventory["nodes"] if node["name"] == service["node"])
                 for key, value in dict(LF_DEVICE_SOCKET=node["devices"][0]["socket"], LF_MODEL_PATH=inventory["model"]["path"],
                                        LF_CONTROL_URL=url["c1"] + ":8300", LF_INTERNAL_TOKEN=config["internal_token"],
+                                       LF_MAX_RUNNING=str(MAX_RUNNING), LF_QUEUE_LIMIT=str(QUEUE_LIMIT),
                                        LF_CACHE_RESERVE=str(config["engine_reserve_blocks"]),
                                        LF_SHARED_CAPACITY_BLOCKS=str(config["shared_capacity_blocks"])).items():
                     expect(service, key, env.get(key), value)

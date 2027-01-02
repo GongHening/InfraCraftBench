@@ -30,7 +30,7 @@ from observations import Proxy, http
 from plan import DATA_NODES, SEEDS, fetch_requests
 from single_host import apply_evaluation
 from topology import Topology
-from verify_data import packing
+from verify_data import _crc_corruption, crc_probes, packing
 from verify_faults import coordinator_restart, transport_retries
 
 PLAN = "a" * 64
@@ -149,6 +149,72 @@ class WorkerTests(unittest.TestCase):
         # A handler records its request after the reply, so two rows can be stored in either order.
         rows = sorted(case.obs.rows["proxy"], key=lambda r: r["start_ns"])
         self.assertEqual([(r["impairment"], r["records"]) for r in rows], [("previous_plan", 0), (None, 1), (None, 0)])
+
+    def test_old_plan_header_survives_a_failed_body_write(self):
+        case, request = self.relay("revision")
+        old = "b" * 64
+        self.worker.side_effect = lambda _address, _method, path, **_: (
+            upstream(frame(token=1), old) if "plan=" + old in path else upstream(frame()))
+        relay = case.proxy.servers[0].RequestHandlerClass
+        send = relay.response_headers
+
+        def close_after_headers(handler, status, headers, body):
+            result = send(handler, status, headers, body)
+            handler.wfile.write = Mock(side_effect=BrokenPipeError)
+            return result
+
+        with patch.object(relay, "response_headers", side_effect=BrokenPipeError):
+            self.assertEqual(request(PATH)[0], 0)
+        deadline = time.monotonic() + 3
+        while not case.obs.rows["proxy"] and time.monotonic() < deadline:
+            time.sleep(.01)
+        with patch.object(relay, "response_headers", close_after_headers):
+            self.assertEqual(request(PATH)[1]["x-wren-plan"], old)
+        self.assertEqual(request(PATH)[1]["x-wren-plan"], PLAN)
+        case.proxy.close()
+        first, second, retry = sorted(case.obs.rows["proxy"], key=lambda r: r["start_ns"])
+        self.assertIsNone(first["headers_ns"])
+        self.assertFalse(second["complete"])
+        self.assertLessEqual(second["headers_ns"], retry["start_ns"])
+        self.assertIsNotNone(second["token_digest"])
+        self.assertEqual((second["records"], retry["records"]), (0, 1))
+
+    def test_each_checksum_fault_is_complete_and_followed_by_a_valid_retry(self):
+        case, request = self.relay("loader")
+        actions, probes = [], {}
+        plan = SimpleNamespace(plan_id=PLAN, has=lambda sid: sid == 0, tokens=lambda _: bytes(258))
+        reference = SimpleNamespace(window=lambda *_: [0] * 32)
+        for pid, effect in enumerate(("record_crc", "trailer_crc"), 10):
+            self.topology.socket_owner.return_value = pid
+            fault = dict(effect=effect, plan=PLAN, sids=[0], node="trainer-0")
+            case.proxy.crc_fault = fault
+            body = request(PATH)[2]
+            self.assertEqual(len(body), len(frame()))
+            self.assertEqual(_crc_corruption(body, [0], plan, effect), 0)
+            with self.assertRaises(Failure if effect == "record_crc" else TrailerCRCError):
+                parse_wsb2(body, [0])
+            with self.assertRaises(Missing):
+                _crc_corruption(frame(), [0], plan, effect)
+            self.assertEqual(request(PATH)[2], frame())
+            actions.append(dict(id=effect, node="trainer-0", crc_fault=fault,
+                                files=dict(spec=json.dumps(dict(job=dict(data=dict(mixture=[])))))))
+            probes[effect] = dict(id=effect)
+            case.obs.add("exec", event="exec", trainer=True, env=dict(WREN_ATTEMPT=effect), node="trainer-0", pid=pid)
+        case.proxy.close()
+        capture = SimpleNamespace(stream=case.obs.rows.__getitem__, probes=lambda: probes)
+        ctx = SimpleNamespace(case=lambda *_: capture, spec=lambda _: dict(actions=actions), need_plan=lambda: plan,
+                              reference=lambda *_: reference,
+                              need_bundle=lambda: SimpleNamespace(bytes=lambda rel: (self.root / rel).read_bytes()))
+        with patch("verify_data._probe_batches") as check:
+            crc_probes(ctx, self.seed)
+            self.assertEqual(check.call_count, 2)
+            for row in case.obs.rows["proxy"]:
+                if row["impairment"]:
+                    with patch.dict(row, complete=False), self.assertRaises(Missing):
+                        crc_probes(ctx, self.seed)
+                else:
+                    with patch.dict(row, pid=777), self.assertRaises(Failure):
+                        crc_probes(ctx, self.seed)
 
     def test_a_stale_frame_that_nobody_waits_for_is_sent_again(self):
         case, request = self.relay("revision")
@@ -420,6 +486,10 @@ s.recv(1)
             rows.append(dict(target="coord", path="/v1/plan", status=200, at_ns=t, body=json.dumps(dict(plan_id=PLAN))))
             rows.append(dict(target="coord", path="/metrics", status=200, at_ns=t,
                              body=f"# TYPE restarts_total counter\nrestarts_total {i}\n"))
+        for t in (1, 4, 8):
+            workers = [dict(id=name, state="up", shards=1) for name in DATA_NODES]
+            rows.insert(-1, dict(target="coord", path="/v1/workers", status=200, at_ns=t,
+                                 body=json.dumps(dict(workers=workers))))
         run = SimpleNamespace(case=SimpleNamespace(id="coord-restart", stream=lambda _: rows),
                               lifecycle=events.get, check_exact=Mock())
         ctx = SimpleNamespace(need_plan=lambda: SimpleNamespace(plan_id=PLAN))
@@ -478,9 +548,10 @@ s.recv(1)
             ("delay", 200, True, 1), ("delay", 200, False, 0), (None, 200, False, 0)])
         self.assertEqual(case.obs.errors, [])
 
-    def test_transport_health_then_faults_and_exact_trajectory(self):
+    @patch("verify_faults.crc_probes")
+    def test_transport_health_then_faults_and_exact_trajectory(self, checksums):
         case, request = self.relay("transport")
-        case.fault(dict(action="transport_on", nodes=["trainer-0"], reset_permille=1000))
+        case.fault(dict(action="transport_on", nodes=["trainer-0"], reset_permille=1000, delay_s=.01))
         self.worker.return_value = (200, {}, b"ok")
         self.assertEqual(request("/healthz")[0], 200)
         self.assertEqual(request(PATH)[0], 0)
@@ -489,20 +560,26 @@ s.recv(1)
         self.assertEqual(request(PATH)[0], 502)
         self.worker.return_value = upstream(frame())
         self.assertEqual(request(PATH)[2], frame()[:len(frame()) // 2])
+        case.proxy.impairments = dict(reset_permille=0, truncate_permille=0, delay_permille=1000, delay_s=.01)
+        self.assertEqual(request(PATH)[2], frame())
         case.fault(dict(action="transport_off", nodes=["trainer-0"]))
         self.assertEqual(request(PATH)[2], frame())
         case.proxy.close()
         rows = case.obs.rows
-        self.assertCountEqual([row["impairment"] for row in rows["proxy"]], ["reset", "truncate", None, None])
+        self.assertCountEqual([r["impairment"] for r in rows["proxy"]], ["reset", "truncate", "delay", None, None])
         start = rows["lifecycle"][0]["at_ns"]
         for step in (0, 1):
-            t = start - 100 + 101 * step
+            t = start - 100 if step == 0 else time.monotonic_ns()
             def emit(event, **details):
                 row = dict(job="job", W=1, rank=0, event=event, attempt_id="a", step=step, **details)
                 rows["audit"].append(dict(record=row, node="trainer-0", pid=123, at_ns=t))
             if not step:
                 emit("process_start")
+            if step:
+                t, completed = start + 1, t
             emit("step_begin")
+            if step:
+                t = completed
             for i in range(8):
                 emit("batch_request", accumulation=i)
                 emit("batch", accumulation=i, sids=[0] * 4, tokens_sha256="hash")
@@ -510,8 +587,16 @@ s.recv(1)
         capture = SimpleNamespace(id="transport", stream=rows.__getitem__)
         ctx = SimpleNamespace(case=lambda *_: capture, spec=lambda _: dict(job=dict(name="job", max_steps=2,
                               data={"mixture": []})), reference=lambda *_: None, stream=lambda *_: [0] * 64,
-                              tokens_digest=lambda _: "hash", record_metric=Mock())
+                              tokens_digest=lambda _: "hash", record_metric=Mock(),
+                              need_plan=lambda: SimpleNamespace(plan_id=PLAN, has=lambda sid: sid == 0))
         self.assertIn("trajectory exact", transport_retries(ctx, self.seed))
+        checksums.assert_called_once_with(ctx, self.seed)
+        delay = next(r for r in rows["proxy"] if r["impairment"] == "delay")
+        with patch.dict(delay, held_ns=0), self.assertRaises(Missing):
+            transport_retries(ctx, self.seed)
+        retry = next(r for r in rows["proxy"] if r["impairment"] is None and r["complete"])
+        with patch.dict(retry, pid=777), self.assertRaises(Missing):
+            transport_retries(ctx, self.seed)
         rows["audit"][-2]["record"]["sids"][0] = 1
         with self.assertRaises(Failure):
             transport_retries(ctx, self.seed)
@@ -521,8 +606,9 @@ s.recv(1)
             with patch.dict(cut, change), self.assertRaises(Missing):
                 transport_retries(ctx, self.seed)
         reset = next(r for r in rows["proxy"] if r["impairment"] == "reset")
-        with patch.dict(reset, status=200), self.assertRaises(Missing):
-            transport_retries(ctx, self.seed)
+        for change in (dict(status=200), dict(path=PATH + "999", sids=[999]), dict(pid=777)):
+            with patch.dict(reset, change), self.assertRaises(Missing):
+                transport_retries(ctx, self.seed)
         rows["proxy"].clear()
         with self.assertRaises(Missing):
             transport_retries(ctx, self.seed)

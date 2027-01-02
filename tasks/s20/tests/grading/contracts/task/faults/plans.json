@@ -170,6 +170,11 @@
           ],
           "fraction_each": 0.05,
           "selection": "fixed per trainer node, worker and request path (interfaces/worker-api.md)"
+        },
+        {
+          "kind": "checksum",
+          "target": "two separate one-step loader probes outside the training job",
+          "effect": "One full-length response per probe has a changed token. Only the record CRC is wrong in one probe and only the frame CRC is wrong in the other."
         }
       ]
     },

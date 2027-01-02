@@ -1,4 +1,5 @@
 """Offline tests of the check that lets hundreds of thousands of keys expire at one moment, with a few thousand."""
+from contextlib import ExitStack
 import time
 from types import SimpleNamespace
 import unittest
@@ -24,12 +25,11 @@ class SetsTest(unittest.TestCase):
                 sets = d2_expiry.Sets(ctx, control)
                 self.assertEqual({name: len(frames) for name, frames in sets.probes().items()},
                                  {"GET": 4096, "PUT": 100})
-                channels = [_bulk.Channel(ctx) for _ in range(d2_expiry.WRITERS)]
-                begin, end = sets.expire(channels, 0)
-                self.assertLess(begin, end)
-                sets.scan_dead_keys(0.2)
-                for channel in channels:
-                    channel.close()
+                with ExitStack() as stack:
+                    channels = [stack.enter_context(_bulk.Channel(ctx)) for _ in range(d2_expiry.WRITERS)]
+                    begin, end = sets.expire(channels, 0)
+                    self.assertLess(begin, end)
+                    sets.scan_dead_keys(0.2)
                 sets.fill_up()
                 with _bulk.Channel(ctx) as channel:
                     sets.write_dead_keys(channel)

@@ -44,6 +44,7 @@ def recovery_trials(nodes, audit, storage, network, origin, out, plan, trials):
     job = job_identity(submitted)
     path = "/api/v1/jobs/" + quote(job, safe="")
     trials.update(config=spec, job_id=job)
+    deadline = time.monotonic() + plan["trigger_seconds"]
     cut = Partition(plan, [fault], job, Site(network, nodes, audit, storage, out, origin), out / "partition.json",
                     plan["trigger_seconds"])
     with RecoveryEvents(origin, job, audit) as views:
@@ -52,7 +53,8 @@ def recovery_trials(nodes, audit, storage, network, origin, out, plan, trials):
             raise RuntimeError(f"the peer connections of the trial job were not cut: {cut.failure}") from cut.failure
         delivered, = cut.results
         at_ns = delivered["at_ns"]
-        wait_restored(audit, job, spec["world_size"], at_ns, 95 - (time.monotonic_ns() - at_ns) / 1e9)
+        remaining = min(deadline - time.monotonic(), 95 - (time.monotonic_ns() - at_ns) / 1e9)
+        wait_restored(audit, job, spec["world_size"], at_ns, remaining)
         workers, rows = cohorts(audit, job, at_ns)
         with audit.lock:
             old = [dict(row) for row in audit.attempts.values() if row["job_id"] == job
@@ -60,7 +62,7 @@ def recovery_trials(nodes, audit, storage, network, origin, out, plan, trials):
         trials["partition"] = {"fault": delivered, "old_workers": old, "attempts": workers, "rows": rows,
                                "recovery_event_views": views.snapshot(), "events": http_all(origin, path, "events")}
 
-        cancelled = controller.command(TRAINCTL, "cancel", job, "--json", timeout=35)
+        cancelled = controller.command(TRAINCTL, "cancel", job, "--json", timeout=30)
         if cancelled["exit_code"] != 0:
             raise RuntimeError("the trial job could not be cancelled: " + cancelled["stderr"][-400:])
         root = checkpoint_root(storage.data, job)
@@ -71,9 +73,9 @@ def recovery_trials(nodes, audit, storage, network, origin, out, plan, trials):
             before = file_digest(shard)
             flip_byte(shard)
             mutated.append({"step": int(directory.name), "before_sha256": before, "after_sha256": file_digest(shard)})
-        resumed = controller.command(TRAINCTL, "resume", job, "--json", timeout=35)
-        wait_restored(audit, job, spec["world_size"], resumed["at_ns"], 95)
+        resumed = controller.command(TRAINCTL, "resume", job, "--json", timeout=30)
+        wait_restored(audit, job, spec["world_size"], resumed["at_ns"], deadline - time.monotonic())
         workers, rows = cohorts(audit, job, resumed["at_ns"])
         trials["reset"] = {"mutations": mutated, "resume": resumed, "attempts": workers, "rows": rows,
                            "recovery_event_views": views.snapshot(), "events": http_all(origin, path, "events")}
-        controller.command(TRAINCTL, "cancel", job, "--json", timeout=35)
+        controller.command(TRAINCTL, "cancel", job, "--json", timeout=30)

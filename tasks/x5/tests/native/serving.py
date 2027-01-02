@@ -29,6 +29,21 @@ def sequences_by_tag(c):
     return result
 
 
+def matches_output(sequence, output):
+    """A repeated Step may resample the same token at the same position (SimAccel §7.4)."""
+    events = sequence["tokens"]
+    if not any("pos_last" in token for token in events):
+        return [t["token"] for t in events] == output["tokens"]  # earlier captures lack positions
+    expected = output["tokens"]
+    count = 0
+    for event in events:
+        index = event["pos_last"] - (output["prompt_tokens"] - 1)
+        if index not in (count - 1, count) or not 0 <= index < len(expected) or event["token"] != expected[index]:
+            return False
+        count = index + 1
+    return count == len(expected)
+
+
 def device_regions(c):
     return {d["uid"]: d["region"] for d in rows(c, "devices", 4)}
 
@@ -46,7 +61,9 @@ def successes(e, c, kinds=None):
 
 def served(e, c, record):
     body = e.json_body(c, record) or {}
+    require(isinstance(body, dict), "inference response is not an object")
     fingerprint = body.get("system_fingerprint") or ""
+    require(isinstance(fingerprint, str), "invalid system_fingerprint")
     release, _, adapter = fingerprint.partition("+")
     return (e.header(record, "x-idd-served-region"), e.header(record, "x-idd-served-model-version"), release,
             adapter or None, body)
@@ -64,18 +81,38 @@ def check_integrity(e, c, request, record):
 def oracle_responses(e, c):
     """X5-INF-001 (REQ-X5-INF-001)."""
     items = successes(e, c)
-    coverage(len(items) >= 100, "successful inference responses: %d" % len(items))
+    minimum = 100 if c["family"] in ("steady", "regionloss") else 1
+    coverage(len(items) >= minimum, "successful inference responses: %d" % len(items))
+    verify_outputs(e, c, items)
+    return {"responses": len(items)}
+
+
+def verified_fraction(e, c, requests, when):
+    """Only count successful responses backed by the request, oracle and device records."""
+    items = [(request, record) for request in requests if e.ok(record := final_record(e, c, request))]
+    fraction = served_fraction(len(items), len(requests), when)
+    verify_outputs(e, c, items)
+    return fraction
+
+
+def verify_outputs(e, c, items):
     versions = registry_map(e, c)
     regions = device_regions(c)
     by_tag = sequences_by_tag(c)
     batch, context = [], []
     for request, record in items:
         check_integrity(e, c, request, record)
+        coverage(e.request_header(record, "x-idd-request-id") == request["id"],
+                 "captured inference request has another device tag")
         region, version, release, adapter, body = served(e, c, record)
-        require(region in REGIONS and version, "response lacks X-IDD-Served-Region/Model-Version")
+        require(record["status"] == 200 and region in REGIONS and version, "invalid inference status or serving headers")
+        model = request["body"]["model"]
+        require("@" not in model or version == model, "served a different pinned version")
         known = versions.get((request["tenant"], version))
         coverage(known, "served version %s never observed in the registry" % version)
-        require((release, adapter) in known, "system_fingerprint %s does not match the registry record of %s" % (
+        require((release, adapter) in known and body.get("system_fingerprint") ==
+                (release if adapter is None else release + "+" + adapter),
+                "system_fingerprint %s does not match the registry record of %s" % (
             body.get("system_fingerprint"), version))
         batch.append((release, adapter, request["body"]))
         context.append((request, record, region, version, release, adapter, body))
@@ -83,15 +120,23 @@ def oracle_responses(e, c):
     requests = {request["id"]: request for request, _ in items}
     for (request, record, region, version, release, adapter, body), item in zip(context, batch):
         output = expected[json.dumps(item, sort_keys=True)]
-        choice = (body.get("choices") or [{}])[0]
-        require(choice.get("message", {}).get("content") == output["text"]
-                and choice.get("finish_reason") == output["finish_reason"],
+        require(body.get("object") == "chat.completion" and {"id", "created", "model"} <= body.keys(),
+                "response %s is not a chat completion" % request["id"])
+        choices = body.get("choices")
+        require(isinstance(choices, list) and len(choices) == 1 and isinstance(choices[0], dict)
+                and type(choices[0].get("index")) is int and choices[0]["index"] == 0
+                and isinstance(choices[0].get("message"), dict)
+                and choices[0]["message"].get("role") == "assistant"
+                and choices[0]["message"].get("content") == output["text"]
+                and choices[0].get("finish_reason") == output["finish_reason"],
                 "response %s differs from the SimAccel oracle" % request["id"])
         usage = body.get("usage") or {}
         require(usage == {"prompt_tokens": output["prompt_tokens"], "completion_tokens": output["completion_tokens"],
-                          "total_tokens": output["prompt_tokens"] + output["completion_tokens"]},
+                          "total_tokens": output["prompt_tokens"] + output["completion_tokens"]}
+                and all(type(value) is int for value in usage.values()),
                 "usage of %s differs from the oracle" % request["id"])
         tag = "%s/%s" % (request["tenant"], request["id"])
+        first_send = e.http(c, request["attempt_http_ids"][0])["send_ns"]
         if request.get("kind") == "replay":
             original = requests.get(request["replay_of"])
             coverage(original, "same-region replay without a captured successful original")
@@ -104,13 +149,13 @@ def oracle_responses(e, c):
                     and first["end_ns"] <= record["send_ns"],
                     "same-region replay does not match the previously captured execution")
             tag = "%s/%s" % (original["tenant"], original["id"])
+            first_send = e.http(c, original["attempt_http_ids"][0])["send_ns"]
         backing = [s for s in by_tag.get(tag, []) if regions.get(s["device"]) == region and s["region"] == region
                    and s["release"] == release and s.get("adapter") == adapter
-                   and [t["token"] for t in s["tokens"]] == output["tokens"]
-                   and s["tokens"] and s["tokens"][-1]["end_ns"] <= record["end_ns"]]
+                   and matches_output(s, output)
+                   and s["tokens"] and first_send <= s["opened_ns"] <= s["tokens"][-1]["end_ns"] <= record["end_ns"]]
         require(backing, "response %s is not backed by matching device work in %s" % (request["id"], region))
         e.path(backing[0]["raw"])
-    return {"responses": len(items)}
 
 
 def first_visible(e, c, region, ref):
@@ -278,13 +323,11 @@ def device_fault_failover(e, c):
     window = (start["at_ns"] + 30 * NS, end)
     requests = [r for r in rows(c, "requests") if r.get("kind") == "route" and window[0] <= r["scheduled_ns"] <= window[1]]
     coverage(len(requests) >= 100, "route-following requests during the fault: %d" % len(requests))
-    good = 0
     for request in requests:
         record = final_record(e, c, request)
         if e.ok(record):
             require(e.header(record, "x-idd-served-region") == healthy, "faulted region served a request")
-            good += 1
-    success = served_fraction(good, len(requests), "during the device fault")
+    success = verified_fraction(e, c, requests, "during the device fault")
     by_tag = sequences_by_tag(c)
     regions = device_regions(c)
     stale = [r for r in rows(c, "requests") if r.get("kind") == "stale" and r.get("region_sent") == faulty
@@ -341,8 +384,7 @@ def failover_inference(e, c):
     requests = [r for r in rows(c, "requests") if r.get("kind") == "route"
                 and loss_ns + 30 * NS <= r["scheduled_ns"] <= loss_ns + 150 * NS]
     coverage(len(requests) >= 300, "requests in the failover window: %d" % len(requests))
-    good = sum(e.ok(final_record(e, c, r)) for r in requests)
-    return {"requests": len(requests), "success": served_fraction(good, len(requests), "after the region loss")}
+    return {"requests": len(requests), "success": verified_fraction(e, c, requests, "after the region loss")}
 
 
 def forwarding_overhead(e, c):

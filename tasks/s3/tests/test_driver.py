@@ -1,18 +1,20 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 """Exercise teardown and job admission offline with real filesystem entries."""
+import io
 import json
 import os
 from pathlib import Path
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from cluster import Cluster
+from cluster import AuditReceiver, Cluster
 from compact_plan import case_matrix
 import deliverables
 import evaluate
@@ -102,6 +104,67 @@ class DriverTest(unittest.TestCase):
             result = run_case(self.root, self.root, self.root, args, case, ())
         self.assertNotIn("error", result)
         self.assertEqual(order, ["terminal", "settle", "processing", "final"])
+
+    def streamed_completion(self, finished_by_state):
+        cluster = self.cluster
+        cluster.job = "job"
+        cluster.addresses["controller"] = "127.0.0.1"
+        cluster.audit = Mock()
+        peers = [{"pid": rank + 1, "start_ticks": 1, "exited": False} for rank in range(4)]
+        cluster.audit.exits.return_value = peers
+        local = cluster.shared / "ckpt/job/final.safetensors"
+        local.parent.mkdir(parents=True)
+        # A nested state and a split UTF-8 character may precede the top-level job state.
+        job = {"id": "job", "attempt_id": "a", "spec": self.case["job"],
+               "events": [{"type": "completed", "detail": {"state": "COMPLETED", "text": "✓"}, "at_unix_ns": 1}],
+               "state": "COMPLETED", "metrics": {}}
+        body = json.dumps(job, ensure_ascii=False).encode().replace(b'"state": "COMPLETED"',
+                                                                   br'"st\u0061te": "COMPLET\u0045D"')
+        boundary = body.index(b', "metrics"')
+        finish = boundary - 2 if finished_by_state else boundary + 1
+
+        class Response(io.BytesIO):
+            status = 200
+
+            def read1(self, size):
+                return self.read(1)
+
+            def read(self, size=-1):
+                start = self.tell()
+                data = super().read(size)
+                if start < finish <= self.tell():
+                    cluster.audit.exits.return_value = [dict(p, exited=True) for p in peers]
+                    local.write_bytes(b"final")
+                return data
+
+        with patch("cluster.urllib.request.urlopen", side_effect=[Response(body), Response(body)]):
+            for _ in range(2):
+                self.assertEqual(cluster.call("/api/v1/jobs/job"), (200, job))
+        cluster.audit.exits.assert_called_once_with()
+        return cluster.completion
+
+    def test_completion_after_headers_before_the_state_is_valid(self):
+        probe = self.streamed_completion(True)
+        self.assertTrue(all(p["exited"] for p in probe["peers"]))
+        self.assertIn("local", probe)
+
+    def test_a_late_response_tail_and_later_queries_cannot_supply_completion_evidence(self):
+        probe = self.streamed_completion(False)
+        self.assertFalse(any(p["exited"] for p in probe["peers"]))
+        self.assertNotIn("local", probe)
+
+    @unittest.skipUnless(hasattr(os, "pidfd_open"), "requires Linux pidfds")
+    def test_exit_probe_does_not_wait_for_a_live_process(self):
+        audit = AuditReceiver.__new__(AuditReceiver)
+        audit.cv = threading.Condition()
+        with subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE) as child:
+            fd = os.pidfd_open(child.pid)
+            self.addCleanup(os.close, fd)
+            audit.peers = {(child.pid, 1): fd}
+            self.assertFalse(audit.exits()[0]["exited"])
+            child.stdin.close()
+            child.wait(timeout=10)
+            self.assertTrue(audit.exits()[0]["exited"])
 
     def test_cleanup_continues_after_stop_and_inventory_errors(self):
         cluster = self.cluster

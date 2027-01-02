@@ -63,8 +63,17 @@ def child_environment(work, src):
     return env
 
 
+def check_entrypoint(root, command):
+    """A missing or non-executable submitted command is a contract failure."""
+    path = Path(root) / command
+    if not path.is_file() or not os.access(path, os.X_OK):
+        raise Violation(f"missing or non-executable entrypoint: {command}")
+
+
 def run(argv, cwd, env, log_path, timeout):
     """Run a submitted command in its own process group; report an expired watchdog as missing evidence."""
+    if "/" in argv[0]:
+        check_entrypoint(cwd, argv[0])
     with open(log_path, "ab") as log:
         proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=log,
                                 stderr=subprocess.STDOUT, start_new_session=True)
@@ -168,10 +177,11 @@ class Cluster:
     # ---- process control ----
 
     def launch(self, pid):
+        check_entrypoint(self.src, "./deploy.sh")
         log = open(self.logs / f"{pid}.log", "ab")
         try:
             self.procs[pid] = subprocess.Popen(
-                ["bash", "deploy.sh", "--inventory", str(self.inventory_path), "--process", pid],
+                ["./deploy.sh", "--inventory", str(self.inventory_path), "--process", pid],
                 cwd=self.src, env=self.env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                 start_new_session=True)
         finally:
@@ -326,7 +336,8 @@ class Cluster:
         if kind == "c":
             argv = [str(self.src / "bin" / "lattice-ctestee"), "--spec", self.spec(name, rotate)]
         else:
-            argv = ["python3", str(self.src / "tools" / "testee-py"), "--spec", self.spec(name, rotate)]
+            argv = ["./tools/testee-py", "--spec", self.spec(name, rotate)]
+        check_entrypoint(self.src, argv[0])
         testee = Testee(argv, self.src, self.env, name, self.logs / f"testee-{name}.log")
         self.testees.append(testee)
         return testee

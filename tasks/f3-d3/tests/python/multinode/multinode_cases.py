@@ -90,7 +90,8 @@ def collect_terminal_case(args, request, plan, root, app, network, runtime, seen
     location.mkdir()
     with ExitStack() as stack:
         nodes, audit, storage = stack.enter_context(
-            started_nodes(args, root, app, network, runtime, directory=location, gates=proxy_gates(plan), cpus=cpus))
+            started_nodes(args, root, app, network, runtime, directory=location, gates=proxy_gates(plan), cpus=cpus,
+                          power_volumes=plan["kind"] == "power"))
         # The list is filled while the deployment runs.
         seen["rejected"] = audit.rejected
         # The deployment probe already observes stability for 30 seconds. Each

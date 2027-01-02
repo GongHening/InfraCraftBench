@@ -59,7 +59,8 @@
     "relpath": {"type": "string", "minLength": 1, "pattern": "^(?!/)(?!.*(^|/)\\.\\.(/|$)).+$"},
     "httpObservation": {
       "type": "object", "required": ["at_ns", "status", "body"],
-      "properties": {"at_ns": {"$ref": "#/$defs/ns"}, "status": {"type": "integer"}, "body": {}}
+      "properties": {"started_ns": {"$ref": "#/$defs/ns"}, "at_ns": {"$ref": "#/$defs/ns"},
+                     "status": {"type": "integer"}, "body": {}}
     },
     "apiProbe": {
       "type": "object",
@@ -161,6 +162,7 @@
         "submit": {"$ref": "#/$defs/httpObservation"},
         "queued": {"type": "object", "required": ["submit", "oversized", "jobs"],
                    "properties": {"job_id": {"type": "string"},
+                                  "pending": {"type": "array", "items": {"$ref": "#/$defs/httpObservation"}},
                                   "jobs": {"type": ["array", "null"], "items": {"type": "string"}}},
                    "additionalProperties": {"$ref": "#/$defs/httpObservation"}},
         "command_line": {"type": "array", "items": {"type": "object", "required": ["args", "exit_code", "output"]}},
@@ -223,9 +225,10 @@
     "p2pLine": {
       "description": "One line of p2p_path: one reconstructed Gloo point-to-point message between stage processes",
       "type": "object",
-      "required": ["attempt_id", "src_stage", "dst_stage", "src_pid", "dst_pid", "bytes", "first_byte_ns",
+      "required": ["attempt_id", "src_stage", "dst_stage", "src_pid", "dst_pid", "bytes", "tag", "first_byte_ns",
                    "last_byte_ns", "trace_ref"],
       "properties": {"attempt_id": {"type": "string"}, "src_stage": {"type": "integer"},
+                     "tag": {"type": "integer"}, "group_name": {"type": ["string", "null"]},
                      "rendezvous_id": {"type": "string"}, "dtype": {"type": "string"}, "contiguous": {"type": "boolean"},
                      "shape": {"type": "array", "items": {"type": "integer", "minimum": 0}},
                      "dst_stage": {"type": "integer"}, "src_pid": {"type": "integer"}, "dst_pid": {"type": "integer"},

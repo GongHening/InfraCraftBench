@@ -3,6 +3,7 @@ they can do meanwhile; recoveries that do not get to their end; and snapshots th
 memory and space."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -99,7 +100,14 @@ class StalledFsyncTest(unittest.TestCase):
         with Context(*mistakes, **options) as ctx, patch.multiple(
                 stalled_fsync, KEYS=200, WRITERS=4, RESPONSE_S=1.0, quiet_volume=lambda ctx: ctx.stub._sync()):
             stalled_fsync.reads_go_on(ctx)
-        return ctx.notes["reads_beside_the_held_fsync"]["fsync_held"], ctx.notes["puts_answered_before_the_cut"]
+        observed = ctx.notes["reads_beside_the_held_fsync"]
+        self.assertEqual(observed["sent"], 4 * stalled_fsync.IN_FLIGHT)
+        if options.get("dsync"):
+            self.assertEqual(observed["outcome"], "durable_without_fsync")
+        else:
+            self.assertGreater(observed["pending"], 0)
+            self.assertLessEqual(observed["armed_at_ns"], observed["reads_start_ns"])
+        return observed["fsync_held"], ctx.notes["puts_answered_before_the_cut"]
 
     def test_servers_that_go_on(self):
         self.assertEqual(self.check(), (True, 0))
@@ -132,6 +140,56 @@ class StalledFsyncTest(unittest.TestCase):
 
 
 class VolumeTest(unittest.TestCase):
+    def test_checkpoint_requires_independent_overlap(self):
+        now = time.monotonic_ns()
+        state = {"armed_hit": True, "armed_path": "data", "armed_seen": 1, "armed_at_ns": now}
+        self.assertEqual(crash.checkpoint(state, now, True)["outcome"], "held")
+        self.assertEqual(crash.checkpoint(state, now + 1, True)["outcome"], "outside_window")
+        self.assertEqual(crash.checkpoint(state, now, False)["outcome"], "outside_window")
+        with self.assertRaises(Inconclusive):
+            crash.checkpoint({"armed_hit": True}, now, True)
+        point = crash.checkpoint(state, now, True)
+        crash.confirm_cut(point, {"n1": state})
+        with self.assertRaises(Inconclusive):
+            crash.confirm_cut(point, {"n1": dict(state, armed_at_ns=now + 1)})
+
+    def test_snapshot_retries_a_lower_ordinal_or_a_data_write(self):
+        with patch.object(crash, "quiet_volume"), Context(snapshot_s=0.02) as ctx:
+            with ctx.connect() as c:
+                c.put(b"k", b"data")
+            reach = ctx.volume._reach
+            for op, nth, expected, first, skip in (
+                    ("fsync", 3, "fsync", "fewer_calls", ()),
+                    ("rename", 1, "write", "no_matching_call", ("rename",)),
+                    ("rename", 1, "fsync", "no_matching_call", ("rename", "write"))):
+                with self.subTest(op=op, skip=skip):
+                    def observe(server, kind, when):
+                        if kind not in skip:
+                            reach(server, kind, when)
+                    ctx.volume._reach = observe
+                    result = crash.interrupt_snapshot(ctx, op, "before", nth)
+                    self.assertTrue(result["interrupted"])
+                    self.assertEqual(result["attempts"][0]["outcome"], first)
+                    last = result["attempts"][-1]
+                    self.assertEqual((last["op"], last["nth"], last["outcome"]), (expected, 1, "held"))
+                    self.assertLessEqual(last["armed_at_ns"], last["cut_ns"])
+                    ctx.restart()
+                    with ctx.connect() as c:
+                        self.assertEqual(c.get(b"k")["Value"], b"data")
+
+    def test_a_snapshot_without_volume_calls_is_not_reported_as_interrupted(self):
+        with patch.object(crash, "quiet_volume"), Context() as ctx:
+            with ctx.connect() as c:
+                c.put(b"k", b"data")
+            with patch.object(ctx.volume, "_reach"):
+                cut = crash.interrupt_snapshot(ctx, "rename", "before", 1)
+            self.assertFalse(cut["interrupted"])
+            self.assertEqual([p["op"] for p in cut["attempts"]], ["rename", "write", "fsync"])
+            self.assertTrue(all(p["outcome"] == "no_matching_call" for p in cut["attempts"]))
+            ctx.restart()
+            with ctx.connect() as c:
+                self.assertEqual(c.get(b"k")["Value"], b"data")
+
     def test_a_snapshot_that_is_in_progress(self):
         answers, asked = iter([(409, b""), (409, b""), (507, b"{}")]), []
         ctx = Judge()
@@ -218,7 +276,10 @@ class RecoveryTest(unittest.TestCase):
         with TemporaryDirectory() as out, patch.multiple(recovery, BLOCKS=12, BLOCK=1 << 12, BURST=16, SMALL=1 << 8), \
                 patch.object(recovery, "quiet_volume"), Context(*mistakes, out=Path(out), **options) as ctx:
             recovery.interrupted(ctx)
-        return [cut["armed_hit"] for cut in ctx.notes["with_always"][:len(recovery.CUTS)]]
+        cuts = ctx.notes["with_always"][:len(recovery.CUTS)]
+        self.assertTrue(all(cut["interrupted"] for cut in cuts))
+        self.assertTrue(all(not cut["attempts"][-1]["ready_before_cut"] for cut in cuts))
+        return [cut["armed_hit"] for cut in cuts]
 
     def test_correct_servers(self):
         self.assertEqual(self.check(), [True, False, True, False, False])

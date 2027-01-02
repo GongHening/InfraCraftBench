@@ -46,7 +46,7 @@ class TrainingObserver:
         record, response = self.call(region, "GET", f"/api/v1/jobs/{identity}/checkpoints", name="checkpoint-list")
         if record["status"] != 200 or record["transport"] is not None:
             return
-        for group in json.loads(response)["checkpoints"]:
+        for group in sorted(json.loads(response)["checkpoints"], key=lambda group: group["step"], reverse=True):
             generation = group["generation"]
             if generation in self.seen[region]:
                 continue

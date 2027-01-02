@@ -4,15 +4,53 @@ import json
 from pathlib import Path
 import random
 import socket
+import subprocess
 import tempfile
 import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+import cluster
 import evaluate
+from native_grader import run
 from native_grader.f2 import context, wire
 from native_grader.grade import Grader
+
+
+class DeployTests(unittest.TestCase):
+    def test_build_and_deployer_use_the_entry_point_and_preserve_arguments(self):
+        python = '#!/usr/bin/env python3\nimport sys\nprint(*sys.argv[1:], sep="|")\n'
+        shell = '#!/bin/bash\nIFS="|"\necho "$*"\n'
+        for script, mode in ((python, 0o755), (shell, 0o755), (shell, 0o644)):
+            with self.subTest(script=script, mode=mode), tempfile.TemporaryDirectory() as root:
+                source, out = Path(root) / "source", Path(root) / "out"
+                source.mkdir()
+                out.mkdir()
+                entry = source / "deploy.sh"
+                entry.write_text(script)
+                entry.chmod(mode)
+                deployer = object.__new__(cluster.Cluster)
+                deployer.deployer_name = "test-deployer"
+                execute = subprocess.run
+
+                def local(command, **options):
+                    if "inspect" in command:
+                        return subprocess.CompletedProcess(command, 0, stdout="test-image")
+                    container = run.BUILD_IMAGE if "run" in command else deployer.deployer_name
+                    arguments = command[command.index(container) + 1:]
+                    return execute(arguments, cwd=out / "app", **options)
+
+                with patch.object(subprocess, "run", side_effect=local), patch.object(run.os, "geteuid", return_value=1000):
+                    self.assertEqual(run.docker_build(source, out)["exit"], 0)
+                    self.assertEqual((out / "build.log").read_text(), "build\n")
+                    for action in ("up", "status", "down"):
+                        argv = [action, "--inventory", "a file.json"]
+                        if action == "up":
+                            argv += ["--out", "output.json"]
+                        result = deployer.deployer(argv, 5)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(result.stdout.decode().strip(), "|".join(argv))
 
 
 class DeliveryTests(unittest.TestCase):

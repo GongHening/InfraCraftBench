@@ -46,7 +46,8 @@ sockets, or device files; such a tree scores 0.
 * Immutable loader probes at world sizes 1, 2 and 4 with 4, 2 and 1 active
   workers, from fresh state and from states near source-epoch wraps, mixture
   phase boundaries and distant positions, plus mutated states that must be
-  rejected.
+  rejected. Two separate loader probes exercise retry after a bad record
+  CRC and a bad frame CRC on full-length responses.
 * W=4 training jobs of 300 steps with a two-phase mixture, healthy and under each
   fault class of `task/faults/plans.json`, and a 60-step job after a coordinator
   restart during plan construction. The files of the retained checkpoints are

@@ -1,6 +1,7 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 """Exact charges and answers of units with several calls, across an outage of billing and an upgrade of its ledger."""
 from contextlib import closing, contextmanager
+import json
 from pathlib import Path
 import runpy
 import sqlite3
@@ -12,7 +13,7 @@ from unittest.mock import patch
 from evidence import Missing
 from predicates import View
 import settlement
-from synthetic import LENGTH, ORACLE, TIMEOUT, add_call, charge, empty_run, request, settle, usage_query
+from synthetic import LENGTH, ORACLE, TIMEOUT, add_call, attempt, charge, empty_run, request, settle, usage_query
 
 TESTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TESTS / 'grading/driver'))
@@ -118,11 +119,21 @@ class OutageTest(SettlementTest):
                          for at in (18_000, 22_000)]
         run['faults'].append(dict(scope=outage.PHASE, kind='OUTAGE', target='settlement', signal=0, started_ms=5_000, ended_ms=28_500,
                                   refused=70))
+        run['settlement_attempts'] = [attempt(c['tenant'], c['key'], at, status) for c in charges
+                                      for at, status in ((13000, 0), (20000, 0), (29000, 200))]
         settle(run, spoil(charges), 60_000)
         return run
 
     def test_units_and_answers_survive(self):
         self.assertEqual(settlement.outage(View(self.trial())), dict(units=24, refused_requests=70, gateway_kills=2))
+
+    def test_retransmission_intervals_survive_gateway_restarts(self):
+        run = self.trial()
+        del run['settlement_attempts'][1]
+        self.rejects('15 s', settlement.outage, run)
+        run = self.trial()
+        run['settlement_attempts'][1]['request_body'] += ' '
+        self.rejects('15 s', settlement.outage, run)
 
     def test_lost_and_repeated_work_is_rejected(self):
         for message, options in (
@@ -228,6 +239,27 @@ class LedgerUpgradeTest(SettlementTest):
         expected = dict(charges=len(self.old.rows), units=156, continued_units=4)
         for units in (grouped(lambda first, last, row: row['admitted_ms'] < first['admitted_ms'] + HOUR_MS), through('solution')):
             self.assertEqual(settlement.ledger_upgrade(View(self.trial(units))), expected)
+
+    def test_gateway_inherits_only_open_units_with_their_original_hours(self):
+        with volume_of(self.old) as volume:
+            ledger = billing_ledger('solution')(volume / legacy.DB_NAME)
+            path = volume / 'gateway/legacy-admissions.json'
+            actual = json.loads(path.read_text())
+            first = {}
+            for row in self.old.rows:
+                if row['admitted_ms'] > self.old.now_ms - HOUR_MS:
+                    name = row['tenant'], row['key']
+                    first[name] = min(first.get(name, row['admitted_ms']), row['admitted_ms'])
+            self.assertEqual({(r['tenant'], r['key']): r['admitted_ms'] for r in actual}, first)
+            name = next(iter(first))
+            row = next(r for r in self.old.rows if (r['tenant'], r['key']) == name)
+            for offset in (HOUR_MS - 1, HOUR_MS):
+                ledger.record(dict(row, admitted_ms=first[name] + offset))
+            ledger = billing_ledger('solution')(volume / legacy.DB_NAME)
+            with closing(ledger.connect()) as db:
+                times = db.execute('SELECT admitted_ms FROM charges WHERE tenant=? AND key=? ORDER BY admitted_ms', name)
+                self.assertEqual([r[0] for r in times], [first[name], first[name] + HOUR_MS])
+            self.assertEqual(json.loads(path.read_text()), actual)
 
     def test_other_rules_are_rejected(self):
         def in_first_file(rows):

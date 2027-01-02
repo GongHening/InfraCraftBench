@@ -36,7 +36,7 @@ The X2 archive is loaded only if the target `quarry-base/debian-runtime:frozen` 
 | Catalog name | Task inputs and available source recipes |
 | --- | --- |
 | `f1-kit` | [F1-D2](../tasks/f1-d2/tests/build-kit) and [F1-D3](../tasks/f1-d3/tests/build-kit) each have a complete recipe for the same tool bundle |
-| `idload` | [Local Go build](../infrastructure/loadgen/Dockerfile) for paired measurements. Use `./icb build loadgen` after source changes or set `CB_IDLOAD_DIR` to a directory containing `idload` |
+| `idload` | [Local Go build](../infrastructure/loadgen/Dockerfile) for paired measurements. Run `./icb build loadgen` after source changes or set `CB_IDLOAD_DIR` to a directory containing the matching `idload`, `idcheck` and `idfs` executables. |
 | `f1-d4-tools` | [F1-D4 storage tools](../tasks/f1-d4/tests/runtime/prepare) |
 | `f1-d5-tools` | [F1-D5 storage tools](../tasks/f1-d5/tests/prepare-tools) |
 | `f2-d2-kit`, `f2-d3-kit` | [F2-D2](../tasks/f2-d2/tests/build-kit) and [F2-D3](../tasks/f2-d3/tests/build-kit) |

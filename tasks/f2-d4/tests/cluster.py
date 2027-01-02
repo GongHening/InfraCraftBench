@@ -12,7 +12,7 @@ import subprocess
 import threading
 import time
 
-from cbtools.runtime.containers import APP_MOUNT, NODE_IMAGE, SERVICE_UID
+from cbtools.runtime.containers import APP_MOUNT, DEPLOY_COMMAND, NODE_IMAGE, SERVICE_UID
 from native_grader.cluster import InferenceCluster
 from native_grader.simaccel import SIM
 from cbtools.runtime.namespace import AgentError, cpus_spec
@@ -372,7 +372,7 @@ class Cluster(InferenceCluster):
     def deploy_exec(self, args, timeout):
         return subprocess.run([*ENGINE, "exec", "-u", SERVICE_UID, "-w", APP_MOUNT, "-e", "HOME=/tmp",
                                "-e", f"IDD_APP_DIR={APP_MOUNT}", self.deployer_name,
-                               "bash", "./deploy.sh", *args], capture_output=True, timeout=timeout)
+                               *DEPLOY_COMMAND, *args], capture_output=True, timeout=timeout)
 
     def discard(self):
         """Remove what a stop that failed has left."""

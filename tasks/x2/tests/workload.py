@@ -5,7 +5,7 @@ import json
 import threading
 import time
 
-from common import require
+from common import NS, need, require
 import chunker
 from evidence import Case, Evidence
 from recording import ref
@@ -19,6 +19,15 @@ class Workload:
         self.wall_offset = time.time_ns() - time.monotonic_ns()
         self.started = time.monotonic_ns()
         self.replay_contract = self.purge_due = self.deploy_replies = None
+        self.view_purge = {}
+
+    def after_purge(self, group, expected):
+        evidence = self.view_purge.get(group)
+        need(evidence and evidence["removed"] == expected and
+             evidence["last_removal_ns"] + 600*NS <= evidence["scan_ns"] <= time.monotonic_ns(),
+             f"{group}: incomplete inspection after the removal deadline")
+        need(evidence["remaining"] == 0, f"{group}: removed markers still present at inspection")
+        return evidence
 
     @staticmethod
     def docpath(doc):

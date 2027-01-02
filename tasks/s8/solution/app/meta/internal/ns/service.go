@@ -262,15 +262,16 @@ func (s *Service) dispatch(op uint16, a lmp.Args) ([]lmp.Value, error) {
 		ino, err3 := a.Uint(2)
 		size, err4 := a.Uint(3)
 		raw, err5 := a.List(4)
-		mtime, err6 := a.Int(5)
-		if err := firstErr(err1, err2, err3, err4, err5, err6); err != nil {
+		keep, err6 := a.Uint(5)
+		generation, err7 := a.Uint(6)
+		if err := firstErr(err1, err2, err3, err4, err5, err6, err7); err != nil {
 			return nil, err
 		}
 		chunks, err := parseChunkList(raw)
 		if err != nil {
 			return nil, err
 		}
-		return s.commit(sess, h, ino, size, chunks, mtime)
+		return s.commit(sess, h, ino, size, chunks, keep, generation)
 	case OpAlloc:
 		sess, err1 := a.Str(0)
 		h, err2 := a.Uint(1)

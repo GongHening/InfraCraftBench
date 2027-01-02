@@ -11,6 +11,7 @@ import socket
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -89,11 +90,11 @@ class CheckpointTest(unittest.TestCase):
         # Exercise the actual two-tier transaction with small opaque shards.
         contexts = ExitStack()
         self.addCleanup(contexts.close)
-        contexts.enter_context(patch.multiple(storage, PAD_BYTES=4096, RANK_BYTES=1024, MANIFEST_BYTES=0,
-                                              JOURNAL_BYTES=0))
+        contexts.enter_context(patch.multiple(storage, PAD_BYTES=4096, RANK_BYTES=1024))
         self.pool = contexts.enter_context(ThreadPoolExecutor(max_workers=4))
-        # A generation takes about 14 kB in both tiers, so three of them fit and a fourth does not.
-        self.job = {"max_steps": 10, "ckpt_quota_gb": .000045, "checkpoint": {"keep_last": 2}}
+        # After the fixed allowances, three small generations and their journals fit, a fourth does not.
+        budget = (1 << 20) + (128 << 10) + 52_000
+        self.job = {"max_steps": 10, "ckpt_quota_gb": budget / 1e9, "checkpoint": {"keep_last": 2}}
         self.store.switch("job", "a", self.job)
         self.args = ("job", "a", 1)
         self.sizes = {name: len(name) for name in storage.ROLES}
@@ -116,13 +117,19 @@ class CheckpointTest(unittest.TestCase):
             self.assertEqual(self.store.waiters.get(timeout=5), "1")
         return tasks
 
-    def declare(self, step):
+    def declare(self, step, *, retry_until=None):
         """Whether each rank was told that the space of the generation is reserved."""
-        calls = [self.pool.submit(self.store.declare, "job", "a", step, rank, self.sizes) for rank in range(4)]
-        return [call.result(timeout=5)["ready"] for call in calls]
+        ready = [False] * 4
+        while True:
+            calls = {rank: self.pool.submit(self.store.declare, "job", "a", step, rank, self.sizes)
+                     for rank in range(4) if not ready[rank]}
+            for rank, call in calls.items():
+                ready[rank] = call.result(timeout=5)["ready"]
+            if all(ready) or retry_until is None or time.monotonic() >= retry_until:
+                return ready
 
-    def commit(self, step):
-        self.assertEqual(self.declare(step), [True] * 4)
+    def commit(self, step, *, retry_until=None):
+        self.assertEqual(self.declare(step, retry_until=retry_until), [True] * 4)
         for rank in range(4):
             for name, size in self.sizes.items():
                 self.store.put("job", "a", step, rank, name, size, io.BytesIO(bytes([step]) * size))
@@ -149,6 +156,36 @@ class CheckpointTest(unittest.TestCase):
         self.assertEqual(self.store.catalog("job"), [1])
         self.assertEqual(self.store.switch("job", "b", self.job)["resume_step"], 1)
 
+    def test_reservation_counts_existing_journals_before_admitting_another_generation(self):
+        self.commit(1)
+        self.commit(2)
+        state = self.store.state("job")
+        state["spec"]["ckpt_quota_gb"] = .225
+        prior = sum(map(storage.footprint, state["commits"].values()))
+        fixed = (1 << 20) + (128 << 10)
+        # Leave less than eight bytes after the two-tier declaration and the fixed allowances.
+        sizes = dict(self.sizes)
+        sizes["model.safetensors"] += (225_000_000 - prior - fixed) // 8 - sum(sizes.values())
+        state["transactions"]["3"] = {"attempt": "a", "ready": False, "files": {},
+                                      "ranks": {str(rank): sizes for rank in range(4)}}
+        self.store.save("job", state)
+        with self.store.cv:
+            self.assertFalse(self.store.admit("job", "3", state))
+        self.store.collect("job")
+        self.assertEqual(self.store.catalog("job"), [2])
+        with self.store.cv:
+            self.assertTrue(self.store.admit("job", "3", self.store.state("job")))
+
+    def test_large_journal_allowance_and_file_identities(self):
+        state = self.store.state("job")
+        state["transactions"]["3"] = {"ranks": {str(rank): self.sizes for rank in range(4)}}
+        shadow = self.store.data / "job/state.json.shadow"
+        shadow.write_bytes(bytes(600_000))
+        shadow.with_suffix(".link").hardlink_to(shadow)
+        count = 600_000 + (self.store.data / "job/state.json").stat().st_size
+        self.assertEqual(self.store.journal_bytes(), count)
+        self.assertEqual(storage.required(state, "3", count), 8 * sum(self.sizes.values()) + (128 << 10) + 3*count)
+
     def test_switch_fences_waiting_publisher_and_drains_lease(self):
         self.reserve()
         pending = self.wait_for_commit()
@@ -170,8 +207,19 @@ class CheckpointTest(unittest.TestCase):
                 self.commit(3)
                 self.assertEqual(self.declare(4), [False] * 4)
                 self.assertEqual(self.store.catalog("job"), [1, 2, 3])
-            # The reader left without notice. The next request of the producers finds the space.
-            self.commit(4)
+            # Like the producers, repeat a two-second poll if the janitor is
+            # still erasing. The five-second limit applies to the reservation.
+            released = time.monotonic()
+            reservations = []
+            observe = storage.observe
+
+            def record(phase, **detail):
+                if phase == "reservation" and detail["step"] == 4:
+                    reservations.append(time.monotonic() - released)
+                return observe(phase, **detail)
+
+            with patch.object(storage, "observe", record):
+                self.commit(4, retry_until=released + 5)
             self.assertEqual(self.store.catalog("job"), [2, 3, 4])
 
         def erased():
@@ -182,6 +230,8 @@ class CheckpointTest(unittest.TestCase):
             self.assertTrue(self.store.cv.wait_for(erased, timeout=5))
         self.assertEqual({path.name for path in directory.iterdir()}, {"3", "4"})
         self.assertEqual({key.split("/")[1] for key in self.server.index}, {"3", "4"})
+        self.assertEqual(len(reservations), 1)
+        self.assertLessEqual(reservations[0], 5, "generation 4 reservation after reader release")
 
     def test_a_damaged_copy_in_each_tier_is_rebuilt_from_the_other(self):
         self.commit(1)

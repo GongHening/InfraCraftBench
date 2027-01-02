@@ -53,9 +53,10 @@ async function readAll(response: any): Promise<string> {
 
 // One promise per HTTP stream. Using the socket's StringDecoder preserves
 // partial UTF-8 characters without creating async iterator promises per token.
-function readEvents(response: any, parse: (line: string) => any): Promise<any> {
+function readEvents(response: any, parse: (data: string, id: string | null) => any): Promise<any> {
   return new Promise((resolve, reject) => {
     let pending = '', settled = false;
+    let fields: string[] = [], id: string | null = null;
     function stop(error: unknown, result?: any) {
       if (settled) return;
       settled = true;
@@ -69,10 +70,15 @@ function readEvents(response: any, parse: (line: string) => any): Promise<any> {
         pending += piece;
         let end;
         while ((end = pending.indexOf('\n')) >= 0) {
-          const line = pending.slice(0, end).trimEnd();
+          const line = pending.slice(0, end).replace(/\r$/, '');
           pending = pending.slice(end + 1);
-          if (!line) continue;
-          const result = parse(line);
+          if (line.startsWith('id:')) id = line.slice(3).trim();
+          if (line.startsWith('data:')) fields.push(line.slice(5).trimStart());
+          // A disconnect before the empty line discards this entire event.
+          if (line) continue;
+          const data = fields.join('\n');
+          const result = data ? parse(data, id) : undefined;
+          fields = []; id = null;
           if (result !== undefined) { stop(null, result); return; }
         }
       } catch (error) { stop(error); }
@@ -163,11 +169,7 @@ export class Client {
             if (headers['X-IDD-Stream-Id'] && (stream !== headers['X-IDD-Stream-Id'] || release !== headers['X-IDD-Release'])) return failure('protocol', attempts);
             headers['X-IDD-Stream-Id'] = stream; headers['X-IDD-Release'] = release;
           }
-          let lineId: number | null = null;
-          return await readEvents(response, (line: string) => {
-            if (line.startsWith('id:')) { lineId = Number(line.slice(3).trim()); return; }
-            if (!line.startsWith('data:')) return;
-            const data = line.slice(5).trimStart();
+          return await readEvents(response, (data, lineId) => {
             if (data === '[DONE]') {
               if (!finish) return failure('stream_error', attempts);
               return {result:'ok', attempts, value:{text:events.join(''), finish_reason:finish, usage:billed,
@@ -178,12 +180,11 @@ export class Client {
             if (event.usage) billed = usage(event.usage);
             for (const choice of event.choices || []) {
               if (choice.delta && 'content' in choice.delta) {
-                if (stream && lineId !== cursor + 1) return failure('protocol', attempts);
+                if (stream && lineId !== String(cursor + 1)) return failure('protocol', attempts);
                 cursor++; events.push(choice.delta.content);
               }
               if (choice.finish_reason) finish = choice.finish_reason;
             }
-            lineId = null;
           });
         } catch (error) {
           if (controller.signal.aborted) return failure('timeout', attempts);

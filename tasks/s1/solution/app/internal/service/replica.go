@@ -39,6 +39,10 @@ type replica struct {
 
 const fenceKey = "meta/fence"
 
+// A fenced absence lives outside the v0 record namespace. A v0 record
+// always has a positive version and a missing key has no receipt.
+const absentPrefix = "meta/absent/"
+
 func newReplica(s *Server) (*replica, error) {
 	r := &replica{Server: s, placement: s.routes()}
 	err := os.MkdirAll(s.Self.DataDir, 0o700)
@@ -170,21 +174,32 @@ func (r *replica) promise(w http.ResponseWriter, req *http.Request) {
 // get returns a record on behalf of a client that reads it.
 func (r *replica) get(w http.ResponseWriter, req *http.Request) {
 	r.backendReads.Add(1)
-	r.answer(w, req, r.db.Get)
+	r.answer(w, req, func(key string) ([]byte, error) {
+		raw, err := r.db.Get(key)
+		if errors.Is(err, store.ErrMissing) {
+			// Check the record and its absence marker under the same lock.
+			return r.readCurrent(req.Context(), key)
+		}
+		return raw, err
+	})
 }
 
 // lookup returns the record that a mutation is about to replace. The write that follows needs its
 // header again.
 func (r *replica) lookup(w http.ResponseWriter, req *http.Request) {
 	r.answer(w, req, func(key string) ([]byte, error) {
-		unlock, err := r.keys.lock(req.Context(), key)
-		if err != nil {
-			return nil, err
-		}
-		defer unlock()
-		raw, _, err := r.current(key)
-		return raw, err
+		return r.readCurrent(req.Context(), key)
 	})
+}
+
+func (r *replica) readCurrent(ctx context.Context, key string) ([]byte, error) {
+	unlock, err := r.keys.lock(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	raw, _, err := r.current(key)
+	return raw, err
 }
 
 func (r *replica) receipt(w http.ResponseWriter, req *http.Request) {
@@ -218,6 +233,9 @@ func (r *replica) answer(w http.ResponseWriter, req *http.Request, read func(key
 func (r *replica) current(key string) ([]byte, Header, error) {
 	var h Header
 	raw, err := r.db.Get(key)
+	if errors.Is(err, store.ErrMissing) {
+		raw, err = r.db.Get(absentPrefix + key)
+	}
 	if err == nil {
 		err = json.Unmarshal(raw, &h)
 	}
@@ -269,7 +287,7 @@ func (r *replica) replicate(w http.ResponseWriter, req *http.Request) {
 // it arrives. An older copy never replaces a newer one. It still brings its receipt if its
 // version is part of the local history, and is ignored if the version went to another mutation.
 func (r *replica) install(ctx context.Context, h Header, raw []byte) error {
-	if h.Version == 0 || !r.assigned(h.Key, r.Self.ID) {
+	if h.Key == "" || !r.assigned(h.Key, r.Self.ID) || h.Version == 0 && (h.Fence == 0 || h.SessionKey != "") {
 		return fmt.Errorf("record %q does not belong here", h.Key)
 	}
 	unlock, err := r.keys.lock(ctx, h.Key)
@@ -297,7 +315,14 @@ func (r *replica) install(ctx context.Context, h Header, raw []byte) error {
 		}
 		return r.db.Write(rows...)
 	}
-	rows = append(rows, store.Row{Key: h.Key, Value: raw})
+	if h.Version == 0 {
+		rows = append(rows, store.Row{Key: h.Key}, store.Row{Key: absentPrefix + h.Key, Value: raw})
+	} else {
+		rows = append(rows, store.Row{Key: h.Key, Value: raw})
+		if have.Version == 0 && have.Fence > 0 {
+			rows = append(rows, store.Row{Key: absentPrefix + h.Key})
+		}
+	}
 	if have.SessionKey != "" && have.SessionKey != h.SessionKey && !h.includes(have.receipt()) {
 		rows = append(rows, store.Row{Key: have.SessionKey})
 	}

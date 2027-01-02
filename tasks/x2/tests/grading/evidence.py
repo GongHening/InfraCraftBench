@@ -66,7 +66,7 @@ class Evidence:
 
 class Exchange:
     """One HTTP exchange observed by the evaluator's proxy."""
-    __slots__ = ("id", "op", "credential", "method", "path", "req_headers", "req_bytes", "req_sha256", "status",
+    __slots__ = ("id", "op", "credential", "endpoint", "method", "path", "req_headers", "req_bytes", "req_sha256", "status",
                  "resp_headers", "resp_bytes", "sse_times", "start", "head", "end", "outcome", "sut_status",
                  "sut_complete", "_req_json", "_resp_json", "_events")
 
@@ -74,6 +74,7 @@ class Exchange:
         self.id = field(record, "id")
         self.op = record.get("op")
         self.credential = field(record, "credential")
+        self.endpoint = record.get("endpoint")
         self.method = field(record, "method")
         self.path = [unquote(p) for p in urlsplit(field(record, "target")).path.split("/")[1:]]
         self.req_headers = {k.lower(): v for k, v in (record.get("req_headers") or {}).items()}

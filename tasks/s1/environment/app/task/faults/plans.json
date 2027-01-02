@@ -31,7 +31,7 @@
       "change_limit_s":60,
       "faults":[
         {"kind":"dm-delay","target":"all data nodes","duration_s":10,"expect":"no diagnosis and no alert"},
-        {"kind":"dm-delay","target":"random data node","operation":"read or write","through":"4 s after the agreement"},
+        {"kind":"dm-delay","target":"random data node","operation":"read, write or flush, one per trial","through":"4 s after the agreement"},
         {"kind":"dm-delay","target":"another data node","through":"second controller restart"},
         {"kind":"webhook-503","state":"firing","from":"onset of the last delay","through":"repeated alert after the second SIGKILL"},
         {"kind":"SIGKILL","target":"controller","at_s":1,"through":"isolation and first alert"},

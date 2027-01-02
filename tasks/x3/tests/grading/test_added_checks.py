@@ -19,28 +19,38 @@ JOB, TOTAL = "j-1", 16
 
 
 class Success(unittest.TestCase):
-    """The first poll that shows SUCCEEDED comes at 50, after the trainer, the final version and the final checkpoint."""
+    """The first poll that shows SUCCEEDED comes at 50, after all commits but possibly during finish()."""
 
     def setUp(self):
         self.attempt = Row(node="x3-trainer", pid=7, start_ns=1, end_ns=40)
         self.written = {"version": 20, "checkpoint": 30}
+        self.committed = [Row(commit_done_ns=i + 1) for i in range(TOTAL)]
+        self.exit_ns = 60
 
     def check(self):
         view = Row(job_id=JOB, initial=0, total=TOTAL, generations=[Row(begin_ns=5)], attempts={"t-1": self.attempt},
-                   final_attempt=lambda: self.attempt)
+                   final_attempt=lambda: self.attempt, lineage=lambda: self.committed)
         log = Row(latest_history=lambda *_: [{"value": {"version": TOTAL}, "end_ns": self.written["version"]}],
                   checkpoints=lambda *_: [{"version": TOTAL, "end_ns": self.written["checkpoint"]}])
         context = Mock(jobs=lambda _: [{"job_id": JOB, "tenant": "orchid"}], view=lambda *_: view,
                        polls=lambda *_: [(9, {"state": "RUNNING"}), (50, {"state": "SUCCEEDED"})],
                        state_times=lambda *_: {"SUCCEEDED": 50})
         with patch.object(checks_platform, "ObjectLog", return_value=log), \
-                patch.object(checks_platform, "_exit_ns", return_value=60), \
+                patch.object(checks_platform, "_exit_ns", return_value=self.exit_ns), \
                 patch.object(checks_platform, "_job_probes"), patch.object(checks_platform, "_pending_job_operations"):
             return checks_platform.job_lifecycle(context, 29)
 
     def test_order(self):
         self.assertEqual(self.check()["job_drain_s"], 10 / checks_platform.SECOND)
-        for change in (lambda: setattr(self.attempt, "end_ns", 51), lambda: setattr(self.attempt, "end_ns", None),
+        self.attempt.end_ns = 55
+        self.assertEqual(self.check()["job_drain_s"], 10 / checks_platform.SECOND)
+        self.attempt.end_ns = 40
+        self.exit_ns = 45
+        self.assertEqual(self.check()["job_drain_s"], 0)
+        for change in (lambda: setattr(self.committed[-1], "commit_done_ns", 51),
+                       lambda: setattr(self.committed[0], "commit_done_ns", None),
+                       lambda: setattr(self, "exit_ns", None),
+                       lambda: setattr(self.attempt, "end_ns", None),
                        lambda: self.written.update(version=51), lambda: self.written.update(checkpoint=51)):
             self.setUp()
             change()
@@ -88,8 +98,40 @@ class Retention(unittest.TestCase):
 
 
 class Buffer(unittest.TestCase):
+    def test_dropped_samples_count_until_the_drop(self):
+        ms, epoch = 1_000_000, 1_700_000_000_000
+        generations = [Row(position=i, version=0, begin_ns=i * ms, submitted_ns=(10 + i) * ms,
+                           done={"record_sha256": str(i)}) for i in range(9)]
+        batch = {"groups": [{"record_sha256": str(i)} for i in range(1, 9)]}
+        case = Row(audit=lambda: [{"at_ns": ms, "at_unix_ns": (epoch + 1) * ms}])
+        view = Row(case=case, generations=generations, spec={"buffer": {"max_samples": 64}},
+                   all_executions=lambda: [Row(batch=batch, batch_ns=30 * ms)])
+        drop = {"position": 0, "version": 0, "reason": "stale", "at_ms": epoch + 18}
+        self.assertEqual(checks_rl._buffer_peak(view, [drop]), 64)
+        with self.assertRaisesRegex(Violation, "72"):
+            checks_rl._buffer_peak(view, [dict(drop, at_ms=epoch + 19)])
+        with self.assertRaisesRegex(Violation, "72"):
+            checks_rl._buffer_peak(view, [drop], decision_ns=19 * ms)
+        with self.assertRaisesRegex(Violation, "integer timestamp"):
+            checks_rl._buffer_peak(view, [dict(drop, at_ms=None)])
+        case.audit = lambda: []
+        with self.assertRaises(Incomplete):
+            checks_rl._buffer_peak(view, [drop])
+
+    def test_regeneration_after_drop_and_duplicate_submission(self):
+        ms = 1_000_000
+        first = Row(position=0, version=1, begin_ns=ms, submitted_ns=3 * ms, done={"record_sha256": "x"})
+        again = Row(position=0, version=1, begin_ns=10 * ms, submitted_ns=12 * ms, done=first.done)
+        other = Row(position=1, version=1, begin_ns=10 * ms, submitted_ns=13 * ms, done={"record_sha256": "y"})
+        batch = {"groups": [{"record_sha256": "x"}, {"record_sha256": "y"}]}
+        case = Row(audit=lambda: [{"at_ns": ms, "at_unix_ns": ms}])
+        view = Row(case=case, generations=[first, again, again, other], spec={"buffer": {"max_samples": 64}},
+                   all_executions=lambda: [Row(batch=batch, batch_ns=15 * ms)])
+        drop = {"position": 0, "version": 1, "reason": "superseded", "at_ms": 5}
+        self.assertEqual(checks_rl._buffer_peak(view, [drop]), 16)
+
     def test_peak(self):
-        generations = [Row(submitted_ns=i, done={"record_sha256": str(i)}) for i in range(4)]
+        generations = [Row(begin_ns=0, position=i, version=1, submitted_ns=i, done={"record_sha256": str(i)}) for i in range(4)]
         batch = {"groups": [{"record_sha256": str(i)} for i in range(4)]}
         view = Row(generations=generations, spec={"buffer": {"max_samples": 32}},
                    all_executions=lambda: [Row(batch=batch, batch_ns=9)])
@@ -109,9 +151,24 @@ class Lifecycle(unittest.TestCase):
                        "up_again_exit_code": 0, "purge_run": {"exit_code": 0, "remaining": []}}
 
     def check(self):
-        case = Row(http=lambda _: Row(status=200, json=lambda: {}))
-        return checks_platform.lifecycle(Mock(case=lambda *_: type("C", (), {
-            "__getitem__": lambda _, name: self.deploy, "http": lambda _, name: case.http(name)})()), 29)
+        case = Case(None, "clean:29", {"family": "clean", "seed": 29, "deploy": self.deploy})
+        case.http = lambda _: Row(status=200, json=lambda: {})
+
+        def pages(prefix):
+            cursor = "next_after_seq" if "events" in prefix else "next_after"
+            items = [{"version": 12}, {"version": 16}]
+            if prefix == "dep.after.checkpoints#" and getattr(self, "lost", False):
+                items.pop()
+            return [Row(id=prefix + "0", status=200, json=lambda: {"items": items, cursor: None})]
+
+        case.http_prefix = pages
+        return checks_platform.lifecycle(Mock(case=lambda *_: case), 29)
+
+    def test_state_must_survive_redeployment(self):
+        self.check()
+        self.lost = True
+        with self.assertRaisesRegex(Violation, "checkpoints changed"):
+            self.check()
 
     def test_purge(self):
         self.check()

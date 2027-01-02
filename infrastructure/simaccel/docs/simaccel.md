@@ -60,10 +60,9 @@ differ from the expected ones, and the difference shows up within a few steps. T
 are computed by the **oracle** (Section 15) from the prompt tokens and the sampling parameters
 alone.
 
-In graded runs the device uses a **secret salt** that is different in every run. Outputs of the
-development device, which uses the public dev salt, therefore tell you nothing about graded
-outputs; do not store them, and do not behave differently when you can tell which salt a device
-has.
+Unless a task documents a fixed development device, the grader selects a **secret salt** for each
+independent run. Corresponding devices in a paired comparison share the same salt. A development
+device uses the public dev salt. Do not store its outputs or change behavior based on the salt.
 
 ### 1.2 Properties you can rely on
 
@@ -431,8 +430,8 @@ passes their directory to `LoadModel` or `LoadLoRA`.
   runs the device is busy with the load (a Step gets `BUSY`), so keep the files readable.
 - **Afterwards.** The files may be changed or removed once the call has returned; the device keeps the
   weights in HBM.
-- The content of the weight files is opaque, and in graded runs it is different in every run: weights
-  that the server did not download from the task's object store are rejected (`BAD_WEIGHTS`).
+- The weight files are opaque and specific to the device conditions. The device rejects weights
+  that the server did not download from the task's object store (`BAD_WEIGHTS`).
 
 ### 3.9 KV export and import
 <a id="kv-transfer"></a>

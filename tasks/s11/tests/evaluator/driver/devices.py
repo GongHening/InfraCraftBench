@@ -1,10 +1,13 @@
 """Decode evaluator-owned SimAccel 0.3 device logs without using service telemetry."""
 from __future__ import annotations
 
+import contextlib
 import json
 from pathlib import Path
 import struct
 import shutil
+
+from cbtools.runtime import InfraError
 
 
 LAYOUTS = {
@@ -31,6 +34,17 @@ def stats(clock, device):
     return {"at_ms": clock.now(), "state": STATES[observed["state"]],
             "link_up": observed["link_up"], **{key: int(observed[key]) for key in
             ("epoch", "kv_blocks_total", "kv_blocks_allocated", "seqs_open", "exports_open", "imports_in_flight")}}
+
+
+def wait_for_sequence(clock, devices, tag, primary):
+    """Trigger a duplicate on admission, even when generation ends with the first token."""
+    while not primary.done():
+        for device in devices.values():
+            with contextlib.suppress(InfraError):
+                if int(device.tag_stats(tag)["seqs_open"]) > 0:
+                    return not primary.done()
+        clock.wait(clock.now() + 5)
+    return False
 
 
 def drawn_seeds(devices):

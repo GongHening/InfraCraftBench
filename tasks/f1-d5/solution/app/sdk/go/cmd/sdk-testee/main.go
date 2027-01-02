@@ -11,28 +11,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+
+	sdk "infracraftbench.local/f1d5sdk"
 )
-
-type Endpoints struct {
-	Services struct {
-		KV      []string `json:"kv"`
-		Control []string `json:"control"`
-	} `json:"services"`
-}
-
-type Config struct {
-	Endpoints  *Endpoints `json:"endpoints"`
-	TimeoutMS  *int       `json:"timeout_ms"`
-	MaxRetries *int       `json:"max_retries"`
-}
-
-type Command struct {
-	Kind      string                     `json:"cmd"`
-	ID        json.RawMessage            `json:"id"`
-	Operation string                     `json:"op"`
-	Args      map[string]json.RawMessage `json:"args"`
-	Config    Config                     `json:"config"`
-}
 
 func send(value any) error {
 	raw, err := json.Marshal(value)
@@ -48,14 +29,14 @@ func send(value any) error {
 	return err
 }
 
-func readCommand(reader io.Reader) (Command, error) {
-	var command Command
+func readCommand(reader io.Reader) (sdk.Command, error) {
+	var command sdk.Command
 	var prefix [4]byte
 	if _, err := io.ReadFull(reader, prefix[:]); err != nil {
 		return command, err
 	}
 	size := binary.BigEndian.Uint32(prefix[:])
-	if size > MaxFrame {
+	if size > sdk.MaxFrame {
 		return command, errors.New("oversized adapter command")
 	}
 	raw := make([]byte, size)
@@ -74,15 +55,15 @@ func main() {
 		fmt.Fprintln(os.Stderr, "cannot read endpoints")
 		os.Exit(2)
 	}
-	var endpoints Endpoints
+	var endpoints sdk.Endpoints
 	if err := json.Unmarshal(raw, &endpoints); err != nil {
 		fmt.Fprintln(os.Stderr, "invalid endpoints")
 		os.Exit(2)
 	}
 
 	reader := bufio.NewReader(os.Stdin)
-	var client *Client
-	defer func() { client.close() }()
+	var client *sdk.Client
+	defer func() { client.Close() }()
 	for {
 		command, err := readCommand(reader)
 		if err != nil {
@@ -93,16 +74,16 @@ func main() {
 		case "hello":
 			reply = map[string]any{"lang": "go", "sdk_version": "1.0.0", "optional_features": []string{}}
 		case "connect":
-			client.close()
-			client, err = newClient(endpoints, command.Config)
+			client.Close()
+			client, err = sdk.NewClient(endpoints, command.Config)
 		case "op":
 			if client == nil {
 				err = errors.New("SDK is not connected")
 			} else {
-				reply, err = client.operation(command)
+				reply, err = client.Operation(command)
 			}
 		case "close", "bye":
-			client.close()
+			client.Close()
 			client = nil
 		default:
 			err = errors.New("unknown adapter command")

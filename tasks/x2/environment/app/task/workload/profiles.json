@@ -20,6 +20,7 @@
         "semantic": 24,
         "filtered": 30
       },
+      "filtered_probes": "24 nonempty filters per tenant matching 0.1% to 50% of visible chunks, plus six empty controls",
       "k": 10,
       "answers": 104,
       "streaming_answers": 52,
@@ -72,6 +73,7 @@
       "writes": "one client, one write after the other with a pause of 50 ms, from before the request until the compaction has ended: overwrites, deletes, recreations and new documents",
       "session": "one session during the same time, each request through the other gateway after a pause of 30 ms (300 ms after the first 1200 requests): create or overwrite one of ten one-sentence documents, retrieve it without a filter, retrieve all chunks of a document that does not change",
       "poll_ms": 250,
+      "answers": "one short answer per status poll during rebuild and compaction",
       "compact": "requested after SWITCHED, with one retrieve per poll"
     },
     "WL-X2-UPGRADE": {

@@ -9,6 +9,9 @@
 # Exit 0 PASS, 1 FAIL, 2 otherwise, with result.json. Exit 3 means that the host cannot grade: it is only
 # used before anything of the submission is read, leaves no result.json, and the last line names the reason.
 set -euo pipefail
+# Keep the supervisor's pair input out of Docker environment variables and command lines.
+pair_seed=${ICB_PAIR_SEED:-}
+unset ICB_PAIR_SEED
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 task_dir=$(dirname -- "$here")
 repo= output= submission=
@@ -192,6 +195,10 @@ if [[ -n "$submission" ]]; then
     submission_mount=(--mount "type=bind,src=$submission,dst=$submission,readonly")
 fi
 docker_socket=${docker_endpoint#unix://}
+if [[ -n "$pair_seed" ]]; then
+    (umask 077; printf '%s' "$pair_seed" > "$scratch/grading/pair-seed")
+    unset pair_seed
+fi
 evaluator="cbs11-eval-$(printf '%s' "$CB_SINGLE_HOST_RUN" | sha256sum | cut -c1-12)"
 # Bash runs a trap only between commands: in the background the container does not delay the TERM trap,
 # which keeps the results that evaluate.py has already saved.

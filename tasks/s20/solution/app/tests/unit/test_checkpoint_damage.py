@@ -47,6 +47,17 @@ class DamageTest(unittest.TestCase):
         path.write_bytes(intact)
         self.assertEqual(layout.latest_valid(self.root, "j"), (4, manifest))
 
+    def test_manifest_must_describe_the_writing_world(self):
+        self.write(4, 9)
+        newer = self.root / "9" / "manifest.json"
+        manifest = json.loads(newer.read_bytes())
+        for world in (0, 2, 4.0, True):
+            newer.write_text(json.dumps(dict(manifest, world_size=world)))
+            self.assertEqual(layout.latest_valid(self.root, "j")[0], 4)
+        self.assertEqual(layout.retain(self.root, 1, "j"), [9])
+        self.write(9)
+        self.assertEqual(layout.latest_valid(self.root, "j")[0], 9)
+
     def test_an_io_error_is_no_damage(self):
         self.write(4)
         with mock.patch.object(Path, "read_bytes", side_effect=OSError(5, "Input/output error")):

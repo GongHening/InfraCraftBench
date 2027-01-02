@@ -144,7 +144,7 @@ func (n *Node) sendSnapshot(to string, term uint64) error {
 	if err != nil {
 		return err
 	}
-	c, err := dialPeer(n.info[to].Peer)
+	c, err := dialPeer(n.info[to].Peer, n.cfg.Group)
 	if err != nil {
 		return err
 	}

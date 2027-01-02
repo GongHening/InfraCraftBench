@@ -236,6 +236,8 @@ class IdloadLoad(NamedLoad):
         if self.summary is None:
             raise InfraError("idload cluster-load has not been finished")
         s = self.summary
+        self.ctx.check(s["statuses"].get("SESSION_EXPIRED", 0) == 0,
+                       "SESSION_EXPIRED for a serial session write")
         hints = "; ".join(s.get("bad_hint_samples") or [])
         self.ctx.check(s["bad_hints"] == 0, f"LeaderHint is not an endpoint ({s['bad_hints']} time(s)): {hints}")
         self.ctx.check(s["protocol_errors"] == 0,

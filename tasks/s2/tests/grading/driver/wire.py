@@ -442,16 +442,18 @@ class Capture:
         deadline = time.monotonic() + 15
         while True:
             with self.lock:
-                settled = [row for row in self.rows if row['layer'] == 'settlement' and row['status'] == 200]
+                settled = [row for row in self.rows if row['layer'] == 'settlement'
+                           and row['method'] == 'POST' and row['path'] == '/internal/usage']
                 dropped = {charge_identity(row['request_body'])[0]: row for row in settled
                            if row.get('ack_suppressed')}
                 matched = {tenant: next((row for row in settled if not row.get('ack_suppressed')
-                                         and row['sent_ms'] >= loss['ended_ms']
+                                         and loss['ended_ms'] <= row['sent_ms'] <= loss['ended_ms'] + 15000
                                          and row['request_body'] == loss['request_body']), None)
                            for tenant, loss in dropped.items()}
             replayed = {tenant: {'first': dropped[tenant]['id'], 'replay': row['id']}
                         for tenant, row in matched.items() if row}
-            if set(replayed) == set(tenants) or time.monotonic() >= deadline:
+            expired = all(name in dropped and self.elapsed() >= dropped[name]['ended_ms'] + 15000 for name in tenants)
+            if set(replayed) == set(tenants) or expired or time.monotonic() >= deadline:
                 return replayed
             time.sleep(.025)
 

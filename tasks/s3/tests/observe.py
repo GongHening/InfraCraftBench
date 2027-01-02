@@ -58,6 +58,8 @@ class PhaseObserver:
         self.signaled = []
         self.captures = []
         self.captured = set()
+        self.manifest_sources = {}
+        self.installations = []
         self.readers = {}
         self.inspected = set()
         self.ended = threading.Event()
@@ -152,6 +154,14 @@ class PhaseObserver:
         for task in self.captures:
             if task.exception():
                 self.reject("manifest_durable", task.exception())
+        # Interrupted jobs can have a durable image without a publication report.
+        # Keep the regular observation whenever both are available.
+        for entry in self.installations:
+            identity = entry["step"], entry["attempt"]
+            if identity not in self.captured:
+                self.commits.append(entry)
+                self.captured.add(identity)
+        self.commits.sort(key=lambda entry: entry["at_ns"])
 
     def victim(self, rank, attempt):
         group = self.cluster.cgroups[f"worker-{rank}"]
@@ -208,9 +218,25 @@ class PhaseObserver:
             raise ValueError("restored generation has no installed remote manifest")
         self.capture({**row, "attempt": owner}, observed_ns=installed)
 
-    def capture(self, row, *, store=None, pending=None, observed_ns=None):
+    def capture_installation(self, key, epoch, installed_ns):
+        """Pin both tiers while BlobStore still owns the installation lock and the reply."""
+        try:
+            job, step, _ = key.split("/")
+            grants = self.cluster.blob.epochs[job]
+            attempt = next(name for name, value in grants.items() if value == epoch)
+            row = self.manifest_sources[attempt, int(step)]
+            directory = self.local(row["path"])
+            if not directory.exists():
+                # A writer can rename the synced staging directory before its PUT.
+                directory = self.cluster.shared / "ckpt" / job / step
+            self.capture(row, store=directory, observed_ns=installed_ns, installation=True)
+        except Exception as error:
+            # A failed observation must never change the outcome of the actual PUT.
+            self.cluster.trace.record(op="installation_error", key=key, error=repr(error))
+
+    def capture(self, row, *, store=None, pending=None, observed_ns=None, installation=False):
         observed_ns = observed_ns or time.monotonic_ns()
-        if pending is None:
+        if pending is None and not installation:
             with self.cv:
                 self.captured.add((row["step"], row["attempt"]))
         if store is None:
@@ -235,14 +261,18 @@ class PhaseObserver:
                     streams.callback(os.close, fd)
                     files[rel] = Path("/proc/self/fd") / str(fd)
             self.captures.append(self.hashing.submit(self.capture_bytes, row, manifest, tiers,
-                                                     streams, observed_ns, pending is not None))
+                                                     streams, observed_ns, pending is not None, installation))
         except BaseException:
             streams.close()
             raise
 
-    def capture_bytes(self, row, manifest, tiers, streams, observed_ns, pending):
+    def capture_bytes(self, row, manifest, tiers, streams, observed_ns, pending, installation=False):
         with streams:
             record = self.describe_commit(row, manifest, tiers["local"], tiers["remote"], observed_ns)
+            if installation:
+                self.cluster.trace.record(op="installed_files", **record)
+                self.installations.append(record)
+                return
             if pending:
                 self.cluster.trace.record(op="pending_files", **record)
                 return
@@ -446,6 +476,7 @@ class PhaseObserver:
             files = [r for r in self.shards if (r["attempt"], r["step"]) == (row["attempt"], step)]
             if len({(r["rank"], r["role"]) for r in files}) != 16:
                 raise ValueError("manifest started before sixteen shard fsyncs")
+            self.manifest_sources[row["attempt"], step] = row
         if phase == "after_first_state_read":
             directory = self.cluster.shared / "ckpt" / row["job"] / str(step)
             fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
@@ -467,8 +498,9 @@ class PhaseObserver:
                     self.cluster.trace.record(op="repair_read", attempt=row["attempt"], step=step,
                                               files=self.identities(f"{row['job']}/{step}"))
         if phase == "shard_fsync":
-            path = self.local(row["path"])
-            self.shards.append({**row, "inode": path.stat().st_ino, "bytes": path.stat().st_size})
+            stamp = self.local(row["path"]).stat()
+            self.shards.append({**row, "at_ns": time.monotonic_ns(), "inode": stamp.st_ino,
+                                "bytes": stamp.st_size})
         if phase == "manifest_durable":
             self.capture(row)
             for fault in self.faults:

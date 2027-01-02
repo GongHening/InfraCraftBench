@@ -109,7 +109,7 @@ func (r *replica) fetch(w http.ResponseWriter, req *http.Request) {
 	_, err := r.lane.receive(req, &q)
 	var raw []byte
 	if err == nil {
-		raw, err = r.db.Get(q.Key)
+		raw, err = r.readCurrent(req.Context(), q.Key)
 	}
 	if err != nil {
 		refuse(w, err)
@@ -180,14 +180,15 @@ func (r *replica) collect(q listing) (found page, err error) {
 			}
 			continue
 		}
-		if !r.assigned(row.Key, q.Target) {
+		key := strings.TrimPrefix(row.Key, absentPrefix)
+		if !r.assigned(key, q.Target) {
 			continue
 		}
 		var h Header
 		if err := json.Unmarshal(row.Value, &h); err != nil {
 			return found, fmt.Errorf("%s: %w", row.Key, err)
 		}
-		found.Records = append(found.Records, Header{Key: row.Key, Version: h.Version, Fence: h.Fence})
+		found.Records = append(found.Records, Header{Key: key, Version: h.Version, Fence: h.Fence})
 	}
 	return found, nil
 }
@@ -220,11 +221,14 @@ func (r *replica) repair(w http.ResponseWriter, req *http.Request) {
 	reply(w, http.StatusOK, map[string]any{"status": "ok", "records": copied.Load()})
 }
 
-// pull copies the current records and then the receipts. The receipts need a pass of their own:
+// pull copies the current records, fenced absences and receipts. The receipts need a pass of their own:
 // a record that is up to date says nothing about the earlier mutations of its key.
 func (r *replica) pull(ctx context.Context, source Node, prefix string, copied *atomic.Uint64) error {
-	for _, receipts := range []bool{false, true} {
-		q := listing{Prefix: prefix, Target: r.Self.ID, Receipts: receipts}
+	for _, q := range []listing{
+		{Prefix: prefix, Target: r.Self.ID},
+		{Prefix: absentPrefix + prefix, Target: r.Self.ID},
+		{Prefix: prefix, Target: r.Self.ID, Receipts: true},
+	} {
 		for {
 			answer, err := r.ask(ctx, source.URL+"/internal/repair/list", q)
 			if err != nil {

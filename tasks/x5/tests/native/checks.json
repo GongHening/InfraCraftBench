@@ -54,7 +54,7 @@
     ],
     "gate": true,
     "description": "SDK mutation routing and redirect after REGION_NOT_PRIMARY or REGION_FENCED; no retry of definite errors.",
-    "procedure": "Script the old primary to answer 421 or 503 REGION_FENCED and the new primary to accept; script definite 409, 422 and 401 refusals; compare every attempt's region, Idempotency-Key, body, digest header and traceparent.",
+    "procedure": "Script 421 and REGION_FENCED redirects and definite 409, 422 and 401 refusals. Compare every attempt's region, Idempotency-Key, body, digest header and traceparent. Also test the next independent write after a 421 exhausts a zero-retry budget.",
     "expected": "Exactly two attempts (old then new primary) with identical key, body and traceparent after a redirect; exactly one attempt for definite non-retryable errors; The submitted artifact behaves exactly as stated for every scenario and seed; a missing toolchain is INCONCLUSIVE, a failed clean build blocks this check.",
     "seeds": [
       11
@@ -86,7 +86,7 @@
     ],
     "gate": true,
     "description": "SDK inference region choice, failover before the first response byte and same-region retry after a partial response.",
-    "procedure": "Route documents with a refused east API, a non-serving region and a truncated east response; record every attempt's region and identity headers.",
+    "procedure": "Record regions and identity headers during a refused east connection, a non-serving region and a truncated response. Follow a partial response with NOT_SERVING and check that any further retries stay in the original region.",
     "expected": "Failover to the other serving region only before the first response byte with identical request id, key and traceparent; same-region retry after a partial response; The submitted artifact behaves exactly as stated for every scenario and seed; a missing toolchain is INCONCLUSIVE, a failed clean build blocks this check.",
     "seeds": [
       11
@@ -633,7 +633,7 @@
     ],
     "gate": true,
     "description": "Resume from the newest complete replica; retention and generation identity.",
-    "procedure": "Compare the resumed attempt's restore generation with the newest complete generation in the promotion snapshot; track complete generations through all snapshots.",
+    "procedure": "Bind the restored generation to the last completed step at planned handoff or the newest complete generation at promotion. Replay the captured members and check each region's retained generations after training finishes.",
     "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
     "seeds": [
       11
@@ -741,7 +741,11 @@
     "kind": "evidence",
     "cases": [
       "steady",
-      "regionloss"
+      "switchover",
+      "regionloss",
+      "partition",
+      "upgrade",
+      "recovery"
     ]
   },
   {
@@ -974,7 +978,7 @@
     ],
     "gate": true,
     "description": "Failback refusal before resynchronisation and RPO/RTO of the accepted failback.",
-    "procedure": "Send a failback before conflicts are resolved; execute the failback runbook after convergence.",
+    "procedure": "Probe failback before resolving conflicts. After convergence check the failback runbook after blackout and the direct failback after isolation.",
     "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
     "seeds": [
       11
@@ -983,7 +987,8 @@
     "method": "evidence",
     "kind": "evidence",
     "cases": [
-      "regionloss"
+      "regionloss",
+      "partition"
     ]
   },
   {

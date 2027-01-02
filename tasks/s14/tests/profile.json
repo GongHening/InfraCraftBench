@@ -1,6 +1,6 @@
 {
   "task": "S14",
-  "profile": "single-host-v1.4-compact1",
+  "profile": "single-host-v1.5",
   "seeds": [
     140011,
     140041
@@ -237,10 +237,12 @@
       "regression",
       "republish",
       "reset",
+      "response-timeout",
       "revoked",
       "revoked-stream",
       "sdk-e2e",
       "seed-int64",
+      "shared-residency",
       "shared-v1",
       "snapshot-neighbor",
       "snapshot-private-cold",
@@ -248,6 +250,7 @@
       "snapshot-x",
       "snapshot-y",
       "snapshot-z",
+      "staged-response",
       "twice-503",
       "unauthorized",
       "unpublished",

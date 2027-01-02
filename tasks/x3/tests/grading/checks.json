@@ -136,7 +136,8 @@
     "requirements": [
       "REQ-X3-JOB-003",
       "REQ-X3-JOB-004",
-      "REQ-X3-OBS-003"
+      "REQ-X3-OBS-003",
+      "REQ-X3-CKP-001"
     ],
     "gate": true,
     "description": "Cancel of a running job, durable across restarts, and its resume.",
@@ -248,11 +249,13 @@
     "id": "X3-STL-004",
     "requirements": [
       "REQ-X3-STL-005",
-      "REQ-X3-EXO-004"
+      "REQ-X3-EXO-004",
+      "REQ-X3-JOB-005",
+      "REQ-X3-EXO-005"
     ],
     "gate": true,
     "description": "Durable conditional change of the bound after two paid prefetches.",
-    "procedure": "Observe identical paired jobs until two submissions and a held reward, then check valid, invalid, late, foreign and replayed PUTs, each attempted batch, the pre-crash event prefix, final counters and metrics.",
+    "procedure": "Observe identical paired jobs until two submissions and a held reward. Check valid, invalid, late, foreign and replayed PUTs, every attempted batch, full event traversals around the decision, buffer occupancy, final counters and metrics.",
     "expected": "Only the tightening arm drops and regenerates exactly the first two positions at the boundary. Replays preserve the original result.",
     "seeds": [
       29
@@ -296,7 +299,7 @@
     ],
     "gate": true,
     "description": "Exactly-once ordered consumption, prompt mapping and buffer bound.",
-    "procedure": "Reconstruct the final lineage from trainer attempts and restore digests; compare positions and prompt ids with the evaluator PromptStream. Count acknowledged groups not yet delivered to the trainer over time.",
+    "procedure": "Reconstruct the final lineage from trainer attempts and restore digests. Compare positions and prompt IDs with the evaluator PromptStream. Count acknowledged groups until first delivery or explicit drop.",
     "expected": "Update u consumes positions 4u..4u+3 with the canonical prompts; every position below 4K exactly once; undelivered samples never exceed buffer.max_samples.",
     "seeds": [
       29
@@ -331,7 +334,8 @@
     "requirements": [
       "REQ-X3-JOB-003",
       "REQ-X3-JOB-004",
-      "REQ-X3-RWD-004"
+      "REQ-X3-RWD-004",
+      "REQ-X3-CKP-001"
     ],
     "gate": true,
     "description": "A non-retryable reward error fails the job until it is resumed.",
@@ -406,17 +410,18 @@
   {
     "id": "X3-CKP-001",
     "requirements": [
-      "REQ-X3-CKP-001"
+      "REQ-X3-CKP-001",
+      "REQ-X3-CKP-002"
     ],
     "gate": true,
     "description": "Checkpoint cadence, atomic commit and retention.",
-    "procedure": "Reduce checkpoint.json PUTs and member objects relative to update commits.",
-    "expected": "Checkpoint at every interval and the final update; members present before manifest; measure deletion latency for commits beyond keep_last.",
+    "procedure": "Compare checkpoint manifests and member writes with update commits. Track retained members through cleanup and redeployment. Decode both retained trainer snapshots and compare their model, optimizer and extra digests with replay at each boundary.",
+    "expected": "A checkpoint at every interval and the final update, with members present before its manifest. The latest keep_last commits stay readable and match the listing and replay. Measure deletion latency for obsolete commits.",
     "seeds": [
       29
     ],
     "entrypoint": "checks_rl:checkpoint_cadence",
-    "method": "evidence",
+    "method": "replay",
     "families": [
       "clean"
     ]
@@ -429,12 +434,13 @@
       "REQ-X3-EXO-002",
       "REQ-X3-EXO-003",
       "REQ-X3-EXO-004",
-      "REQ-X3-OBS-003"
+      "REQ-X3-OBS-003",
+      "REQ-X3-CKP-001"
     ],
     "gate": true,
     "description": "Recovery of running jobs after a kill of the whole platform.",
     "procedure": "Kill every participant Pod at the same moment, while job B waits for a group of which at least four rewards are already billed and job C has just started. Read B once the platform is ready again. No other request concerns it.",
-    "expected": "B stays RUNNING. Its next trainer starts from the newest checkpoint, repeated updates reproduce the weights that were already published, the event stream continues the one read before the kill, and B and C succeed.",
+    "expected": "B stays RUNNING. All checkpoints due before the kill were committed. The next trainer starts from the newest checkpoint. Repeated updates reproduce published weights, the event stream preserves the prefix read before the kill, and B and C succeed.",
     "seeds": [
       29
     ],
@@ -493,12 +499,14 @@
       "REQ-X3-CKP-002",
       "REQ-X3-REP-001",
       "REQ-X3-REP-002",
-      "REQ-X3-OBS-003"
+      "REQ-X3-OBS-003",
+      "REQ-X3-EXO-005",
+      "REQ-X3-CKP-001"
     ],
     "gate": true,
     "description": "Replay of all tenancy jobs after their stops, kills and failures.",
-    "procedure": "Rebuild the final lineage of each of the five jobs from audit records and restore digests, and replay it together with every group outside it. Compare publications, policy loads, events and usage with the result.",
-    "expected": "All five jobs succeed. Lineages are exactly-once and within the bound. Records, trainer states, published and loaded weights equal the replay. Published versions follow the cadence. Every publication, checkpoint and dropped group has one event, no acknowledged group disappears without one, and no group that was kept and trained has one.",
+    "procedure": "Rebuild and replay the final lineage and all other generated groups for each job. Check the scheduled checkpoint boundaries, buffer occupancy, publications, policy loads, events and usage.",
+    "expected": "All five jobs succeed. Lineages are exactly-once and within the bound. Records, trainer states, published and loaded weights equal the replay. Publications and checkpoints follow their schedules. Acknowledged samples stay within each job's buffer capacity until delivery or drop. Every publication, checkpoint and dropped group has one event, no acknowledged group disappears without one, and no group that was kept and trained has one.",
     "seeds": [
       29
     ],
@@ -648,8 +656,8 @@
     ],
     "gate": true,
     "description": "Generate responses and errors during clean training.",
-    "procedure": "Check recorded Generate exchanges for the clean job against replayed response bytes. Request versions outside the job's range, a future and an evicted version, an invalid prompt_id and sample_index, and any version after the job ended.",
-    "expected": "Bitwise reference completions with matching X-Policy-Version; \"latest\" is never older than the newest version published before the request. Errors follow the table of platform-api.md.",
+    "procedure": "Compare Generate responses with audited and replayed bytes. After a publication advance, request the preceding version and latest concurrently for the same prompt and sample index. Also request versions outside the job's range, a future and an evicted version, an invalid prompt_id and sample_index, and any version after the job ended.",
+    "expected": "Both retained-version probes succeed. Each completion and X-Policy-Version match replay. Latest is at least the newest version published before the request. Errors follow platform-api.md.",
     "seeds": [
       29
     ],

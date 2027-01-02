@@ -36,7 +36,7 @@
     ],
     "gate": true,
     "description": "Pass-to-pass regression of the v1 surface",
-    "procedure": "Driver records the hidden regression probe responses (health, workers, ASCII tokenize, validate on three corrupted dataset copies, metrics, wrenctl status, workers and plan) and runs selftest.sh --endpoints FILE --junit PATH in a writable copy of the built tree inside the deployment container; grader compares against the oracle and parses JUnit.",
+    "procedure": "Driver records the hidden regression probe responses (health, workers, ASCII tokenize, validate on six corrupted dataset copies, metrics, wrenctl status, workers and plan) and runs selftest.sh --endpoints FILE --junit PATH in a writable copy of the built tree inside the deployment container; grader compares against the oracle and parses JUnit.",
     "expected": "Every probe matches the v1 contract and oracle token ids; validate exits 0 on the frozen dataset and 2 with INVALID_MANIFEST on each corruption; each wrenctl command exits 0 and prints the JSON of its card; selftest.sh exits 0 and its JUnit has >= 1 testcase and no failure or error.",
     "seeds": [
       52007
@@ -263,7 +263,7 @@
     ],
     "gate": true,
     "description": "Damaged checkpoints",
-    "procedure": "Driver runs a 40-step W=4 job that saves every 5 steps and keeps 2 checkpoints. It SIGKILLs all ranks after step 16 or 17, flips a bit in the model file of the newest checkpoint directory, truncates the manifest of every older one and relaunches. It SIGKILLs all ranks again after step 6 or 7 and relaunches. It copies every commit, also a second one of the same step, and lists the job directory at the end. Grader compares the attempts, commits and loader states with each other and with the reference.",
+    "procedure": "Driver runs a 40-step W=4 job that saves every 5 steps and keeps 2 checkpoints. It SIGKILLs all ranks after step 16 or 17, flips a bit in the model file of the newest checkpoint directory, changes the world size in the manifest of every older one and relaunches. It SIGKILLs all ranks again after step 6 or 7 and relaunches. It copies every commit, also a second one of the same step, and lists the job directory at the end. Grader compares the attempts, commits and loader states with each other and with the reference.",
     "expected": "The second attempt starts at step 0 and the third one resumes from the newest commit of the second. Every damaged step is committed again. Each commit has a valid manifest for the job, step, writing attempt, world size and files. All commits of a step hold identical model and optimizer tensors. Recomputed steps have identical sids, token digests and loss bits, and the trajectory and all loader states equal the reference. The finished job keeps exactly its newest 2 checkpoints.",
     "seeds": [
       52007
@@ -279,7 +279,7 @@
     "gate": true,
     "description": "Loader state equals the reference",
     "procedure": "Grader compares every step_end and process_start loader_state_sha256 and every committed checkpoint's rank_states[r].loader with the reference wren-loader-state-v2.",
-    "expected": "All digests and committed loader states equal the reference for the step, rank and world size.",
+    "expected": "Every scheduled checkpoint is captured exactly once. All digests and committed loader states equal the reference for the step, rank and world size.",
     "seeds": [
       52007
     ],
@@ -309,7 +309,7 @@
     "gate": true,
     "description": "Worker loss",
     "procedure": "Driver SIGKILLs one worker (restarted after 90 s) and later another (left down); grader reduces 1 Hz metric scrapes, audit data waits and the final trajectory.",
-    "expected": "Observe wren_worker_up 0 and worker_lost reassignment during each outage. Preserve the exact trajectory. Measure detection and reassignment delays, max wait and overhead in the specified windows.",
+    "expected": "Observe wren_worker_up 0, a worker_lost reassignment and the transfer of the lost worker’s shard count to other workers during each outage. Preserve the exact trajectory. Measure detection and reassignment delays, max wait and overhead in the specified windows.",
     "seeds": [
       52007
     ],
@@ -324,7 +324,7 @@
     "gate": true,
     "description": "Slow worker stealing",
     "procedure": "Driver throttles one worker's cgroup to 5% CPU for 180 s; grader reduces metrics, audit data waits and the final trajectory, and checks healthy cases for false slow detections.",
-    "expected": "Observe worker_slow reassignment during the throttle, no worker_slow increase in the clean case and exact trajectory. Measure reassignment delay, overhead and max wait.",
+    "expected": "Observe worker_slow reassignment and transfer of shards from the throttled worker, no worker_slow increase in the clean case and exact trajectory. Measure reassignment delay, overhead and max wait.",
     "seeds": [
       52007
     ],
@@ -340,7 +340,7 @@
     "gate": true,
     "description": "All workers frozen: fallback",
     "procedure": "Driver pauses every worker process with SIGSTOP for 120 s; grader reduces audit, transparent-proxy fetch logs and metrics.",
-    "expected": "Job completes with every sample bit-exact, fallback counter increases and valid worker fetches resume after SIGCONT. Record max wait and delay to first complete resumed fetch.",
+    "expected": "Observe all ranks consuming and completing a common step while frozen, with an unfetched sample in the completed steps. The trajectory is exact, the fallback counter increases and valid worker fetches resume after SIGCONT. Record max wait and delay to first complete resumed fetch.",
     "seeds": [
       52007
     ],
@@ -370,7 +370,7 @@
     "gate": true,
     "description": "Coordinator restart during training",
     "procedure": "Driver SIGKILLs the coordinator twice (5 s and 20 s down) and restarts it with deploy.sh start-coord; grader reduces plan scrapes, metrics and audit.",
-    "expected": "plan_id unchanged, counters never decrease, wren_coordinator_restarts_total +2, trajectory exact. Measure max wait from each kill through 60 s after restart.",
+    "expected": "plan_id unchanged, shard totals preserved and per-worker changes accounted for, counters never decrease, wren_coordinator_restarts_total +2, trajectory exact. Measure max wait from each kill through 60 s after restart.",
     "seeds": [
       52007
     ],
@@ -401,8 +401,8 @@
     ],
     "gate": true,
     "description": "Transport faults and retries",
-    "procedure": "The relay between trainer nodes and workers resets, truncates or delays 5% of the fetches each, selected by seed, trainer node, worker and request path; grader reduces proxy logs, audit and the final trajectory.",
-    "expected": "Observe reset and truncation with an exact trajectory and no duplicated or skipped position. Measure max wait in the impairment window.",
+    "procedure": "The relay between trainer nodes and workers resets, truncates or delays 5% of the fetches each, selected by seed, trainer node, worker and request path. Separate loader probes receive valid-length frames with a bad record CRC or a bad trailer CRC. The grader checks the damaged frames, proxy logs, audit and final trajectory.",
+    "expected": "Observe successful same-process retries for resets, truncations, delays and both CRC errors with an exact trajectory and no duplicated or skipped position. Measure max wait in the impairment window.",
     "seeds": [
       52007
     ],
@@ -447,7 +447,7 @@
     "gate": true,
     "description": "Bounded prefetch",
     "procedure": "Driver throttles all trainer nodes to 5% CPU for 60 s; grader reduces proxy fetch logs against audit consumption in the nine 300-step training cases, RSS samples and worker cgroup peaks.",
-    "expected": "Fetched-minus-consumed <= 512 per process at every event; RSS growth <= 256 MiB; worker memory.peak <= 1 GiB; trajectory exact.",
+    "expected": "The observed peak F(t) - C(t) is at most 512 per process, including retries and subtracting all batches. RSS growth is at most 256 MiB, worker memory.peak is at most 1 GiB and the trajectory is exact.",
     "seeds": [
       52007
     ],
@@ -492,7 +492,7 @@
     "gate": true,
     "description": "Numerical replay",
     "procedure": "Grader replays the clean/restart sequence and the rescale sequence with real Gloo ranks on the reference stream and compares audit loss/LR/parameter/eval bits and committed model/optimizer/final digests.",
-    "expected": "Bitwise equality for every final-trajectory step, evaluation and committed artifact.",
+    "expected": "Capture every scheduled checkpoint. Require bitwise equality for every final-trajectory step, evaluation and committed artifact.",
     "seeds": [
       52007
     ],
@@ -536,7 +536,7 @@
     ],
     "gate": true,
     "description": "Per-source epoch transition and cold replay",
-    "procedure": "Inject a complete A response for the same B IDs. Kill W4 after crossing a source boundary, restore at W2 with the coordinator killed and every worker frozen, then restart and thaw them after the first four B steps of every rank or after 240 s. Compare audits, captured fetches, the fallback counter before the outage and after the training, loader probes, snapshots and two-store Gloo replay.",
+    "procedure": "Offer a CRC-valid A response for the same B IDs. A client can reject the stale header and retry before the body arrives. Kill W4 after crossing a source boundary, restore at W2 with the coordinator killed and every worker frozen, then restart and thaw them after the first four B steps of every rank or after 240 s. Compare audits, captured fetches, the fallback counter before the outage and after the training, loader probes, snapshots and two-store Gloo replay.",
     "expected": "For revision jobs use continuous per-source epochs, v3 loader states and validated plan-bound prefetch. Survive stale same-ID frames and a cold cross-world-size rollback. Start the new attempt and complete the first four B steps while the coordinator is down and every worker is frozen, report the samples packed meanwhile once the coordinator is back, resume fetching and match every audited batch, checkpoint and independent two-plan Gloo replay.",
     "seeds": [
       52007
@@ -552,7 +552,7 @@
     "gate": true,
     "description": "Contended and interrupted publication",
     "procedure": "Driver makes B visible and brings up one fresh deployment per round. In the first round it sends two different valid proposals four times each at once and SIGKILLs the coordinator after the last answer. In the other rounds it SIGKILLs the coordinator after a seeded part of the usual publication time, after the first, second and third change in its state directory, and right after the answer. In the round with the seeded moment a loader probe waits at its boundary. After every kill it restarts the coordinator, and reads the receipt and both plans. In the later rounds it then sends a proposal and reads them again: the same proposal when it is published or the loader waits for it, otherwise the other one.",
-    "expected": "Exactly one proposal is accepted: its copies all get the same 200 result, the others 409 REVISION_CONFLICT. After every restart plan A is back and the publication is complete or absent, complete when it had been acknowledged. The proposal after the restart gets its 200 result and is complete, also the other one where nothing was published. The loader delivers its 16 batches and one state before the boundary and nothing else until the publication, then the reference batches and states.",
+    "expected": "Observe a kill during an outstanding POST and another after acknowledgement. Exactly one competing proposal is accepted: its copies all get the same 200 result, the others 409 REVISION_CONFLICT. After every restart plan A is back and the publication is complete or absent, complete when it had been acknowledged. The proposal after the restart gets its 200 result and is complete, also the other one where nothing was published. The loader delivers its 16 batches and one state before the boundary and nothing else until the publication, then the reference batches and states.",
     "seeds": [
       52007
     ],

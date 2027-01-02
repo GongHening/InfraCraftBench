@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 from contextlib import ExitStack
+import hashlib
 import json
 from pathlib import Path
 import os
+import shutil
 import socket
+import stat
 import subprocess
 import time
 
@@ -63,6 +66,53 @@ class PhaseGate:
         return value
 
 
+def _digest(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for data in iter(lambda: source.read(1 << 20), b""):
+            digest.update(data)
+    return digest.hexdigest()
+
+
+def restore_contents(backing, flushed, mount):
+    """Recover the bytes of each live local inode after every user of the mount has exited.
+
+    Keep the current names. A file without a completed flush can survive as an empty file.
+    Check the result through the same FUSE view that the restarted platform will see.
+    """
+    def scan_error(error):
+        raise error
+
+    if not flushed.is_dir():
+        raise RuntimeError("local flush images are unavailable")
+    seen, restored, synced = set(), [], 0
+    for parent, _, files in os.walk(backing, onerror=scan_error):
+        for name in files:
+            path = Path(parent) / name
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_ino in seen:
+                continue
+            seen.add(info.st_ino)
+            image = flushed / str(info.st_ino)
+            present = image.is_file()
+            synced += int(present)
+            expected = _digest(image) if present else hashlib.sha256(b"").hexdigest()
+            before = _digest(path)
+            if before == expected:
+                continue
+            if present:
+                shutil.copyfile(image, path)
+            else:
+                path.write_bytes(b"")
+            relative = path.relative_to(backing)
+            after = _digest(mount / relative)
+            if after != expected:
+                raise RuntimeError(f"local rollback did not reach the node: {relative}")
+            restored.append({"path": str(Path("/data") / relative), "inode": info.st_ino,
+                             "before_sha256": before, "flushed_sha256": expected, "after_sha256": after})
+    return {"checked_ns": time.monotonic_ns(), "files": len(seen), "flushed": synced, "restored": restored}
+
+
 class SharedStorage:
     def __init__(self, location, binary, *, capacity=2 << 30):
         self.location = Path(location).resolve()
@@ -113,7 +163,18 @@ class SharedStorage:
                 process.kill()
                 process.wait(timeout=2)
 
-    def add_proxy(self, node, *, gates=()):
+    def restore_local(self, node):
+        label = node + "-data"
+        process, mount = self.proxies[label]
+        log = self.location / (label + "-fuse.log")
+        if process.poll() is not None or b"local snapshot failed:" in log.read_bytes():
+            raise RuntimeError(f"{node}: lost local flush observations")
+        jail = self.location / label
+        return restore_contents(jail / "backing", jail / "flushed", mount)
+
+    def add_proxy(self, node, *, gates=(), local=False):
+        if local:
+            node += "-data"
         if not node or node in self.proxies or Path(node).name != node or node in (".", ".."):
             raise ValueError("invalid or duplicate shared proxy node name")
         jail = self.location / node
@@ -124,11 +185,19 @@ class SharedStorage:
         for path in (mount, backing, device.parent):
             path.mkdir()
         device.touch()
-        self._bind(self.data, backing)
+        if local:
+            # Local and shared space are separate, as in a normal deployment.
+            run(["mount", "-t", "tmpfs", "-o", "size=4g,mode=1777,nosuid,nodev", "tmpfs", backing])
+            self.clean.callback(self._unmount, backing)
+            flushed = jail / "flushed"
+            flushed.mkdir(mode=0o700)
+            self.clean.callback(shutil.rmtree, flushed)
+        else:
+            self._bind(self.data, backing)
         self._bind("/dev/fuse", device)
         log = self.clean.enter_context((self.location / (node + "-fuse.log")).open("xb"))
         with ExitStack() as spawn:
-            command = [str(self.binary), "--jail", str(jail), "--debug"]
+            command = [str(self.binary), "--jail", str(jail), "--local" if local else "--debug"]
             passed = []
             for gate in gates:
                 if gate is None:

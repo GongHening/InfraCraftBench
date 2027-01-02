@@ -93,6 +93,8 @@ def plan(inventory):
             "LF_INTERNAL_TOKEN": config["internal_token"],
             "LF_SHARED_CAPACITY_BLOCKS": str(config["shared_capacity_blocks"]),
             "LF_CACHE_RESERVE": str(config["engine_reserve_blocks"]),
+            "LF_MAX_RUNNING": "4",
+            "LF_QUEUE_LIMIT": "12",
             "LF_CACHE_QUOTAS": json.dumps({str(t["tenant_id"]): t["cache_quota_blocks"] for t in config["tenants"]}),
         }, "http://" + address(node, "engine") + "/readyz"))
     for name in FRONT_NODES:

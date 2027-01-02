@@ -264,6 +264,12 @@
     "sent_ms": {
      "type": "number"
     },
+    "client_closed": {
+     "type": "boolean"
+    },
+    "first_event_ms": {
+     "type": ["number", "null"]
+    },
     "first_byte_ms": {
      "anyOf": [
       {
@@ -301,6 +307,8 @@
     "attempt",
     "sent_ms",
     "first_byte_ms",
+    "first_event_ms",
+    "client_closed",
     "ended_ms",
     "status",
     "request_headers",

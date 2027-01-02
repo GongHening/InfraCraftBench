@@ -123,6 +123,9 @@ autoscaling; faults of the gateway node, the gateway process or the control plan
   `ceil(w / bt)` blocks, where `w` (`m - 1` or `m`) is the number of prompt positions the prefill
   device wrote; and the first entry of the tag on the decode device after the import is a DECODE at
   position `m` when `w = m`, or a one-token PREFILL at position `m - 1` when `w = m - 1`.
+  If the first token ends generation on the prefill device, the transfer is optional and
+  there is no continuation Step (`interfaces/serving-config.md` Section 4). Any transfer
+  still follows the same identity and block rules.
 - **REQ-S11-PAIR-003 (MUST)** Sampling identity: every sequence of a request's tag, on every device
   and after every fallback or continuation, is opened with the request's seed reinterpreted as
   unsigned 64-bit, the binary32 bits of its temperature (0 for greedy) and of its `top_p` (default
@@ -142,7 +145,7 @@ autoscaling; faults of the gateway node, the gateway process or the control plan
   `max_imports`, `max_export_blocks`, `max_import_blocks`), the KV pool of the prefill device and the
   FIFO order of each link direction are shared by all requests. In the burst phase of WL-MIXED every
   request succeeds and equals the oracle. Every import for a burst request ends with outcome
-  `applied`. Measure TTFT on the burst streams.
+  `applied`. The terminal first-token exception in Section 4.3 applies. Measure TTFT on the burst streams.
 
 ### 4.5 No duplicate execution
 
@@ -200,7 +203,8 @@ autoscaling; faults of the gateway node, the gateway process or the control plan
 
 - **REQ-S11-CAN-001 (MUST)** A client close during prefill, transfer or decode stops work
   on both sides. Every sequence for the request closes normally and every export is released.
-  At least 40 closes must fall during transfers. Measure time from close to the last
+  At least 40 distinct client closes must fall while the corresponding KV is on the links,
+  from transfer start up to but excluding transfer end. Measure time from close to the last
   Step start or sequence opening, to final sequence closure and to last export release.
   Actions already complete at disconnect have zero remaining delay.
 - **REQ-S11-LEAK-001 (MUST)** At every quiescent point, `POST /admin/v1/flush` answers 200.

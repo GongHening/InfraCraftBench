@@ -1,5 +1,6 @@
 """Offline tests of the F1-D3 suites: a compliant server passes and each violation fails. No containers."""
 from contextlib import contextmanager, suppress
+import hashlib
 import importlib
 import json
 from pathlib import Path
@@ -7,6 +8,7 @@ import queue
 import socket
 from tempfile import TemporaryDirectory
 import threading
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -141,7 +143,7 @@ class Server:
         pass
 
     def power_loss(self, torn=False):
-        self.power.append(self.armed[-1])
+        self.power.append(self.armed[-1] if self.armed else None)
         return {}
 
     def restart(self, **_):
@@ -151,6 +153,34 @@ class Server:
     def redeploy(self, **_):
         self.rows.clear()
         self.ready, self.exits = True, []
+
+
+class SnapshotServer(Server):
+    """The requested volume operation stays blocked until the cut."""
+    def __init__(self, **behavior):
+        super().__init__(**behavior)
+        self.hit_ns = 0
+        self.release = threading.Event()
+
+    def fs(self, method, path, body=None):
+        if path == "/arm":
+            self.release.clear()
+            self.hit_ns = 0
+        return {**super().fs(method, path, body), "armed_hit": bool(self.hit_ns),
+                "armed_at_ns": self.hit_ns, "armed_seen": int(bool(self.hit_ns)), "armed_path": "snapshot"}
+
+    def http(self, service, path, **kwargs):
+        if path.endswith("/snapshot"):
+            self.hit_ns = time.monotonic_ns()
+            if not self.release.wait(5):
+                raise AssertionError("snapshot was not interrupted")
+            return 0, b""
+        return super().http(service, path, **kwargs)
+
+    def power_loss(self, torn=False):
+        state = self.fs("GET", "/stats")
+        self.release.set()
+        return {"n1": state, **super().power_loss(torn)}
 
 
 EVENT = {"event": "corruption_detected", "file": "wal/1.log", "offset": 4096}
@@ -192,6 +222,24 @@ class SuiteTest(unittest.TestCase):
             self.fails("SEM-010: the pages",
                        lambda: run(on_restart=lambda s: s.rows.pop(s.key("snap/449"))))
 
+    def test_snapshot_recreation_observes_the_retention_period(self):
+        for seconds, reclaimed in ((59, True), (59, False), (60, True), (65, False), (65, True)):
+            with self.subTest(seconds=seconds, reclaimed=reclaimed):
+                now = [0.0]
+                server = Server()
+                def recover(ctx):
+                    now[0] = seconds
+                    ctx.rows.pop(ctx.key("snap/short"))
+                    if reclaimed:
+                        ctx.rows.pop(ctx.key("snap/000"))
+                server.on_restart = recover
+                with patch.object(crash, "post_snapshot", return_value=(200, {})), \
+                        patch.object(crash, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=lambda _: None)):
+                    if seconds < 60 and reclaimed:
+                        self.fails("PUT on a tombstone", crash.snapshot_restart, server)
+                    else:
+                        crash.snapshot_restart(server)
+
     @patch.object(crash, "quiet_volume")
     def test_corruption_reads_every_service_and_every_place(self, _):
         server = Server()
@@ -211,9 +259,10 @@ class SuiteTest(unittest.TestCase):
             server.rows[server.key(b"c399")] = (1, b"wal-onlx")
         self.fails("after a flipped bit: key", crash.corruption, Server(on_restart=damaged))
 
-    def test_snapshot_crash_cuts_every_point(self):
+    @patch.object(crash, "quiet_volume")
+    def test_snapshot_crash_cuts_every_point(self, _):
         points = [("after", "rename"), ("after", "fsync"), ("before", "fsync"), ("before", "rename")]
-        server = Server()
+        server = SnapshotServer()
         crash.snapshot_crash(server)
         self.assertEqual(server.power, points)
 
@@ -221,21 +270,25 @@ class SuiteTest(unittest.TestCase):
             if len(server.power) == 4:
                 key = min(server.rows)
                 server.rows[key] = (3, server.rows[key][1])
-        self.fails("before rename #1 of a snapshot", crash.snapshot_crash, Server(on_restart=lose))
+        self.fails("before rename #1 of a snapshot", crash.snapshot_crash, SnapshotServer(on_restart=lose))
 
-    def test_snapshot_crash_with_writes_in_flight_cuts_every_point(self):
+    @patch.object(crash, "quiet_volume")
+    def test_snapshot_crash_with_writes_in_flight_cuts_every_point(self, _):
         class Ledger:
             writes = 0
             key = staticmethod(lambda i: b"k%d" % i)
             put = dump = verify = lambda *a, **k: None
         counts = []
-        server = Server()
+        server = SnapshotServer()
         with patch.multiple(b_faults, seeded_ledger=lambda *a, **k: Ledger(), crash=lambda ctx, mode: None,
                             recover=lambda ctx: None, save=lambda *a: None,
                             snapshot=lambda ctx, n, name: counts.append((n, name))):
-            server.admin = lambda *a, **k: (200, {}, {})
             b_faults.crash_during_snapshot(server)
         self.assertEqual(server.armed, [("before", "fsync"), ("after", "fsync"), ("before", "rename")])
+        for when, op in server.armed:
+            point = server.notes[f"snapshot_cut_{op}-{when}"]["attempts"][-1]
+            self.assertEqual(point["outcome"], "held")
+            self.assertLessEqual(point["armed_at_ns"], min(point["writers_started"]))
         self.assertEqual([n for n, _ in counts], [0, 4, 8, 12])  # each round answers its four writes in flight
 
     def test_full_disk_answers(self):
@@ -606,7 +659,13 @@ class PairedPerformanceTest(unittest.TestCase):
                        window_s=cal.get("fast_snapshot_window_s", 120) if snapshot else cal.get("fast_write_window_s", 120),
                        warmup_s=cal.get("fast_load_warmup_s", 60 if snapshot else 30),
                        broken_connections=0, thresholds_ms={"PUT": threshold},
-                       put_witness_key=key, put_witness_version=version)
+                       put_witness_key=key, put_witness_version=version, key_errors=0,
+                       verified_keys=[dict(key=key, version=version, sha256=hashlib.sha256(b"v" * 1024).hexdigest())])
+        if snapshot:
+            # The verifier samples stable preload keys alongside measured writes.
+            stable = "k000000000000002"
+            ctx.rows[stable.encode()] = (1, b"s" * 1024)
+            summary["verified_keys"].append(dict(key=stable, version=1, sha256=hashlib.sha256(b"s" * 1024).hexdigest()))
         return ctx, summary
 
     def test_every_metric_has_its_check(self):
@@ -637,6 +696,26 @@ class PairedPerformanceTest(unittest.TestCase):
             summary["classes"]["PUT"]["count"] += 1
             summary["measured"] += 1
             self.assertEqual(b_performance._workload_plan(ctx, summary), plan)
+
+    def test_readback_checks_version_and_value_on_both_sides_of_power_loss(self):
+        for wrong in ("other_value", "other_version", "lost", "missing", "inconsistent"):
+            with self.subTest(wrong=wrong), patch("_b2_load.Wire", Connection):
+                ctx, summary = self.fixture()
+                key = summary["put_witness_key"].encode()
+                if wrong == "other_value":
+                    ctx.rows[key] = (1, b"w" * 1024)
+                elif wrong == "other_version":
+                    ctx.rows[key] = (2, b"v" * 1024)
+                elif wrong == "lost":
+                    ctx.on_restart = lambda ctx: ctx.rows.pop(key)
+                elif wrong == "missing":
+                    del summary["verified_keys"]
+                else:
+                    summary["key_errors"] = 1
+                with self.assertRaises(TestFailure):
+                    b_performance._judge_write_run(ctx, summary)
+                self.assertEqual(len(ctx.power), int(wrong == "lost"))
+                self.assertNotIn("performance_metrics", ctx.notes)
 
     def test_exact_equality_preserves_the_timeout_budget(self):
         ctx, summary = self.fixture()
@@ -686,6 +765,8 @@ class PairedPerformanceTest(unittest.TestCase):
         @contextmanager
         def generator(ctx, label, args):
             self.assertIn("--no-load-phase", args)
+            self.assertIn("--verify-keys", args)
+            self.assertEqual(Path(args[args.index("--load-versions") + 1]), ctx.out / "snapshot-fill.versions")
             self.assertEqual(int(args[args.index("--window") + 1]), summary["window_s"])
             path = Path(args[args.index("--window-clock") + 1])
             self.assertFalse(path.exists())
@@ -719,6 +800,7 @@ class PairedPerformanceTest(unittest.TestCase):
             self.assertEqual(samples.call_count, 2)
         self.assertEqual(replies, list(range(start, end, 6 * ns)))
         self.assertEqual(ctx.notes["snapshot_overlap"]["completed_in_window"], len(replies))
+        self.assertEqual(ctx.notes["verified_after_power_loss"], 2)
 
     def test_snapshots_run_in_the_measured_window_and_data_is_checked_whatever_the_speed(self):
         for deep in (False, True):

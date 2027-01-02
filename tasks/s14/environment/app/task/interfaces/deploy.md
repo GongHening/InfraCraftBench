@@ -183,4 +183,5 @@ nodes. Simulated node agents (§6) and health endpoints on the ports above answe
 runs `status` once more after one engine has exited. It compares exit codes, output, the endpoints file,
 the placement of §4 and the settings of each started service with the inventory: tokens, tenants with
 their IDs, keys, prices, quotas and opt-in, shared capacity, engine reserve, device socket, model path,
-service URLs and dispatch addresses. `up` has 90 s, every other command 30 s.
+service URLs and dispatch addresses. Each engine also receives `LF_MAX_RUNNING=4` and
+`LF_QUEUE_LIMIT=12`, as in direct launch. `up` has 90 s, every other command 30 s.

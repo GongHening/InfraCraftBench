@@ -228,7 +228,8 @@ if and only if `ready` is true.
   unless the agent has already restarted it (`restart: on-failure`), and waits for readiness. The data
   volume may be full at that moment. The server MUST be ready within 90 s of that restart
   (REQ-F1-REC-001) or, where REQ-F1-REC-004 allows it, have exited with code 3. For the shorter bound of
-  REQ-F1-REC-002 the grader counts from the moment it kills the processes.
+  REQ-F1-REC-002 the grader counts from process start, recorded by the node agent in
+  `started_at_ms`, including when the agent restarts a service automatically.
 - Exit code 3 means a server process refused to start because it detected corruption
   (REQ-F1-REC-004); exit code 4 means it stopped after a failed fsync (REQ-F1-DUR-005). The grader
   records both and does not restart a process that exited with code 3. Before the grader changes the

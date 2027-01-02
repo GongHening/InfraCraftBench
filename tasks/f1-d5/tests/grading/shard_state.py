@@ -5,11 +5,10 @@ from contextlib import ExitStack
 from threading import Barrier, Event
 import time
 
-from model import Incomplete, check_history, require
+from model import INDEFINITE, Incomplete, check_history, require
 
 
 MS = 1_000_000
-INDEFINITE = {"TIMEOUT", "UNAVAILABLE", "INTERNAL"}
 REDIRECTS = {"WRONG_SHARD", "NOT_LEADER"}
 
 
@@ -50,8 +49,6 @@ def history_verdict(rows):
     acknowledged = {}
     first_attempt = {}
     committed = {}
-    modeled = []
-    horizon = max(row["end_ns"] for row in rows) + 1
     for row in rows:
         status = row["status"]
         if row["op"] == "PUT":
@@ -69,19 +66,13 @@ def history_verdict(rows):
             if status == "OK":
                 version = int(row["version"])
                 require(committed.setdefault(version, token) == token, "competing writes claimed the same version")
-            if status in INDEFINITE:
-                # A timed-out request may commit after the reply or disconnect.
-                # Preserve the raw times and allow the pending write through the
-                # final read. A definite retry still binds its single outcome.
-                row = dict(row, end_ns=horizon)
-        modeled.append(row)
     if not committed:
         raise Incomplete("missing acknowledged session setup")
     last = rows[-1]
     require(last["op"] == "GET" and last["status"] == "OK" and int(last["version"]) >= max(committed),
             "final read lost an acknowledged write")
     require(int(last["version"]) <= 2, "session retry or competing CAS produced an extra write")
-    return check_history(modeled)
+    return check_history(rows)
 
 
 class Transition:
@@ -92,6 +83,7 @@ class Transition:
         self.client = client
         self.leaders = leaders
         self.target = None
+        self.confirm_target = None
         self.record = getattr(probe, "record", lambda event: None)
         self.rows = {}
         self.revivals = []
@@ -126,7 +118,10 @@ class Transition:
             if connection is not None:
                 reply = connection.call(op, fields, flags)
             elif address is not None:
-                reply = self.probe.call(op, fields, flags, addr=address)
+                # Routing this request to an old voter would hide lost state
+                # on the incoming replica. Preserve its first reply verbatim.
+                with self.probe.conn(address) as direct:
+                    reply = direct.call(op, fields, flags)
             else:
                 reply = self.probe.call(op, fields, flags)
             row["end_ns"] = time.monotonic_ns()
@@ -162,6 +157,11 @@ class Transition:
         """Only reads and identical session requests can retry indefinite outcomes."""
         for attempt in range(4):
             row = self.call(f"{label}-{attempt}", key, **fields)
+            if self.target and row["address"] == self.target and row["status"] in REDIRECTS:
+                require(row["status"] != "WRONG_SHARD", "incoming voter denied ownership of its shard")
+                if self.confirm_target:
+                    self.confirm_target()
+                continue
             if row["status"] == "INTERNAL" and not label.startswith("confirm-"):
                 raise Incomplete(f"{self.action} {label}: indefinite fixture result")
             if row["status"] not in ("TIMEOUT", "UNAVAILABLE", "OVERLOADED"):
@@ -303,8 +303,9 @@ class Transition:
                 raise Incomplete(f"{self.action}: missed concurrent requests on side {side}")
         return fixtures, replay
 
-    def verify(self, fixtures, replay, *, target=None):
+    def verify(self, fixtures, replay, *, target=None, confirm_target=None):
         self.target = target
+        self.confirm_target = confirm_target
         ttl_key, put = self.verify_expiry(*fixtures)
         with ThreadPoolExecutor(max_workers=1) as pool:
             late = pool.submit(self.late_read, ttl_key, put)

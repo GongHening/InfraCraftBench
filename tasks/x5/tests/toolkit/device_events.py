@@ -80,7 +80,7 @@ def sequences(root, sink, device, region, releases):
         row = observed[identity]
         if (row["tag"], row["release"], row["adapter"]) != (tags[(inc,tag)], releases[model], releases[lora]):
             raise ValueError("token identity differs from sequence open")
-        row["tokens"].append({"token": token, "end_ns": stamp})
+        row["tokens"].append({"token": token, "pos_last": position, "end_ns": stamp})
         refs[identity].add(source)
     for identity, row in observed.items():
         document = {"incarnation": identity[0], "epoch": str(identity[1]), "sequence": str(identity[2]),

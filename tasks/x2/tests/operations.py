@@ -7,6 +7,7 @@ import itertools
 import json
 from pathlib import Path
 import subprocess
+import threading
 import time
 import xml.etree.ElementTree as ET
 
@@ -16,7 +17,7 @@ from performance import load_coverage
 
 from cluster import PART, ROLE, WORKER, WORKERS, mount, write_json
 from isolation import ask_without, check_documents, check_probes, follow_topology, replica_sets, retrieve_documents
-from quality import CORPUS
+from quality import CORPUS, tenant_recall
 from stateful import check_tokens, same_version
 from world import workload
 
@@ -279,11 +280,11 @@ def request_rebuild(work):
     return work.admin("index/rebuild","rebuild:start","POST",{"embedding_model":"hng-128-v2"})
 
 
-def settle_rebuild(work, start):
+def settle_rebuild(work, start, meanwhile=lambda: None):
     # REQ-X2-REB-004: a rebuild with a killed Pod may fail once. The repeated request must succeed.
-    outcome = settle(work, "rebuild", start)
+    outcome = settle(work, "rebuild", start, meanwhile)
     if outcome in ("FAILED", "LOST"):
-        settle(work, "rebuild", request_rebuild(work))
+        settle(work, "rebuild", request_rebuild(work), meanwhile)
     return outcome
 
 
@@ -316,6 +317,82 @@ def check_session(reads, switched):
     return {"session_reads":len(reads), "session_generations":len(order)}
 
 
+def operation_load(case, ctx, kind, start, end, switched):
+    """Measure live traffic against the observed operation interval, with separate route coverage."""
+    polls = [pred.final(case, op) for op in pred.ops_of(case, kind + ":poll")]
+    polls = sorted((x for x in polls if start <= x.start < end), key=lambda x: x.start)
+    need(polls, f"{kind}: missing operation polls")
+    running = [x.end for x in polls if x.ok and x.obj().get("state") == "RUNNING"]
+    report = {"first_poll_delay_s": (polls[0].start-start)/NS,
+              "last_running_to_terminal_s": (end-max(running, default=start))/NS}
+    for route, purpose in (("retrieve", kind + ":load"), ("answer", kind + ":answer")):
+        ops = pred.ops_of(case, purpose)
+        coverage = load_coverage(case, {purpose}, [(start, end)])
+        need(coverage["overlapping"], f"{kind}: no {route} during the observed operation")
+        coverage["success"] = pred.availability(case, ops, 1, .995, kind + " " + route)
+        analyses = ctx.analyses(route=route, purpose=purpose)
+        require(len(analyses) == sum(pred.succeeded(case, op) for op in ops),
+                f"{kind}: unverified successful {route}")
+        for row in analyses:
+            require(row.x.status == 200 and not row.violations and not row.partial and not row.missing,
+                    f"{row.x.id}: invalid {route} during {kind}")
+            require(row.x.start < switched or row.model == "hng-128-v2",
+                    f"{row.x.id}: the old model served a live request after SWITCHED")
+            if route == "answer":
+                problems = pred.answer_check(ctx, row)
+                require(not problems, f"{row.x.id}: invalid answer during {kind}: {problems[:2]}")
+        coverage["completed_in_window"] = sum(start <= row.x.start <= row.x.end <= end for row in analyses)
+        coverage["completed_before_last_running"] = sum(row.x.end <= max(running, default=start) for row in analyses)
+        report[route] = coverage
+    return report
+
+
+def index_load(work, question):
+    """Poll independently of restart readiness, load completion and device latency."""
+    def restart():
+        work.cluster.restart(["ingest", "shard-0-0"])
+        return time.monotonic()
+
+    with ThreadPoolExecutor(max_workers=8) as clients:
+        probes = []
+        def send(operation, kind, **kwargs):
+            ingress = threading.Event()
+            purpose = kind + (":answer" if operation == work.answer else ":load")
+            probes.append(clients.submit(operation, question, purpose=purpose, ingress=ingress, **kwargs))
+            return ingress
+
+        def traffic(kind):
+            arrived = [send(work.answer, kind, max_tokens=4)]
+            if kind == "compact":
+                arrived.append(send(work.query, kind, k=10))
+            # Even a fast operation gets traffic by its first poll. Do not wait
+            # for the responses, which can take much longer than the operation.
+            if kind not in started:
+                started.add(kind)
+                if kind == "rebuild":
+                    arrived.append(first)
+                need(all(e.wait(10) for e in arrived), f"{kind}: no ingress for the load")
+
+        started, first = set(), threading.Event()
+        start = request_rebuild(work)
+        recovering = clients.submit(restart)
+        batch = clients.submit(work.parallel, lambda i: work.query(
+            question, purpose="rebuild:load", k=10, gateway=i%2, ingress=first), range(30))
+        outcome = settle_rebuild(work, start, lambda: traffic("rebuild"))
+        ready = recovering.result()
+        during = batch.result()
+        if start[0] == 202:
+            identity = work.body(start)["operation_id"]
+            known = work.admin(f"index/operations/{identity}", "rebuild:known")
+            if known[0] == 404:
+                outcome = "LOST"
+        compact = work.admin("index/compact","compact:start","POST",{})
+        settle(work, "compact", compact, lambda: traffic("compact"))
+        for probe in probes:
+            probe.result()
+    return start, outcome, ready, during, compact
+
+
 def rebuild(grade, work):
     """Kill the ingest instance and a replica at the start of a rebuild. Until the compaction after it has ended, change
     documents and follow a session."""
@@ -342,24 +419,19 @@ def rebuild(grade, work):
         down, so that a rebuild without an end does not fill the records."""
         headers, gateways = {}, itertools.cycle((0,1))
         for turn in itertools.count():
+            finished = stop.is_set()
             own, still = work.doc("alpha",830000+turn%10,turn//10), docs[turn%8]
             for send in (partial(work.put,own), partial(work.query,work.first(own),k=10),
                          partial(work.query,work.first(still),k=50,condition={"doc_id_prefix":still.doc_id})):
-                if stop.is_set():
-                    return
                 reply = send(purpose="rebuild:session",gateway=next(gateways),headers=headers,retries=3)
                 if reply[0] in (200,201):
                     headers = {"X-Quarry-Session":reply[1].get("x-quarry-session","")}
                 time.sleep(.03 if turn < 400 else .3)
+            if finished:
+                return
 
     with work.background(change,follow) as (writer,session):
-        start = request_rebuild(work)
-        cluster.restart(["ingest","shard-0-0"])
-        ready = time.monotonic()
-        during = work.parallel(lambda _:work.query(question,purpose="rebuild:load",k=10),range(30))
-        outcome = settle_rebuild(work, start)
-        compact = work.admin("index/compact","compact:start","POST",{})
-        settle(work, "compact", compact, lambda:work.query(question, purpose="compact:load", k=10))
+        start, outcome, ready, during, compact = index_load(work, question)
     writes = writer.result()
     session.result()
     time.sleep(3.02)
@@ -385,17 +457,14 @@ def rebuild(grade, work):
         result = switched()
         work.ok(compact,"online compaction start",(202,))
         ctx = pred.context(grade.runtime(case),case)
-        require(all(not x.violations for x in ctx.analyses(purpose="rebuild:load")),"mixed scores within a rebuild response")
+        began, switched_at = pred._rebuild_switch(case)
+        result["rebuild_load"] = operation_load(case, ctx, "rebuild", began, switched_at, switched_at)
         starts, states = pred._operation_timeline(case, "compact")
         end, state = pred._first_end(states, starts[0].start)
         need(end is not None, "the compaction reported no terminal state")
         require(state == "COMPLETED", f"the compaction ended in {state}")
         result["compact_s"] = (end - starts[0].start) / NS
-        result["compact_load"] = load_coverage(case, {"compact:load"}, [(starts[0].start, end)])
-        pred.availability(case, pred.ops_of(case, "compact:load"), 1, .995, "compaction")
-        later = ctx.analyses(purpose="compact:load")
-        require(all(not x.violations for x in later), "invalid result during compaction")
-        require(all(x.model == "hng-128-v2" for x in later), "a retrieval after SWITCHED used the former model")
+        result["compact_load"] = operation_load(case, ctx, "compact", starts[0].start, end, switched_at)
         reads = pred.ops_of(case, "rebuild:session", ("retrieve",))
         pred.availability(case, [op for op in reads if op.scheduled >= ready*NS], 1, .995, "session during the rebuild")
         return {**result, **check_session(ctx.analyses(purpose="rebuild:session"), pred._rebuild_switch(case)[1])}
@@ -411,7 +480,7 @@ def rebuild(grade, work):
         require(len(analyses) == len(probes), "retrieval failed after the rebuild")
         require(all(a.model == "hng-128-v2" and not a.violations for a in analyses), "invalid result after the rebuild")
         result["recall"] = pred.mean([a.recall for a in analyses if a.recall is not None])
-        require(result["recall"] >= .95, f"recall after the rebuild {result['recall']:.3f}")
+        result["per_tenant"] = tenant_recall(analyses, len(probes) // len(CORPUS), "post-rebuild recall")
         return result
     grade.trial("X2-REB-002", complete)
 

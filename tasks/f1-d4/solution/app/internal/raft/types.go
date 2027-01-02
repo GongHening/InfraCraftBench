@@ -36,7 +36,7 @@ type MsgType uint8
 const (
 	MsgApp           MsgType = iota + 1 // Index, LogTerm: the entry before Entries; Commit
 	MsgAppResp                          // Index: durable match; Hint: received through; Reject: Hint, LogTerm say where to retry
-	MsgHeartbeat                        // Commit; Context: ReadIndex round; Reject: "you are not a member"
+	MsgHeartbeat                        // Index: configuration; Commit; Context: ReadIndex round; Reject: removed, Entries: voter list
 	MsgHeartbeatResp                    // Context: round echoed; Hint 1: the sender believes it is a voter
 	MsgPreVote                          // Term: the term the sender would campaign in; Index, LogTerm: its last entry
 	MsgPreVoteResp

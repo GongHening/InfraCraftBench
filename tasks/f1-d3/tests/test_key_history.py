@@ -1,8 +1,12 @@
 """Offline tests of the checker that explains the history of one key with its expiry."""
 import unittest
+from unittest.mock import patch
+from types import SimpleNamespace
 
 import kv_stub  # noqa: F401  (makes the suites importable)
 from _key_history import Op, describe, explained
+from native_grader.context import TestFailure
+import d2_races
 
 OLD, NEW = b"old", b"new"
 
@@ -74,6 +78,30 @@ class ExplainedTest(unittest.TestCase):
         }.items():
             with self.subTest(name):
                 self.assertFalse(explained(ops), describe(ops))
+
+    def test_reclaimed_bytes_after_a_slow_recovery(self):
+        ops = {b"key": [armed(), gone(2, 3)]}
+        for elapsed, used, allowed in ((59, 0, False), (65, 0, True), (65, 1, False), (65, 3, True)):
+            control = SimpleNamespace(scan=lambda **kw: {"Entries": [], "NextCursor": b""},
+                                      stats=lambda: {"LiveKeys": 0, "UsedBytes": used})
+            with self.subTest(elapsed=elapsed, used=used), patch.object(
+                    d2_races, "time", SimpleNamespace(monotonic=lambda: elapsed)):
+                if allowed:
+                    d2_races._agree(kv_stub.Judge(), control, ops)
+                else:
+                    with self.assertRaises(TestFailure):
+                        d2_races._agree(kv_stub.Judge(), control, ops)
+
+    def test_reclaim_after_restart(self):
+        for prefix, deadline, continued in (
+                ([armed(), delete(0.2, 0.3, 2)], 60.2, 3),
+                ([armed()], 60.95, 2),
+                ([armed(), live(1.05, 1.06)], 61.05, 2)):
+            with self.subTest(prefix=prefix):
+                self.assertFalse(explained([*prefix, put(55.0, deadline - 0.001, 1)]))
+                self.assertTrue(explained([*prefix, put(55.0, deadline, 1)]))
+                self.assertTrue(explained([*prefix, put(65, 65.1, continued)]))
+                self.assertFalse(explained([*prefix, put(65, 65.1, continued + 1)]))
 
     def test_message(self):
         self.assertEqual(describe([armed(), mismatch(0.5, 0.501, 0)]),

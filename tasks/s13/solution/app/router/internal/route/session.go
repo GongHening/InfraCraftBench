@@ -65,7 +65,9 @@ type Admission struct {
 
 // Admit assigns a request to a release. model is a model name of the API and key names the session, "" for a request
 // that is its own session. Requests of a session share the release that the first one gets.
-func (p *Pool) Admit(ctx context.Context, model, key string) (*Admission, error) {
+// An interrupted stream can resume its original release and refresh a matching live binding,
+// but must never revive an expired session or replace a new binding.
+func (p *Pool) Admit(ctx context.Context, model, key, original string) (*Admission, error) {
 	named, ok := p.catalog.Model(model)
 	if !ok {
 		return nil, ErrUnknownModel
@@ -74,10 +76,19 @@ func (p *Pool) Admit(ctx context.Context, model, key string) (*Admission, error)
 	defer p.mu.Unlock()
 	a := &Admission{pool: p, key: key}
 	release := named.Release
+	if original != "" {
+		release = original
+	}
 	switch {
 	case release != "":
 		if release != p.routing.Stable && release != p.routing.Canary.Release {
 			return nil, ErrUnknownModel
+		}
+		if original != "" && named.Release == "" && key != "" {
+			if s := p.sessions[key]; s != nil && !s.seen.IsZero() && s.release == release && !s.expired(time.Now()) {
+				s.running++
+				a.session = s
+			}
 		}
 	case key == "":
 		release = p.assign()

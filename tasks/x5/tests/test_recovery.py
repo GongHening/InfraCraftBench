@@ -42,6 +42,7 @@ class Capture(unittest.TestCase):
     def capture(self, **options):
         self.case = {"family": "recovery", "seed": 11, "phase_draw": {"primary_kills": 3},
                      "http": [], "writes": [], "timeline": [], "snapshots": []}
+        self.case["inventory"] = self.put({"tenants": {"alpha": {"key": "test-alpha"}}})
         self.build(**options)
 
     def expect(self, status, reason=""):
@@ -81,9 +82,24 @@ class Capture(unittest.TestCase):
                  kind="put", namespace="markers", key=key, sha256=checksum, bytes=len(body))
         return record
 
+    def readback(self, region, at, entry, body):
+        path = "/api/v1/objects/" + entry["namespace"] + "/" + entry["key"]
+        wire = self.http(region, at, "GET", path, body, status=404 if body is None else 200,
+                         headers={"authorization": "Bearer test-alpha"})
+        if body is not None:
+            wire["response_headers"].update({"x-object-version": entry["version_id"], "etag": '"%s"' % entry["sha256"]})
+        return dict(tenant="alpha", namespace=entry["namespace"], key=entry["key"], http_id=wire["id"])
+
     def snapshot(self, region, at, purpose, objects, aliases=(), versions=(), http_ids=()):
-        return self.row("snapshots", region=region, start_ns=round(at * NS), purpose=purpose, objects=list(objects),
+        objects = list(objects)
+        reads = [self.readback(region, at + .1, row, b"data") for row in objects if row["namespace"] == "markers"]
+        return self.row("snapshots", region=region, start_ns=round(at * NS), end_ns=round((at + .2) * NS),
+                        purpose=purpose, objects=objects, readbacks=reads,
                         aliases=list(aliases), versions=list(versions), http_ids=list(http_ids))
+
+    def read_wire(self, snapshot, key):
+        read = next(row for row in snapshot["readbacks"] if row["key"] == key)
+        return next(wire for wire in self.case["http"] if wire["id"] == read["http_id"])
 
     def acknowledged(self, until):
         """The objects of a snapshot that has every write acknowledged by then."""
@@ -153,6 +169,10 @@ class InterruptedSwitchoverTests(Capture):
 
     def test_an_abort_in_time(self):
         self.expect("PASS")
+
+    def test_listed_object_with_wrong_bytes_after_transfer(self):
+        self.read_wire(self.case["snapshots"][-1], "interrupted-tail")["response_body"] = self.put(b"changed")
+        self.expect("FAIL", "differs from the acknowledged version")
 
     def test_the_reports_and_acceptance_share_one_deadline_but_completion_can_follow(self):
         self.move(self.told, 124)
@@ -300,7 +320,11 @@ class CrashDurabilityTests(Capture):
                 for path, reply in (("objects/crash", {"objects": list(stored.values()), "next_cursor": None}),
                                     ("registry/models/crash/versions", {"versions": versions}),
                                     ("registry/aliases/crash", alias))]
-            self.row("crash_reads", region=region, start_ns=(at + 20) * NS, object_http_ids=[objects["id"]],
+            reads = [self.readback(region, at + 21, self.reply(self.answers[n]),
+                                   f"content {n}".encode() if n % 5 == 0 else None)
+                     for n in range(60) if n % 5 in (0, 1)]
+            self.row("crash_reads", region=region, namespace="crash", readbacks=reads,
+                     start_ns=(at + 20) * NS, object_http_ids=[objects["id"]],
                      versions_http_id=records["id"], alias_http_id=moved["id"])
             self.polls[region] = [self.http(region, when, "GET", "/geo/v1/" + path, {"epoch": "1"})
                                   for when, path in ((11, "status"), (16, "status"), (20, "routes"))]
@@ -312,6 +336,20 @@ class CrashDurabilityTests(Capture):
 
     def test_kills_without_a_trace(self):
         self.expect("PASS")
+
+    def test_correct_listing_does_not_replace_the_read(self):
+        wire = self.read_wire(self.case["crash_reads"][1], "kept/2")
+        wire["response_body"] = self.put(b"other")
+        self.expect("FAIL", "differs from the acknowledged version")
+        wire["response_body"] = self.put(b"content 10")
+        wire["response_headers"]["x-object-version"] = "stale"
+        self.expect("FAIL", "differs from the acknowledged version")
+        wire["transport"] = "timeout"
+        self.expect("INCONCLUSIVE", "no complete readback")
+
+    def test_deleted_object_still_readable(self):
+        self.read_wire(self.case["crash_reads"][0], "removed/0")["status"] = 200
+        self.expect("FAIL", "deleted object")
 
     def test_a_lost_object(self):
         page = self.reads["east"][0]
@@ -391,7 +429,7 @@ class CrashBillingTests(Capture):
                     self.row(name + "_reads", tenant="beta", region=region, http_id=read["id"])
 
     def test_one_charge_per_unit(self):
-        self.expect("PASS")
+        self.expect("PASS", "'extra_complete_same_region_sequences': 1")
 
     def test_a_unit_charged_twice(self):
         self.change(self.reads["usage", "east", 0], requests="7")
@@ -670,8 +708,21 @@ class PromotionTests(Capture):
         self.row("policy_reads", region="east", http_id=policy["id"])
         self.event("loss-start", "east", 100)
         self.grants((1, "east", 0), (2, "west", 115))
+        self.event("promotion-observed", "west", 119)
         self.promotion = self.snapshot("west", 120, "promotion", self.acknowledged(100))
-        self.write("west", 121, "survivor", 2)
+        self.write("west", 119.5, "survivor", 2)
+
+    def test_missing_bytes_at_promotion(self):
+        self.read_wire(self.promotion, "baseline-0000")["status"] = 404
+        self.expect("FAIL", "unreadable")
+
+    def test_snapshot_duration_does_not_change_first_write_delay(self):
+        for duration in (1, 20):
+            self.promotion["end_ns"] = (120 + duration) * NS
+            evidence = Evidence(self.root, {}, self.root)
+            outcome = PREDICATES[self.check](evidence, self.case)
+            self.assertAlmostEqual(outcome["rto_s"], 19.51)
+            self.assertLess(outcome["timing"]["first_ack_ns"], outcome["timing"]["snapshot_end_ns"])
 
     def test_content_that_no_client_wrote(self):
         self.expect("PASS")

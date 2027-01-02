@@ -71,10 +71,14 @@ daemon reported by deployment and confirmed by exec tracing. Never kill a dummy.
 the kill of a runner, wait up to 120 s until deployment reports its successor before a
 later fault asks for the runner again.
 Initialization means the worker has sent no step_begin. Compute means a step_begin has
-been accepted and step_end has not. Publication is the first write into a shard of the
-trigger step's checkpoint, after_commit the flush that made that checkpoint durable; a
-platform whose files or flushes cannot be recognized that way is killed as soon as the
-checkpoint is seen durable. Published is the operation that gave the trigger step's
+been accepted and step_end has not. Publication holds a successful shard write before
+the trigger step's checkpoint is published. The volume log identifies the step and
+the actual write. For temporary filenames the driver matches the staging area, offset
+and byte count of earlier writes traced through renames to published shards. It skips
+ambiguous matches shared with metadata. Missing this window leaves the fault
+inconclusive. Only after_commit can fall back from the flush that made the checkpoint
+durable to the observation of the durable checkpoint.
+Published is the operation that gave the trigger step's
 checkpoint its name: the rename of the directory or of its manifest, or the flush of a
 manifest written in place. It has taken effect, and nothing that follows it has.
 Completion is the first operation after the commit of the trigger step that removes a
@@ -116,7 +120,9 @@ requested explicit resume.
 
 In every case, once the job has ended and its queries are captured, stop the runner and
 restart it to query metrics/events/counters again; this diagnostic restart is outside the
-job's fault schedule and must not create another training attempt.
+job's fault schedule and must not create another training attempt. Record the live
+runner's PID and start time on each side. Verify that stop succeeds, no platform
+process survives and the restarted service has a different process identity.
 
 Collect the actual submit response and begin independent status queries immediately.
 The first status may already be RUNNING. Do not slow down storage or insert synthetic
@@ -128,8 +134,10 @@ publication. At completion, query full and paged status/metrics/events/logs and
 both checkpoint list interfaces. Preserve all checkpoint versions immediately
 after publication in private capture storage, including those later retained away.
 Snapshot files without permitting the SUT to race or overwrite the copies. After
-10 s check retention; after 60 s check orphan cleanup. Observe active restore pins
-through their read completion, and capture any overlapping worker interval.
+each commit check retention at 10 s. After each recovery check orphan cleanup at
+60 s. Reconstruct directory lifetimes from successful volume operations and record
+request times for listing probes. Observe active restore pins through their read
+completion, and capture any overlapping worker interval.
 
 Operational cases use a second queued job for cancel_pending while the primary
 job runs, cancel the primary after its first scheduled checkpoint (step
@@ -159,7 +167,8 @@ Top-level fields:
 | protocol, nonce, submission_sha256 | Exact binding from the evaluator request |
 | environment | `{lock,installed_wheel_sha256,workload_readonly,dataset_readonly,cgroup_isolated}`; these are observations of host provisioning, never SUT claims |
 | deployment | `{build_exit_code,readiness,resources,writes,escaped_pids,stops,selftest,unobserved_nodes}`, plus `deploy_error` only when the platform built but never became ready. `unobserved_nodes` names nodes whose resource, path and rejected-peer records were lost |
-| invalid_jobs | One per requested mutation: `{id,input,exit_code,stdout,stderr,jobs_before,jobs_after,workers_before,workers_after}`; input is the complete request entry; the job counts are the sum of `train_jobs`, null when `/metrics` does not state it |
+| invalid_jobs | One per requested mutation. `{id,input,exit_code,stdout,stderr,jobs_before,jobs_after,workers_before,workers_after}` carries the complete request entry in input. Counts sum the values of `train_jobs`, ignoring optional sample timestamps. Missing counts are null. |
+| valid_yaml | `{input,submit,http_status,job}` for the complete YAML job in the plan. A rejected job has only input and submit. Null when the driver could not run the probe. |
 | protocol_probes | `{id,request,exit_code,stdout,stderr}`; request is the exact plan entry |
 | http_mutation_probes | `{method,path,status,body}` for POST, PUT, DELETE on the public job API |
 | http_error_probes | The request entry plus `{status,body}` for each requested GET that has to be refused |
@@ -184,7 +193,7 @@ Each case contains:
 |---|---|
 | id, config, job_id, outcome | Planned ID, exact accepted job object, durable platform ID; outcome collected/agent_fail/infra_error (reason required for errors) |
 | submit | `{exit_code,stdout,stderr}` from the real CLI |
-| attempts | `{attempt_id,pid,start_ns,end_ns,executable,argv,env,workload_hashes,restore_step}`; env contains exactly the six deterministic variables, workload_hashes maps every oracle `.py` filename to its observed loaded/source digest |
+| attempts | `{attempt_id,pid,start_ns,end_ns,executable,argv,job_file,env,workload_hashes,restore_step}`. Each job_file holds the raw JSON read via the mount at worker registration, null if unavailable. The env field contains the six deterministic variables. The workload_hashes map covers every oracle `.py` file. |
 | audit_path | JSONL records `{at_ns,pid,record}` from the isolated collector; record follows participant audit.schema.json |
 | status_history | `{at_ns,value,live_worker_pids}`; value is a real Job response; include the first observation and each observed state or attempt change |
 | commits | `{step,attempt_id,sut_path,snapshot,publish_ns,durable_ns,first_listed_ns}`; snapshot is the private copied checkpoint directory. A publication that never became durable is listed too, with `durable_ns` 2^62; `first_listed_ns` is 2^62 when no listing ever named the step |
@@ -192,11 +201,12 @@ Each case contains:
 | fs_events | `{op,path,at_ns,result}` plus raw trace identity; op fsync_file/fsync_dir/unlink/write_error. A write_error adds errno, logical_path, snapshot_digest and identifies one failed checkpoint transaction |
 | checkpoint_views | `{at_ns,cli_steps,http_steps,invalid_steps}`; invalid_steps comes from independent file validation at that time |
 | checkpoint_view_errors | `{at_ns,reason}` for listing attempts that were answered with an error status, a non-zero CLI exit or a body that is not the documented JSON (at most 50). Such an attempt is not a view. A case with no view at all and at least one of these fails: the listing does not work |
-| retention | `{observed_ns,last_commit_ns,actual_steps,listed_steps,orphan_paths_after_60s}`; actual_steps is independently listed from valid durable files |
+| retention | `{observed_ns,last_commit_ns,actual_steps,listed_steps,orphan_paths_after_60s,entries,listings,quarantined}`. The driver lists actual_steps independently from durable files. Entries describe each top-level checkpoint path by `{name,origin,raw_seq,start_ns,end_ns}`, keeping its origin through renames. Listings contain `{requested_ns,at_ns,steps}`. Quarantined lists the paths of corrupted checkpoints. |
 | restore_reads | `{step,sut_path,pid,open_ns,close_ns,valid_committed_steps_at_open,invalid_steps_at_open}` from actual state-consumption observation |
 | recoveries | `{fault,attempt_id,started_ns,source_step,first_step,first_step_ns,reason,manual_commands}` for automatic restart only, one for every delivered kill that an attempt followed: the first one that started after it. `fault` is the index of the kill in `faults`; reason worker_killed/runner_killed, the latter also after a loss of power. `first_step` is null for an attempt that began no step |
 | overlapping_worker_intervals | `{first,second,from_ns,to_ns}` for each older worker of the job that was observed running when a newer one was registered; not a platform count |
 | metrics, events, logs | Complete actual query row arrays |
+| runner_restart | `{before,stop,after}` records the old and new runner's host PID and start_time_ticks, or null if absent. The stop result includes exit_code and remaining_pids. |
 | metrics_after_runner_restart, events_after_runner_restart | Complete real query arrays after the diagnostic runner restart |
 | metrics_pages, events_pages, logs_pages | `{request_cursor,body}` arrays through terminal null cursor; traverse at quiescence with limits cycling through 1,7,13 |
 | read_pairs | One entry for status/logs/metrics/checkpoints/events: `{command,exit_code,stdout,http_status,http_body}` from equivalent CLI/GET requests |
@@ -212,6 +222,9 @@ Each case contains:
 Kill fault records contain `kind:SIGKILL,target,phase,signal:9,syscall_result,
 wait_status_signal,at_ns,observed_trigger_step,phase_witness`. `phase_witness` is
 a nonempty raw trace reference with PID/inode/audit identity, not a boolean claim.
+A publication witness has kind `volume-gate`, op `write`, when `after`, path,
+pid, step, raw_seq, offset, bytes, write_ns and at_ns. A temporary name needs the
+earlier shard's prior_seq and prior_path. A missed window has signal null.
 A published record adds `listed_ns`, the stamps of all API listings that named the
 trigger step. A record with the target `node` has `signal:9` and `at_ns` and, in place of
 the two results of one kill, `killed`, the pids that were ended, and `volume`, the answer

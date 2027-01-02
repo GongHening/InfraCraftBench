@@ -473,8 +473,9 @@
   - F2-D2-COMP-007
   - F2-D2-FLT-022
   observable: text equals the stream algorithm applied to the device's tokens of the
-    tag; COMP-007 also requires that 24 unseeded streams do not all give the same
-    tokens; FLT-022 interrupts an unseeded stream with a DEVICE_ERROR
+    tag. COMP-007 checks the temperature and top_p bits of every device sequence
+    of 24 unseeded streams. The server may choose any seed. FLT-022 interrupts
+    an unseeded stream with a DEVICE_ERROR.
   needs:
   - device_log
   - stream_ref
@@ -707,8 +708,9 @@
   - F2-D2-FLT-007
   - F2-D2-FLT-022
   - F2-D2-FLT-023
-  observable: '1000 ms after the last close, the device''s statistics of the closed
-    requests'' tags show no open sequence; the same checks as for #s1'
+  observable: 'The sequence log shows no sequence held or reopened beyond each
+    request''s own 1000 ms deadline. Device snapshots check open sequences,
+    including at individual deadlines for the staged disconnects in FLT-005.'
   needs:
   - device_log
   - clock
@@ -802,11 +804,13 @@
   - F2-D2-FLT-006
   - F2-D2-FLT-023
   observable: 'FLT-006: 256 requests of 224 + 256 tokens, half of them streams, are
-    sent at once; every one succeeds and matches the oracle. FLT-023: the same from
+    sent at once. Each succeeds and matches the oracle and its tagged device
+    productions. FLT-023: the same from
     1000 ms after the clients of as many requests have left, none of which was refused'
   needs:
   - clock
   - oracle
+  - device_log
   notes: 'a request whose client has left counts as open at the grader for another
     1000 ms. This sentence is the non-empty premise of #s2 (an always-503 stub).'
   observable_source_depth: 2
@@ -825,7 +829,7 @@
   - F2-D2-FLT-023
   observable: 'FLT-006 and FLT-023: at least 1000 ms after the last of the 256 requests
     was sent, eight more are sent; each one whose sending ended 100 ms before the
-    first of the 256 ended receives 503 with type and Retry-After within 100 ms; no
+    first of the 256 ended receives the complete 503 body and Retry-After within 100 ms. No
     request answered with 503 has a token on the device'
   needs:
   - clock
@@ -1000,8 +1004,8 @@
   - F2-D2-FLT-006
   - F2-D2-FLT-007
   observable: 'FLT-002 and FLT-004 to FLT-007: short streams are sent one after the
-    other, each given up after 2 s, until one succeeds, at most 15 s after the scenario
-    has ended'
+    other, each given up after 2 s, until one finishes successfully within 15 s
+    of the end of the last affected request'
   needs:
   - clock
   - oracle
@@ -1025,8 +1029,8 @@
   - device_log
   - sse_checker
   - clock
-  notes: the divisors of the joint ratio make requests of different lengths comparable;
-    they are not limits.
+  notes: the divisors of the joint ratio make requests of different lengths comparable.
+    A simulated device wake-up P99 above 1 ms triggers an infrastructure retry.
   observable_source_depth: 2
 - id: REQ-F2-SLO-001#s2
   level: MUST
@@ -1238,6 +1242,8 @@
   needs:
   - oracle
   notes: requests that were given up or refused count in neither histogram.
+    A stream that finished before the planned cancellation in FLT-022 is verified
+    and counted. A fresh client takes its place for the cancellation.
   observable_source_depth: 2
 - id: REQ-F2-OBS-003#s4
   level: MUST
@@ -1287,10 +1293,10 @@
   - F2-D2-COMP-011
   gate_checks:
   - F2-D2-COMP-011
-  observable: 'COMP-011: in the same window, chat completion requests every 0.2 s;
-    each one that was answered, or had waited 1000 ms, before the end of the load
-    got 503 with type overloaded and Retry-After within 1000 ms. No such request leaves
-    the check without a verdict'
+  observable: 'COMP-011 probes chat and readiness concurrently as soon as it sees
+    valid endpoints. Each chat answered before the load ends, or whose 1000 ms
+    deadline falls within the load, gets 503 with type overloaded and Retry-After
+    within 1000 ms. An observation window with no eligible chat requires a retry.'
   needs:
   - device_stats
   - node_agent
@@ -1354,9 +1360,9 @@
   - F2-D2-COMP-011
   gate_checks:
   - F2-D2-COMP-011
-  observable: 'COMP-011: the endpoints file of a new deployment is seen at most 500
-    ms after the end of the model load (device ledger; the file is polled every 20
-    ms), and every address in it accepts a connection at that moment'
+  observable: 'COMP-011 polls for valid endpoints every 5 ms and checks that every
+    address accepts a connection. An absent or invalid file observed at or after
+    the end of the model load establishes late publication.'
   needs:
   - device_stats
   - clock

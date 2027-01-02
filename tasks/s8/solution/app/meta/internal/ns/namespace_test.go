@@ -306,7 +306,13 @@ func TestRandomRequestsKeepDerivedRecords(t *testing.T) {
 			}
 			row := []lmp.Value{index, id, uint64(4 << 20), uint64(0), chain}
 			size := uint64(random.Intn(12 << 20))
-			f.call(OpCommit, h.session, h.id, h.ino, size, []lmp.Value{row}, int64(0))
+			node, err := f.service.getInode(h.ino)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, st := f.call(OpCommit, h.session, h.id, h.ino, size, []lmp.Value{row}, ^uint64(0), node.Gen); st != StOK {
+				t.Fatal(st)
+			}
 		case 12:
 			if len(handles) == 0 {
 				continue
@@ -343,5 +349,37 @@ func TestRandomRequestsKeepDerivedRecords(t *testing.T) {
 		if !retired[id] {
 			t.Errorf("chunk %s has no owner and no tombstone", id)
 		}
+	}
+}
+
+func TestConcurrentCommitsRequireFreshGeneration(t *testing.T) {
+	f := newFixture(t)
+	session := f.openSession()
+	opener := func() []lmp.Value {
+		reply, status := f.path(session, OpOpen, "/file", uint64(OpenRDWR|OpenCreate), uint64(0o644))
+		if status != StOK {
+			t.Fatal(status)
+		}
+		return reply
+	}
+	first, second := opener(), opener()
+	before := first[0].([]lmp.Value)
+	commit := func(handle, generation, size lmp.Value) []lmp.Value {
+		reply, status := f.call(OpCommit, session, handle, before[0], size, []lmp.Value{}, ^uint64(0), generation)
+		if status != StOK {
+			t.Fatal(status)
+		}
+		return reply
+	}
+	updated := commit(second[1], before[8], uint64(77))
+	if len(commit(first[1], before[8], uint64(42))) != 0 {
+		t.Fatal("stale commit was accepted")
+	}
+	layout, status := f.call(OpLayout, session, first[1])
+	if status != StOK || layout[0].([]lmp.Value)[4] != uint64(77) {
+		t.Fatal("stale commit changed the file")
+	}
+	if refreshed := commit(first[1], updated[8], uint64(99)); refreshed[4] != uint64(99) {
+		t.Fatal("commit against the fresh layout failed")
 	}
 }

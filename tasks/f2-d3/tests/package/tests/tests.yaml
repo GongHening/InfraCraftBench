@@ -984,7 +984,7 @@
   entry: cb_f2:run
   implementation_entry: scenarios:large_among_small
 - id: F2-D3-FLT-008
-  title: disconnect during a recomputation
+  title: disconnect while waiting for and during recomputation
   suite: flt
   reqs:
   - REQ-F2-CAN-001#s1

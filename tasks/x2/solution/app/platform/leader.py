@@ -187,10 +187,7 @@ class Leader:
         if not self.state.remember(receipt):
             raise Error("NOT_LEADER", False)        # another coordinator has completed the operation meanwhile
         number = self.journal.append(receipt)
-        if req["body"].get("view") == "new":
-            self.journal.wait(number)       # the token must stay valid from now on, whatever happens
-        else:
-            self.journal.wait_unless_failing(number)
+        self.journal.wait(number)
         if self.replicas.closed:
             # The next coordinator may have read the journals before this receipt was there.
             raise Error("NOT_LEADER", False)
@@ -205,8 +202,8 @@ class Leader:
             found = self.state.document(receipt["tenant"], row["collection"], row["doc_id"])
             if not found or found[0].version != row["doc_version"]:
                 raise Error("REPLAY_EXPIRED")
-        if view:
-            self.journal.wait()
+        # The original attempt may have timed out waiting for its journal write.
+        self.journal.wait(self.journal.pending_number(receipt["id"]))
 
     def with_texts(self, receipt):
         """The body of a stored retrieval, with the texts of its chunks read from the log again."""

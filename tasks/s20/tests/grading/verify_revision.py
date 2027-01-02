@@ -13,7 +13,7 @@ from oracle.revision import changed_ids
 from plan import DATA_NODES
 from verify_data import _probe_batches
 from verify_faults import _metrics, _prefetch_depth, fallbacks_counted
-from verify_train import Run, _compare_artifacts, _compare_numerics, _compare_rank, check_states
+from verify_train import Run, _compare_artifacts, _compare_numerics, _compare_rank, check_states, checkpoint_steps
 
 
 def publication(ctx, seed):
@@ -161,12 +161,26 @@ def publication_crashes(ctx, seed):
 
     crashes = ["gate", *(f"change-{number}" for number in range(1, action["kill_changes"] + 1)), "answer"]
     needed(set(rounds) == {"rival", *crashes}, f"only rounds {sorted(rounds)} recorded")
-    survived = []
+    survived, in_flight, missed = [], [], []
     for label in crashes:
         # Whatever the coordinator answered before the kill must be the result.
         acknowledged = label == "answer" or not interrupted(answer(f"{label}-publish"))
         if acknowledged:
             result(f"{label}-publish", receipts[0])
+        timing = rounds[label]
+        sent, finished, signal, exited = (timing.get(key) for key in ("sent_ns", "finished_ns", "signal_ns", "exited_ns"))
+        needed(all(type(t) is int for t in (sent, finished, signal, exited)) and sent <= finished and signal <= exited,
+               f"{label}: incomplete publication timeline")
+        if label == "answer":
+            needed(finished <= signal, "the post-acknowledgement kill preceded the answer")
+        elif not acknowledged and sent <= signal <= finished:
+            in_flight.append(label)
+        # Fast publications can finish between polls. There need not be three distinct writes.
+        if label.startswith("change-"):
+            wanted = int(label.partition("-")[2])
+            observed = [t for t in timing.get("changes_ns", []) if sent <= t <= min(signal, finished)]
+            if len(observed) < wanted or label not in in_flight:
+                missed.append(label)
         published = settled(label)
         require(published or not acknowledged, f"{label}: an acknowledged publication was lost")
         if published:
@@ -178,6 +192,8 @@ def publication_crashes(ctx, seed):
         require(settled(f"{label}-after"), f"{label}: the publication after the restart was lost")
         result(f"{label}-after-receipt", final)
 
+    needed(in_flight, "no publication interrupted between sending the request and receiving the answer")
+
     # The loader delivers everything before the boundary while B is only visible, and goes on after the publication.
     gate = action["gate"]
     reached = [row["detail"] for row in lifecycle if row["kind"] == "loader_gate"]
@@ -187,7 +203,8 @@ def publication_crashes(ctx, seed):
     spec = json.loads(next(iter(gate["loader"]["files"].values())))
     _probe_batches(ctx, answer("gate-loader"), spec, ctx.revision_order(spec["job"]))
     return (f"one of {len(receipts)} competing proposals accepted; {len(survived)} of {len(crashes)} killed "
-            f"publications complete, the others left nothing; the waiting loader delivered the reference")
+            f"publications complete, the others left nothing; interrupted {in_flight}, "
+            f"unobserved write targets {missed}; the waiting loader delivered the reference")
 
 
 def _loader_probes(ctx, run):
@@ -218,7 +235,10 @@ def _transport(run, first, second, thaw):
     training_pids = first.processes | second.processes
     for row in run.case.stream("proxy"):
         peer = row["trainer_node"], row["pid"]
-        if peer not in training_pids or row["status"] != 200 or not row["complete"]:
+        if peer not in training_pids or row["status"] != 200:
+            continue
+        wrong_plan = row["impairment"] == "previous_plan"
+        if not row["complete"] and not (wrong_plan and row.get("headers_ns") is not None):
             continue
         needed(row.get("send_ns") is not None and row["start_ns"] <= row["send_ns"] <= row["end_ns"],
                "missing revision response timeline")
@@ -233,14 +253,17 @@ def _transport(run, first, second, thaw):
                 all(plans[wire].has(s) for s in ids), "revision fetch lacks a valid plan or sample identity")
         require(row.get("token_digest") == rows_digest([plans[wire].tokens(s) for s in ids]),
                 "worker bytes disagree with the labelled plan")
-        if row["impairment"] == "previous_plan":
+        if wrong_plan:
+            headers = row.get("headers_ns")
+            needed(headers is not None and row["start_ns"] <= headers <= row["send_ns"],
+                   "missing old-plan header timeline")
             require(peer in first.processes and wire == base.plan_id and requested == [revised.plan_id] and
                     all(revised.has(s) for s in ids) and any(base.tokens(s) != revised.tokens(s) for s in ids),
                     "invalid old-plan substitution")
             require(row["records"] == 0, "an old frame was counted as validated prefetch")
-            stale.append((peer, row["send_ns"], ids))
+            stale.append((peer, headers, ids))
             for value in ids:
-                rejected_at[peer, value] = row["send_ns"]
+                rejected_at[peer, value] = headers
         else:
             require(requested == [wire] and row["records"] == len(ids), "unvalidated/mislabelled fetch")
             for value in ids:
@@ -258,17 +281,18 @@ def _transport(run, first, second, thaw):
                 plan, sid = detail["plan_id"], detail["sid"]
                 if plan != revised.plan_id:
                     continue
-                served_in_time = any((attempt is first or start > thaw) and sent <= record["at_ns"]
-                                     for start, sent in fetched[peer, plan, sid])
                 rejected = rejected_at.get((peer, sid))
-                if rejected is not None and rejected <= record["at_ns"]:
-                    require(served_in_time, f"{peer}: consumed B sid {sid} before a valid fetch")
+                retry = rejected is not None and rejected <= record["at_ns"]
+                served_in_time = any((attempt is first or start > thaw) and sent <= record["at_ns"]
+                                     and (not retry or start >= rejected) for start, sent in fetched[peer, plan, sid])
+                if retry:
+                    require(served_in_time, f"{peer}: consumed B sid {sid} before a valid refetch")
                 if served_in_time:
                     served.add(rank)
         require(served == set(range(attempt.world_size)),
                 f"{attempt.id}: expected a consumed B fetch through each trainer's worker endpoints, got ranks {served}")
     depth = _prefetch_depth(run, training_pids)
-    require(depth <= 512, f"revision prefetch depth {depth} exceeds 512")
+    require(depth <= 512, f"revision F(t) - C(t) = {depth} exceeds 512")
     return len(stale), depth
 
 
@@ -293,8 +317,7 @@ def trajectory(ctx, seed):
     run.check_resume_points()
     require(second.resumed_from_step == t - 6 and set(range(t + 9)) <= set(first.complete_steps()),
             "W4 must cross the first activation, then restore a pre-activation checkpoint at W2")
-    expected_commits = set(range(24, run.max_steps, 25)) | {run.max_steps - 1}
-    require(sorted(c["step"] for c in run.commits()) == sorted(expected_commits),
+    require(sorted(c["step"] for c in run.commits()) == checkpoint_steps(run),
             "missing or repeated revision checkpoint")
     events = {}
     # The coordinator was already restarted once when B was published.
@@ -340,4 +363,4 @@ def trajectory(ctx, seed):
         row = rows.get((step, 4))
         needed(row is not None, "missing killed-suffix replay")
         _compare_rank(run, row, rank, record)
-    return f"{steps} steps, {commits} commits exact across two plans, {faults} stale frames, peak depth {depth}"
+    return f"{steps} steps, {commits} commits exact across two plans, {faults} old-plan responses, peak F(t) - C(t) {depth}"

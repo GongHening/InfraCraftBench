@@ -56,6 +56,11 @@ func hash(data []byte) string {
 	return hex.EncodeToString(digest[:])
 }
 
+func timedOut(err error) bool {
+	var networkError net.Error
+	return errors.As(err, &networkError) && networkError.Timeout()
+}
+
 func send(client *http.Client, endpoint string, task demand, due int64) map[string]any {
 	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 	defer cancel()
@@ -71,20 +76,21 @@ func send(client *http.Client, endpoint string, task demand, due int64) map[stri
 	status:=0
 	var digest string
 	if err != nil {
-		var nerr net.Error
 		response.Status = "info"
 		response.Code = "CONNECTION"
-		if errors.As(err,&nerr) && nerr.Timeout() {
+		if timedOut(err) {
 			response.Code = "TIMEOUT"
 		}
 	} else {
 		status = result.StatusCode
 		data, readErr := io.ReadAll(io.LimitReader(result.Body,(24<<20)+1))
 		result.Body.Close()
-		err = json.Unmarshal(data,&response)
-		if readErr!=nil || len(data)>24<<20 || err != nil || status != http.StatusOK || (response.Status!="ok" && response.Status!="error") ||
-		   (response.Status=="ok" && (response.Definite==nil || !*response.Definite || response.Retryable==nil || *response.Retryable)) {
-			response = reply{Status:"error", Code:"PROTOCOL"}
+		if timedOut(readErr) {
+			response = reply{Status: "info", Code: "TIMEOUT"}
+		} else if readErr != nil || len(data) > 24<<20 || json.Unmarshal(data, &response) != nil ||
+			status != http.StatusOK || (response.Status != "ok" && response.Status != "error") ||
+			(response.Status == "ok" && (response.Definite == nil || !*response.Definite || response.Retryable == nil || *response.Retryable)) {
+			response = reply{Status: "error", Code: "PROTOCOL"}
 		}
 	}
 	stop:=monotonic()

@@ -170,6 +170,14 @@ class Compound(unittest.TestCase):
         self.rejects(check, case, "survived cancellation",
                      processes=[*processes[:-1], {**processes[-1], "end_ns": None}])
         self.rejects(check, case, "took 5.0 s to end", processes=[*processes[:-1], process(2, 2, 11, 17)])
+        late = {"status": 200, "started_ns": 14 * NS + 1, "at_ns": 14 * NS + 2, "body": {"state": "RUNNING"}}
+        done = dict(case["status_history"][0], at_ns=15 * NS)
+        self.accepts(check, {**case, "status_history": [done]})
+        self.rejects(check, case, "job still active", status_history=[late, done])
+        active = dict(late, started_ns=14 * NS - 1)
+        self.rejects(check, case, "active job after CANCELLED", status_history=[active, done])
+        running = dict(first, body={"job_id": JOB, "state": "RUNNING"})
+        self.rejects(check, case, "polls straddle", Missing, status_history=[active, done], operations=[running, repeated])
         self.rejects(check, case, "cancel returned HTTP 409", operations=[{**first, "status": 409}, repeated])
         self.rejects(check, case, "repeated cancel returned 200",
                      operations=[first, {**repeated, "body": {"job_id": JOB, "state": "RUNNING"}}])
@@ -179,7 +187,8 @@ class Compound(unittest.TestCase):
                      events=[*case["events"], failure(0, 13, SECOND)])
         # The drain of a job whose controller died starts anew when the controller is ready at 16 s.
         case = self.recancel(4423)
-        self.accepts(check, {**case, "processes": [*case["processes"][:3], process(3, 1, 0, 19)]})
+        self.accepts(check, {**case, "processes": [*case["processes"][:3], process(3, 1, 0, 18)]})
+        self.rejects(check, case, "took 3.0 s to end", processes=[*case["processes"][:3], process(3, 1, 0, 19)])
         self.rejects(check, case, "took 5.0 s to end", processes=[*case["processes"][:3], process(3, 1, 0, 21)])
 
     def crashloop(self, failures=5):
@@ -274,7 +283,7 @@ class PerCase(unittest.TestCase):
         case = {"id": planned["id"], "kind": planned["kind"], "job_id": JOB, "processes": processes,
                 "groups": [{"attempt_id": attempt, "rendezvous_id": url} for attempt, url in groups]}
         e = Evidence({"cases": [planned]})
-        e.commits, e.fs_events = Mock(return_value={}), Mock(return_value=[])
+        e.publications, e.fs_events = Mock(return_value=[]), Mock(return_value=[])
         e.observed_events = Mock(return_value=[{"event": {"attempt_id": FIRST}}])
         return e, case
 

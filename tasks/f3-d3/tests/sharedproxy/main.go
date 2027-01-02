@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -41,7 +42,7 @@ func (monotonicLog) Write(message []byte) (int, error) {
 
 // phaseGate holds one operation of its kind back until the evaluator answers.
 //
-// The requests of write, model_tail and fsync are held before they take effect.
+// Data requests are held before they take effect.
 // The replies of renamed and changed are held after the change took effect:
 // renamed is a rename to a matching path, changed is any unlink, rmdir or
 // rename of a matching path in a job directory that already holds the committed
@@ -55,55 +56,129 @@ type phaseGate struct {
 	commit   int
 	used     atomic.Bool
 	fullPath atomic.Pointer[string]
-	model    atomic.Pointer[modelWrite]
+	streamMu sync.Mutex
+	stream   sequentialWrite
 }
 
-// A safetensors serializer can create a temporary file before renaming it.
-// Select a candidate from the first header, then let the evaluator validate
-// the complete tensor layout and the frozen state digest at the last write.
-type modelWrite struct {
-	inode uint64
-	path  string
-	end   int64
+// Follow a single sequential file until the request carrying its final bytes.
+// The Python observer validates the actual staged bytes together with that request.
+type sequentialWrite struct {
+	inode           uint64
+	path            string
+	next            int64
+	header          []byte
+	end             int64
+	depth           int
+	quoted, escaped bool
+	complete        bool
 }
 
-func (g *phaseGate) modelRequest(path string, inode uint64, offset int64, data []byte) bool {
+func (g *phaseGate) follows(path string, inode uint64, offset int64, data []byte) bool {
 	if offset == 0 {
-		if len(data) < 8 {
-			return false
-		}
-		size := binary.LittleEndian.Uint64(data[:8])
-		if size == 0 || size > uint64(len(data)-8) {
-			return false
-		}
-		var header map[string]struct {
-			Offsets []int64 `json:"data_offsets"`
-		}
-		if json.Unmarshal(data[8:8+size], &header) != nil {
-			return false
-		}
-		if _, ok := header["tokens.weight"]; !ok {
-			return false
-		}
-		var last int64
-		for key, tensor := range header {
-			if key == "__metadata__" {
-				continue
-			}
-			if len(tensor.Offsets) != 2 || tensor.Offsets[1] > 32<<20 {
-				return false
-			}
-			last = max(last, tensor.Offsets[1])
-		}
-		if last == 0 {
-			return false
-		}
-		g.model.Store(&modelWrite{inode, path, int64(size) + 8 + last})
+		g.stream = sequentialWrite{inode: inode, path: path}
+	}
+	s := &g.stream
+	if s.inode != inode || s.path != path || s.next != offset {
 		return false
 	}
-	candidate := g.model.Load()
-	return candidate != nil && candidate.inode == inode &&
-		candidate.path == path && candidate.end == offset+int64(len(data))
+	s.next += int64(len(data))
+	return true
+}
+
+// A serialized extra state is one JSON object. A closing brace inside a
+// string (including an escape split across writes) cannot complete it.
+func (g *phaseGate) jsonRequest(path string, inode uint64, offset int64, data []byte) bool {
+	g.streamMu.Lock()
+	defer g.streamMu.Unlock()
+	if !g.follows(path, inode, offset, data) {
+		return false
+	}
+	s := &g.stream
+	for _, b := range data {
+		switch {
+		case s.escaped:
+			s.escaped = false
+		case s.quoted && b == '\\':
+			s.escaped = true
+		case b == '"':
+			s.quoted = !s.quoted
+		case !s.quoted && b == '{':
+			s.depth++
+		case !s.quoted && b == '}':
+			s.depth--
+			if s.depth == 0 {
+				s.complete = true
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// An empty or partially written manifest may be flushed before it is complete.
+// Wait for the first flush that covers the whole object, including after preallocation.
+func (g *phaseGate) completeManifest(path string, attr *fuse.AttrOut) bool {
+	g.streamMu.Lock()
+	defer g.streamMu.Unlock()
+	s := &g.stream
+	return s.complete && s.inode == attr.Ino && s.path == path && s.next == int64(attr.Size)
+}
+
+// Only retain the bounded safetensors header, including its little-endian
+// length. The writer may split either of them across arbitrarily many writes.
+func (g *phaseGate) modelRequest(path string, inode uint64, offset int64, data []byte) bool {
+	g.streamMu.Lock()
+	defer g.streamMu.Unlock()
+	s := &g.stream
+	if offset != 0 && s.end != 0 {
+		return s.inode == inode && s.path == path && s.end == offset+int64(len(data))
+	}
+	if !g.follows(path, inode, offset, data) {
+		return false
+	}
+	const limit = 32 << 20
+	if len(s.header) < 8 {
+		n := min(8-len(s.header), len(data))
+		s.header = append(s.header, data[:n]...)
+		data = data[n:]
+		if len(s.header) < 8 {
+			return false
+		}
+	}
+	size := binary.LittleEndian.Uint64(s.header[:8])
+	if size == 0 || size > limit {
+		return false
+	}
+	n := min(8+int(size)-len(s.header), len(data))
+	s.header = append(s.header, data[:n]...)
+	if len(s.header) < 8+int(size) {
+		return false
+	}
+	var header map[string]struct {
+		Offsets []int64 `json:"data_offsets"`
+	}
+	if json.Unmarshal(s.header[8:], &header) != nil {
+		return false
+	}
+	if _, ok := header["tokens.weight"]; !ok {
+		return false
+	}
+	var last int64
+	for key, tensor := range header {
+		if key == "__metadata__" {
+			continue
+		}
+		if len(tensor.Offsets) != 2 || tensor.Offsets[1] > 32<<20 {
+			return false
+		}
+		last = max(last, tensor.Offsets[1])
+	}
+	if last == 0 {
+		return false
+	}
+	s.end = int64(size) + 8 + last
+	s.header = nil
+	return s.next == s.end
 }
 
 // hold reports the operation to the evaluator and waits for its one-byte answer.
@@ -128,28 +203,35 @@ func (g *phaseGate) hold(ctx context.Context, witness map[string]any) (byte, sys
 	return answer[0], 0
 }
 
-// pause handles a data request. A positive limit asks the caller to shorten the write.
-func (g *phaseGate) pause(ctx context.Context, op, path string, offset int64, data []byte, handle fs.FileHandle) (int, syscall.Errno) {
-	model := g.op == "model_tail"
-	if g.op != op && !(model && op == "write") {
-		return 0, 0
+// pause handles a data request.
+func (g *phaseGate) pause(ctx context.Context, op, path string, offset int64, data []byte, handle fs.FileHandle) syscall.Errno {
+	model, extra := g.op == "model_tail", g.op == "json_tail"
+	manifest := g.op == "manifest_flush"
+	if g.op != op && !((model || extra || manifest) && op == "write") && !(manifest && op == "fsync") {
+		return 0
 	}
 	if full := g.fullPath.Load(); full != nil && *full == path {
-		return 0, syscall.ENOSPC
+		return syscall.ENOSPC
 	}
 	if g.used.Load() || offset < g.minimum || !g.path.MatchString(path) {
-		return 0, 0
+		return 0
 	}
 	var attr fuse.AttrOut
 	file, ok := handle.(fs.FileGetattrer)
 	if !ok || file.Getattr(ctx, &attr) != 0 || attr.Ino == 0 {
-		return 0, syscall.EIO
+		return syscall.EIO
 	}
-	if model && !g.modelRequest(path, attr.Ino, offset, data) {
-		return 0, 0
+	if manifest && op == "write" {
+		g.jsonRequest(path, attr.Ino, offset, data)
+		return 0
+	}
+	if manifest && !g.completeManifest(path, &attr) ||
+		model && !g.modelRequest(path, attr.Ino, offset, data) ||
+		extra && !g.jsonRequest(path, attr.Ino, offset, data) {
+		return 0
 	}
 	if !g.used.CompareAndSwap(false, true) {
-		return 0, 0
+		return 0
 	}
 	witness := map[string]any{"op": op, "path": path, "offset": offset, "request_bytes": len(data), "inode": attr.Ino}
 	if g.payload {
@@ -157,21 +239,19 @@ func (g *phaseGate) pause(ctx context.Context, op, path string, offset int64, da
 	}
 	answer, errno := g.hold(ctx, witness)
 	if errno != 0 {
-		return 0, errno
+		return errno
 	}
 	switch answer {
 	case 1:
-		return 0, 0
+		return 0
 	case 2:
-		if op == "write" && len(data) > 1 {
+		if op == "write" && len(data) > 0 {
 			g.fullPath.Store(&path)
 			go g.awaitCapacityRelease()
-			// A nearly full volume can write a prefix of this range.
-			// The caller's next write sees ENOSPC for the remaining bytes.
-			return min(16<<10, len(data)/2), 0
+			return syscall.ENOSPC
 		}
 	}
-	return 0, syscall.EIO
+	return syscall.EIO
 }
 
 // Keep the affected write target full across short writes and syscall retries.
@@ -271,12 +351,8 @@ func (n *proxyNode) Rename(ctx context.Context, name string, newParent fs.InodeE
 func (n *proxyNode) Write(ctx context.Context, handle fs.FileHandle, data []byte, offset int64) (uint32, syscall.Errno) {
 	path := n.Path(n.RootData.RootNode.EmbeddedInode())
 	for _, gate := range n.gates {
-		limit, errno := gate.pause(ctx, "write", path, offset, data, handle)
-		if errno != 0 {
+		if errno := gate.pause(ctx, "write", path, offset, data, handle); errno != 0 {
 			return 0, errno
-		}
-		if limit > 0 {
-			data = data[:limit]
 		}
 	}
 	writer, ok := handle.(fs.FileWriter)
@@ -289,7 +365,7 @@ func (n *proxyNode) Write(ctx context.Context, handle fs.FileHandle, data []byte
 func (n *proxyNode) Fsync(ctx context.Context, handle fs.FileHandle, flags uint32) syscall.Errno {
 	path := n.Path(n.RootData.RootNode.EmbeddedInode())
 	for _, gate := range n.gates {
-		if _, errno := gate.pause(ctx, "fsync", path, 0, nil, handle); errno != 0 {
+		if errno := gate.pause(ctx, "fsync", path, 0, nil, handle); errno != 0 {
 			return errno
 		}
 	}
@@ -302,6 +378,9 @@ func (n *proxyNode) Fsync(ctx context.Context, handle fs.FileHandle, flags uint3
 
 func (n *proxyNode) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint32, syscall.Errno) {
 	file, options, errno := n.LoopbackNode.Open(ctx, flags)
+	if errno == 0 {
+		file = &observedFile{file.(*fs.LoopbackFile)}
+	}
 	// Linux 5.15 rejects mmap on a FUSE direct-I/O handle. Use the
 	// kernel's close-to-open cache behavior for read-only snapshots, and
 	// forward writes directly so a new reader sees current backing bytes.
@@ -313,6 +392,9 @@ func (n *proxyNode) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint
 
 func (n *proxyNode) Create(ctx context.Context, name string, flags, mode uint32, out *fuse.EntryOut) (*fs.Inode, fs.FileHandle, uint32, syscall.Errno) {
 	inode, file, options, errno := n.LoopbackNode.Create(ctx, name, flags|syscall.O_NOFOLLOW, mode, out)
+	if errno == 0 {
+		file = &observedFile{file.(*fs.LoopbackFile)}
+	}
 	return inode, file, options | fuse.FOPEN_DIRECT_IO, errno
 }
 
@@ -339,7 +421,7 @@ func parseGate(text string) (*phaseGate, error) {
 		return nil, err
 	}
 	switch spec.Op {
-	case "write", "model_tail", "fsync", "renamed", "changed":
+	case "write", "model_tail", "json_tail", "manifest_flush", "fsync", "renamed", "changed":
 	default:
 		return nil, fmt.Errorf("unsupported gate operation %q", spec.Op)
 	}
@@ -354,12 +436,15 @@ func parseGate(text string) (*phaseGate, error) {
 		payload: spec.Payload, minimum: spec.MinOffset, commit: spec.Commit}, nil
 }
 
-func newRoot(gates []*phaseGate) (*proxyNode, error) {
+func newRoot(gates []*phaseGate, local bool) (fs.InodeEmbedder, error) {
 	var stat syscall.Stat_t
 	if err := syscall.Stat("/backing", &stat); err != nil {
 		return nil, err
 	}
 	data := &fs.LoopbackRoot{Path: "/backing", Dev: uint64(stat.Dev)}
+	if local {
+		return localRoot(data, "/flushed"), nil
+	}
 	data.NewNode = func(root *fs.LoopbackRoot, _ *fs.Inode, _ string, _ *syscall.Stat_t) fs.InodeEmbedder {
 		return &proxyNode{LoopbackNode: fs.LoopbackNode{RootData: root}, gates: gates}
 	}
@@ -370,6 +455,7 @@ func newRoot(gates []*phaseGate) (*proxyNode, error) {
 
 func main() {
 	jail := flag.String("jail", "", "evaluator-owned chroot with /backing, /mount and /dev/fuse")
+	local := flag.Bool("local", false, "observe local file flushes on a private node volume")
 	debug := flag.Bool("debug", false, "trace FUSE operations to the evaluator's stderr")
 	var gates []*phaseGate
 	flag.Func("gate", "operation to hold back once, as JSON {fd,op,path,payload,min_offset,commit}; repeatable",
@@ -392,16 +478,20 @@ func main() {
 	if err := os.Chdir("/"); err != nil {
 		log.Fatal(err)
 	}
-	root, err := newRoot(gates)
+	root, err := newRoot(gates, *local)
 	if err != nil {
 		log.Fatal(err)
 	}
 	uncached := time.Duration(0)
+	options := []string{"default_permissions", "nodev", "nosuid"}
+	if !*local {
+		options = append(options, "noexec")
+	}
 	server, err := fs.Mount("/mount", root, &fs.Options{
 		MountOptions: fuse.MountOptions{
 			DirectMount: true, DirectMountStrict: true, AllowOther: true, Debug: *debug,
 			Name: "f3shared", DisableSplice: true, Logger: log.Default(),
-			Options: []string{"default_permissions", "nodev", "nosuid", "noexec"},
+			Options: options,
 		},
 		EntryTimeout: &uncached, AttrTimeout: &uncached, NegativeTimeout: &uncached,
 	})

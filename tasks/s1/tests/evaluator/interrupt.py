@@ -106,22 +106,28 @@ class Calls:
         self.rows.append(row)
         return row
 
-    def settle(self, request):
+    def settle(self, request, *, if_refused=None):
         """Send a request until its outcome is definite. Returns whether it succeeded."""
         stop = time.monotonic()+PATIENCE
-        while True:
-            row = self.call(request)
+        while (remaining := stop-time.monotonic()) > 0:
+            row = self.call(request, timeout=remaining)
+            remaining = stop-time.monotonic()
+            if remaining < 0:
+                break
             if row["status"] == "ok" or row["definite"] and not row["retryable"]:
+                if row["status"] != "ok" and if_refused:
+                    require(row["code"] == if_refused, f"expected {if_refused}, got {row['code']}")
                 return row["status"] == "ok"
-            require(time.monotonic() < stop, f"no definite outcome within {PATIENCE} s, last code {row['code']}")
-            time.sleep(.2)
+            time.sleep(min(.2, remaining))
+        raise Violation(f"no definite outcome within {PATIENCE} s")
 
-    def decide(self, key):
+    def decide(self, key, *, v0=False):
         """Offer the version of the interrupted request to a rival, then repeat the interrupted request."""
         rival = key.mutation()
-        results = [(self.settle(request), request) for request in (rival, key.lost)]
+        results = [(self.settle(request, if_refused="CONFLICT"), request) for request in (rival, key.lost)]
         winners = [request for won, request in results if won]
         require(len(winners) == 1, f"{len(winners)} of two requests for the same version succeeded")
+        require(not v0 or winners[0] is rival, "the absent v0 replica's interrupted write defeated the rival")
         key.refused = key.lost if winners[0] is rival else rival
         key.chain.append(winners[0])
         key.lost = None
@@ -245,6 +251,7 @@ def drive(cluster, seed, nonce, launch_lock, log):
     calls = Calls(log["requests"], log["initial"])
     for key in old+fresh:
         calls.know(key)
+    mark("v0")
     layout = cluster.root/"record-rows.json"
     write(layout, volumes)
     cluster.utility("python3", "/grader/fixture.py", "store", "/states", "0", "-", "-",
@@ -256,7 +263,7 @@ def drive(cluster, seed, nonce, launch_lock, log):
     # No running participant can know the interrupted requests.
     def alone(key):
         if key in groups["contested"]:
-            calls.decide(key)
+            calls.decide(key, v0=True)
             if key.index > 1:
                 # A later version hides who owns the disputed one.
                 following = key.mutation()
@@ -325,7 +332,7 @@ def run(cluster, seed, launch_lock, nonce=None):
         finally:
             write(cluster.raw/"interrupt.json", log)
             cluster.close()
-        legal, detail = check_history(log["requests"], log["initial"])
+        legal, detail = check_history(log["requests"], log["initial"], crashes=(log["marks"]["v0"], log["marks"]["cut"]))
         require(legal, f"history: {detail}")
         result = {"pass":True, "detail":detail, "observation":dict(
             acknowledged=log["acknowledged"], interrupted=log["interrupted"])}

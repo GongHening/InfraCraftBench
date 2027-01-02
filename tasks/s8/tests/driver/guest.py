@@ -39,6 +39,8 @@ def prepare():
     params = options()
     if params.get("s8role") != "client":
         os.chown("/data", GUEST_UID, GUEST_UID)
+        if os.environ.get("S8_POWER_ENABLED"):
+            os.chown("/s8/snapshots", GUEST_UID, GUEST_UID)
     log_path = Path("/s8/control") / os.environ["S8_BOOT_LOGS"]
     log_path.mkdir(mode=0o700)
     LOGS.symlink_to(log_path, target_is_directory=True)

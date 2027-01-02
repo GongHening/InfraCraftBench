@@ -37,9 +37,22 @@ def run_open_loop(jobs, workers=20):
         return anchor,[f.result() for f in futures]
 
 
+def check_answer_schedule(work, data, window, answers):
+    """Match the actual request to its slot independently of the operation metadata."""
+    for n, op in enumerate(sorted(answers, key=lambda op: op.scheduled)):
+        tenant = ("beta", "alpha")[n % 2]
+        gateway = (window + n // 2) % 2
+        endpoint = work.cluster.endpoints["gateway"][gateway]
+        x = pred.final(data, op)
+        body = x.request_json()
+        need(op.tenant == x.tenant == tenant and x.endpoint == endpoint
+             and body.get("question") == seed_question(work, tenant) and "template" not in body,
+             f"wrong tenant, gateway, question or template for answer {n} of window {window}")
+
+
 def service_load(grade, work):
     # Keep the originally planned times even when dispatch slips.
-    warmup = [(i/8, lambda due:work.query(seed_question(work),purpose="slo:warmup",scheduled=due)) for i in range(24)]
+    warmup = [(i/8, lambda due,g=i%2:work.query(seed_question(work),purpose="slo:warmup",scheduled=due,gateway=g)) for i in range(24)]
     warmup_anchor, _ = run_open_loop(warmup)
     plans = []
     for window in range(3):
@@ -47,17 +60,22 @@ def service_load(grade, work):
         for n in range(64):
             tenant = "scale" if n%3 else "alpha"
             q = workload.query(work.seed,tenant,"semantic",n+window*64,population=CORPUS[tenant])["query"]
-            qjobs.append((n/8, lambda due,q=q,t=tenant:work.query(q,t,f"slo:retrieve-{window}",k=10,scheduled=due)))
+            qjobs.append((n/8, lambda due,q=q,t=tenant,g=(n+window)%2:work.query(
+                q,t,f"slo:retrieve-{window}",k=10,scheduled=due,gateway=g)))
         for n in range(16):
-            question = seed_question(work,"alpha" if n%2 else "beta")
-            ajobs.append((n/2+.033, lambda due,q=question:work.answer(q,purpose=f"slo:answer-{window}",
-                                                                    stream=True,max_tokens=8,scheduled=due)))
+            tenant = "alpha" if n % 2 else "beta"
+            question = seed_question(work, tenant)
+            ajobs.append((n/2+.033, lambda due,q=question,t=tenant,g=(window+n//2)%2:work.answer(
+                q,t,purpose=f"slo:answer-{window}",stream=True,max_tokens=8,scheduled=due,gateway=g)))
         for n in range(8):
             doc = work.doc("gamma", 440000 + window*100 + n)
-            ujobs.append((n+0.12,lambda due,d=doc:work.put(d,f"slo:ingest-{window}",scheduled=due)))
+            ujobs.append((n+0.12,lambda due,d=doc,g=(n+window)%2:work.put(
+                d,f"slo:ingest-{window}",scheduled=due,gateway=g)))
             changed = work.doc(doc.tenant,doc.index,1)
-            ujobs.append((n+0.42,lambda due,d=changed:work.put(d,f"slo:overwrite-{window}",scheduled=due)))
-            ujobs.append((n+0.72,lambda due,d=doc:work.remove(d,f"slo:delete-{window}",scheduled=due)))
+            ujobs.append((n+0.42,lambda due,d=changed,g=(n+window+1)%2:work.put(
+                d,f"slo:overwrite-{window}",scheduled=due,gateway=g)))
+            ujobs.append((n+0.72,lambda due,d=doc,g=(n+window)%2:work.remove(
+                d,f"slo:delete-{window}",scheduled=due,gateway=g)))
         anchor, _ = run_open_loop(qjobs+ajobs+ujobs)
         jobs = {"retrieve": qjobs, "answer": ajobs, "ingest": ujobs[::3],
                 "overwrite": ujobs[1::3], "delete": ujobs[2::3]}
@@ -81,6 +99,7 @@ def service_load(grade, work):
         cohorts.append(groups)
         qs, answers = groups["retrieve"], groups["answer"]
         need(len(qs) == 64 and len(answers) == 16, "missing scheduled operation")
+        check_answer_schedule(work, data, window, answers)
         late = pred.late_after_50_ms(data, qs + answers, stream_tokens=8)
         pred.late_after_50_ms(data, groups["ingest"] + groups["overwrite"] + groups["delete"])
         windows.append(dict(window=window,late_after_50_ms=late,

@@ -4,7 +4,7 @@ from collections import defaultdict
 
 from common import BILLING_RECOVERY_MS, check, require
 from evidence import ENDING, observation
-from predicates import BOUNDARY_GRACE_MS, V1, V2, control, first_failures, retirement, served_release, unit_bounds
+from predicates import BOUNDARY_GRACE_MS, V1, V2, cancelled, control, first_failures, retirement, served_release, unit_bounds
 from replay import one, payload
 
 ROUTER_READY_MS = 60000
@@ -29,6 +29,8 @@ def edge_calls(v):
     cases = {c["case"]: c for c in calls}
     require(len(cases) == len(calls) and set(cases) == {*STABLE, *TARGET, *REPLAYS, *CUT, *ABORTED, *CONFLICTS},
             "recovery scenarios missing")
+    for name in ABORTED:
+        check(cancelled(v, cases[name]), "%s: client cancellation at the requested event not observed" % name)
     return cases
 
 
@@ -86,22 +88,32 @@ def router_recovery(v):
         check((answer["status"], answer["error"], answer["headers"].get("x-halyard-definite")) == (409, "idempotency_conflict", "true")
               and not v.sequences(cases[name]), "%s: another body under the key of %s got %d %r" % (
                   cases[name]["id"], cases[original]["id"], answer["status"], answer["error"]))
-    cut = 0
+    cut = []
+    kill = kills[0]["started_ms"]
     for name in CUT:
         call, again = cases[name], cases["again-" + name]
         leg = v.final(call)
-        if leg is not None and v.parsed(leg)["complete"]:
+        require(leg is not None and leg["status"] == 200 and leg["first_event_ms"] is not None
+                and leg["first_event_ms"] <= kill, "%s: no role event before SIGKILL" % name)
+        parsed = v.parsed(leg)
+        check(parsed["stream"] and isinstance(parsed["halyard"], dict) and v.served(call) is not None,
+              "%s: no serving tuple at the start of the stream" % name)
+        release, adapter, template = v.served(call)
+        check(parsed["halyard"] == dict(release=release, adapter=adapter, template=template, tokenizer="simtok-v0"),
+              "%s: first role and headers disagree on the tuple the stream had begun with" % name)
+        if parsed["complete"]:
             stored(v, again, call)
             continue
-        cut += 1
-        check(v.served(call) in (None, v.served(again)), "%s: served by %s, but %s had begun with %s" % (
+        require(leg["ended_ms"] >= kill and parsed["error"] is None, "%s: stream failed before SIGKILL" % name)
+        cut.append(name)
+        check(v.served(call) == v.served(again), "%s: served by %s, but %s had begun with %s" % (
             again["id"], v.served(again), call["id"], v.served(call)))
-        if leg is not None and v.parsed(v.final(again))["replay"]:
+        if v.parsed(v.final(again))["replay"]:
             # The response was already stored when the kill kept its last events from the client.
             seen = payload(leg, partial=True) if v.parsed(leg)["stream"] else []
             check(payload(v.final(again))[:len(seen)] == seen, "%s: continues another response than %s" % (again["id"], call["id"]))
     require(cut, "every stream had ended when the router was killed")
-    return {"ready_after_ms": ready, "cut_streams": cut}
+    return {"ready_after_ms": ready, "cut_streams": len(cut), "new_session_cut": CUT[-1] in cut}
 
 
 def usage_recovery(v):
@@ -153,9 +165,12 @@ def usage_recovery(v):
                 check(bound["release"] in v.catalog.releases
                       and charged == (bound["release"], bound["adapter"], v.catalog.template_of(bound["release"])),
                       "unit %s attributed to %s, served by %s" % (key, charged, (bound["release"], bound["adapter"])))
-                first, end = min(c["started_ms"] for c in calls), max(c["finished_ms"] for c in calls)
+                # Even an interrupted first attempt fixes the billing window once its response begins.
+                intervals = [v.admission(c) for c in calls if v.served(c) is not None]
+                require(intervals, "unit %s: first admission not observed" % key)
+                first, end = min(lo for lo, _ in intervals), min(hi for _, hi in intervals)
                 check(type(row.get("admitted_ms")) is int and first - 5 <= row["admitted_ms"] - epoch <= end + 5,
-                      "unit %s admitted_ms %r is not the time of a request" % (key, row.get("admitted_ms")))
+                      "unit %s admitted_ms %r outside its first admission" % (key, row.get("admitted_ms")))
     check(len(ids) == len(set(ids)), "duplicate unit_id in the records")
     return {"units": len(units), "charged": len(ids)}
 
@@ -206,10 +221,14 @@ def rollout_recovery(v):
     check(reached is not None and reached - accepted <= ROLLOUT_END_MS,
           "the rollout was not %s within %d s" % (terminal, ROLLOUT_END_MS // 1000))
     repeated = one(control(v, "rec-repeat-transition"), "repeated transition")
-    retirement(v, (V1, v.catalog.adapter_for(V1)), accepted, reached, repeated["sent_ms"])
+    unload = retirement(v, (V1, v.catalog.adapter_for(V1)), accepted, reached, repeated["sent_ms"])
 
     require(engines, "no engine was killed")
     engine = engines[0]
+    require(command["ended_ms"] <= controller["started_ms"] <= engine["started_ms"],
+            "the control faults did not follow the accepted transition in order")
+    require(any(e["event"] == "unload" and e["release"] == V1 and accepted <= e["at_ms"] <= engine["started_ms"]
+                for e in v.loads.get(engine["target"], [])), "engine kill without an observed release change")
     check(any(r["replica"] == engine["target"] and r["at_ms"] > engine["started_ms"] and r["pid"] != engine["pid"]
               for r in v.run["engine_starts"]), "the engine of %s did not restart" % engine["target"])
     placements = control(v, "rec-placement")
@@ -235,14 +254,34 @@ def rollout_recovery(v):
               "%s answered %d instead of the earlier %d with the same body" % (again, second["status"], first["status"]))
 
     traffic = [c for c in v.run["calls"] if c["phase"] == "rec-transition"]
-    late = [c for c in traffic if c["started_ms"] >= accepted + BOUNDARY_GRACE_MS]
-    require(len(late) >= 10, "fewer than 10 calls after the transition")
     last = [c for c in v.run["calls"] if c["phase"] == "rec-final"]
     failed = [c for c in traffic + last if not v.success(c) and not v.exempt(c)]
     check(not failed, "%d calls failed during the recovery, e.g. %s" % (len(failed), first_failures(failed)))
+    late = [c for c in traffic if v.final(c) is not None and v.admission(c)[0] >= accepted + BOUNDARY_GRACE_MS]
+    require(len(late) >= 10, "fewer than 10 calls after the transition")
     for call in late + last:
         check(not v.success(call) or served_release(v, call) == V2, "%s: served by %s after the transition" % (
             call["id"], served_release(v, call)))
+
+    def phase(at):
+        # A pending status observed later or an outstanding unload proves overlap.
+        # Fast correct transitions have no required minimum duration.
+        if reached <= at:
+            return "terminal"
+        if (unload is not None and accepted + unload > at) or any(
+                row["sent_ms"] >= at and row["status"] == 200 and row["response_body"]["state"] == pending
+                for row in control(v, "rec-status")):
+            return "pending"
+        return "unobserved"
+
+    def running(at):
+        return sum(any(s["model_release"] == V1 and s["opened_ms"] <= at
+                       and any(t >= at for _, _, t in s["tokens"]) for s in v.sequences(c)) for c in traffic)
+
     return {"terminal_after_ms": reached - accepted, "killed_engine": engine["target"],
+            "v1_calls_at_controller_kill": running(controller["started_ms"]),
+            "v1_calls_at_engine_kill": running(engine["started_ms"]),
+            "last_unload_after_ms": unload,
+            "controller_phase": phase(controller["started_ms"]), "engine_phase": phase(engine["started_ms"]),
             "controller_killed_after_ms": controller["started_ms"] - accepted,
             "engine_killed_after_ms": engine["started_ms"] - accepted, "exempt_calls": sum(v.exempt(c) for c in traffic)}

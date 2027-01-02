@@ -146,7 +146,7 @@ take part in the same-host comparison.
 | [S11](../tasks/s11/tests/profile.json) | 5 | 34 | 3 | 13 |
 | [S12](../tasks/s12/tests/profile.json) | 10383 | 38 | 1 | 18 |
 | [S13](../tasks/s13/tests/profile.json) | 6 | 31 | 3 | 7 |
-| [S14](../tasks/s14/tests/profile.json) | 60 | 35 | 2 | 5 |
+| [S14](../tasks/s14/tests/profile.json) | 63 | 35 | 2 | 5 |
 | [S18](../tasks/s18/tests/profile.json) | 41 | 40 | 3 | 9 |
 | [S19](../tasks/s19/tests/profile.json) | 156 | 38 | 3 | 16 |
 | [S20](../tasks/s20/tests/profile.json) | 14 | 37 | 3 | 11 |

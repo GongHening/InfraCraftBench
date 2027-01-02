@@ -189,7 +189,7 @@ class LiveTraining:
         for node in self.nodes:
             raw = self.storage.location / (node + "-fuse.log")
             events.extend(scan_proxy_trace(raw, node, device, trace_name=_path(raw, self.capture_dir),
-                                           include_metadata=True))
+                                           include_metadata=True, include_created=True))
         return sorted(events, key=lambda row: row["at_ns"])
 
     def _groups(self, attempts):

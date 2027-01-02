@@ -8,6 +8,7 @@
     "environment",
     "deployment",
     "invalid_jobs",
+    "valid_yaml",
     "protocol_probes",
     "http_mutation_probes",
     "http_error_probes",
@@ -41,6 +42,9 @@
     },
     "invalid_jobs": {
       "type": "array"
+    },
+    "valid_yaml": {
+      "type": ["object", "null"]
     },
     "protocol_probes": {
       "type": "array"
@@ -108,6 +112,7 @@
                 "metrics",
                 "events",
                 "logs",
+                "runner_restart",
                 "metrics_after_runner_restart",
                 "events_after_runner_restart",
                 "metrics_pages",

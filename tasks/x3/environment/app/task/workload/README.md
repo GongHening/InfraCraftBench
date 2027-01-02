@@ -1,8 +1,8 @@
 <!-- INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444 -->
 # Workload families (synthetic)
 
-The default profile (`single-host-v8`) runs each of the four families with seed 29.
-The full profile (`single-host-v8-full`) runs each family with seeds 13, 29 and 71
+The default profile (`single-host-v9`) runs each of the four families with seed 29.
+The full profile (`single-host-v9-full`) runs each family with seeds 13, 29 and 71
 for 12 cases. Every family and seed combination uses a fresh kind cluster.
 `gen_jobs.py FAMILY SEED` prints the job shapes. The evaluator submits them with one
 change: the `clean` job has `total_updates` 16. The `tenancy` case has three more jobs,
@@ -63,6 +63,10 @@ ledger totals are 320 and 336. The checks compare individual keys, bodies,
 audited records and bitwise replay in both runs.
 
 ## Measurements and vectors
+
+During clean training the evaluator requests the same Generate sample concurrently
+from a published previous version inside the retention window and from `latest`.
+Both responses must match their versions and the immutable sampler.
 
 Rollout efficiency (spec.md section 5.9) is measured on `clean` from audit receive
 times over updates 4..K-1. `alpha` is the evaluator's measurement of the immutable

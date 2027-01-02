@@ -39,6 +39,7 @@ type record struct {
 	Signature [32]byte // of the request body
 	Admitted  time.Time
 	Attempt   int             // number of the latest attempt
+	Serving   *tuple          `json:",omitempty"` // fixed before the first event, even without a session
 	Response  *response       `json:",omitempty"`
 	Sessions  []route.Binding `json:",omitempty"` // of the attempts, one for each session
 	Usage     []billing.Usage `json:",omitempty"` // events that the ledger has not answered
@@ -205,8 +206,11 @@ func (s *unitStore) update(u *unit, onDisk bool, change func(*record)) error {
 // announce stores the unit before the client of the running attempt sees the first event of a stream. From then on the
 // key stands for the body, and the session has its release. The file outlives the process. Waiting for the disk as well
 // would delay the first token of every stream.
-func (s *unitStore) announce(u *unit, session *route.Binding) error {
-	return s.update(u, false, func(r *record) { r.bind(session) })
+func (s *unitStore) announce(u *unit, serving tuple, session *route.Binding) error {
+	return s.update(u, false, func(r *record) {
+		r.Serving = &serving
+		r.bind(session)
+	})
 }
 
 // complete stores the response of the running attempt together with its usage event and the release of its session.

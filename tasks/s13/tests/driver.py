@@ -180,6 +180,14 @@ class DeployFailed(RuntimeError):
     """The submission's deploy.sh up did not succeed."""
 
 
+def device_salt(plan, seed):
+    """Match the simulated model per trial across a pair, independently of scheduling and retries."""
+    pair = os.environ.get("ICB_PAIR_SEED")
+    if not pair:
+        return secrets.token_bytes(16)
+    return hashlib.sha256(f"S13/simaccel/{plan}/{seed}/{pair}".encode()).digest()[:16]
+
+
 def direct_run(docker, plan, seed, root, output, probe=False):
     key = hashlib_id(f"{docker.run_id}/{plan}/{seed}")
     prefix = "cb-s13-" + key
@@ -220,6 +228,7 @@ def direct_run(docker, plan, seed, root, output, probe=False):
 
         env = docker.evaluator_env()
         support = docker.evaluator_mounts()
+        (root / "salt").write_bytes(device_salt(plan, seed))
         docker.container(prefix + "-assets", "collector", "none", ["python3", "/trust/driver/assets.py", "/private"],
                          mounts=[*support, (root, "/private", "rw")], options=env)
         blobkey = secrets.token_hex(24)

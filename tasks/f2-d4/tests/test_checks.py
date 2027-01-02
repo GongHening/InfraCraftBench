@@ -51,8 +51,9 @@ def synthetic(check='X', **kw):
 class StartupTests(unittest.TestCase):
     LOAD = 7_000 * MS
 
-    def judge(self, listening=100 * MS, ready=503, chat=None):
-        seen = {'listening_ns': listening, 'readyz': [wire.Response(status=ready, ended_ns=200 * MS)],
+    def judge(self, listening=100 * MS, ready=503, chat=None, missing=0):
+        seen = {'listening_ns': listening, 'last_missing_ns': missing,
+                'readyz': [wire.Response(status=ready, ended_ns=200 * MS)],
                 'chat': [chat or busy(300 * MS)]}
         inference.judge_startup(synthetic(), seen, self.LOAD)
 
@@ -62,7 +63,9 @@ class StartupTests(unittest.TestCase):
     def test_endpoints_after_the_load(self):
         for late in (0, self.LOAD + 1):
             with self.assertRaisesRegex(TestFailure, 'listening addresses'):
-                self.judge(listening=late)
+                self.judge(listening=late, missing=self.LOAD)
+            with self.assertRaisesRegex(InfraError, 'pre-load observation'):
+                self.judge(listening=late, missing=self.LOAD - 1)
 
     def test_ready_before_the_load(self):
         with self.assertRaisesRegex(TestFailure, 'no model loaded'):
@@ -75,8 +78,27 @@ class StartupTests(unittest.TestCase):
             self.judge(chat=busy(300 * MS, wait_ms=1001))
 
     def test_no_probe_before_the_load_is_not_a_pass(self):
-        with self.assertRaises(Inconclusive):
+        with self.assertRaises(InfraError):
             self.judge(chat=busy(self.LOAD - 10))
+
+    def test_short_unloaded_interval_counts_complete_replies(self):
+        sent = self.LOAD - 500 * MS
+        response = busy(sent, wait_ms=20)
+        self.judge(chat=response)
+        response.headers.clear()
+        with self.assertRaises(TestFailure):
+            self.judge(chat=response)
+        response.status = 200
+        with self.assertRaisesRegex(TestFailure, 'expected HTTP 503'):
+            self.judge(chat=response)
+        with self.assertRaises(InfraError):
+            self.judge(chat=busy(sent, wait_ms=501))
+
+    def test_startup_deadline_is_inclusive_even_if_the_response_crosses_the_load(self):
+        sent = self.LOAD - 1000 * MS
+        self.judge(chat=busy(sent, wait_ms=1000))
+        with self.assertRaisesRegex(TestFailure, 'within 1000 ms'):
+            self.judge(chat=busy(sent, wait_ms=1001))
 
     def test_a_ready_status_before_the_load(self):
         clusters = [SimpleNamespace(premature_readiness=claim) for claim in (None, '0 of 3 models loaded')]
@@ -608,12 +630,15 @@ class FaultTests(unittest.TestCase):
             with self.subTest(events), self.assertRaisesRegex(TestFailure, reason):
                 operations.check_interrupted_stream(ctx, wire.Response(status=200, body={'stream': True}, events=events))
 
-    def hot(self, ended=500, refusal=False, later=None, on_holder=True, prefill=512, gap=10):
+    def hot(self, ended=500, refusal=False, later=None, on_holder=True, prefill=512, gap=10, polled=False):
         cold, holder = device('n1'), device('n2')
         cold.token_events.return_value = []
         holder.token_events.return_value = [{}]
         holder.inject.return_value = {'id': 3, 'applied_ns': 100}
-        holder.fault_effect.return_value = {'applied_ns': '100', 'first_effect_ns': 110, 'ended_ns': ended}
+        holder.stats.side_effect = [{'epoch': '3'}, {'epoch': '4', 'state': 'DEVICE_STATE_READY'}]
+        holder.fault_effect.return_value = dict(id=3, applied_ns='100', first_effect_ns=0 if polled else 110,
+                                                ended_ns=ended, kind='FAULT_DEVICE_ERROR', phase='FAULT_ENDED',
+                                                ended_by='FAULT_END_RESET')
         holder.tag_stats.return_value = {'seqs_open': int(on_holder)}
         ctx = synthetic('FLT-020', faults=[])
         ctx.devices = [cold, holder]
@@ -646,6 +671,9 @@ class FaultTests(unittest.TestCase):
         self.assertEqual(ctx.chat.call_args_list[0].args[0]['messages'], ctx.chat.call_args_list[-4].args[0]['messages'])
         ctx.charged.assert_called_once_with(['reused'], field='prefill_tokens')
         self.hot(on_holder=False)
+        self.hot(on_holder=False, polled=True)
+        with self.assertRaises(InfraError):
+            self.hot(on_holder=True, polled=True)
         with self.assertRaisesRegex(Inconclusive, 'reuse window'):
             self.hot(gap=30_000 * MS + 1, prefill=513)
         with self.assertRaisesRegex(TestFailure, 'did not reuse'):
@@ -661,7 +689,7 @@ class FaultTests(unittest.TestCase):
         with self.assertRaises(Inconclusive):
             self.hot(ended=0)
 
-    def node(self, stream=None, probe=None):
+    def node(self, stream=None, probe=None, local=False):
         node = SimpleNamespace(name='n1', address='n1', agent_port=7070)
         cluster = Mock(nodes=[node])
         ctx = synthetic('FLT-014', cluster=cluster, faults=[])
@@ -680,7 +708,7 @@ class FaultTests(unittest.TestCase):
         def continuity(ctx, responses, down):
             for r in responses:
                 wire.require(r.status == 200, 'interrupted stream failed')
-            return {}, {}
+            return {'active': [{'node': 'n2' if local else 'n1', 'produced_ns': 0}]}, {'active': 1}
 
         def node_up(name):
             self.assertTrue(probed.wait(5))
@@ -699,7 +727,7 @@ class FaultTests(unittest.TestCase):
              patch.object(operations.socket, 'create_connection', side_effect=ConnectionRefusedError):
             operations.node_failure(ctx)
         cluster.node_down.assert_called_once_with('n1')
-        transfer.assert_called_once()
+        self.assertEqual(transfer.call_count, 0 if local else 1)
         restart.assert_called_once()
         rejoined.assert_called_once_with(ctx, 12 * 10**9)
         self.assertEqual(ctx.faults, [[0, 12 * 10**9]])
@@ -708,6 +736,9 @@ class FaultTests(unittest.TestCase):
 
     def test_node_failure(self):
         self.node()
+        self.node(local=True)
+        with self.assertRaisesRegex(TestFailure, 'interrupted stream failed'):
+            self.node(stream=busy(), local=True)
         with self.assertRaisesRegex(TestFailure, 'interrupted stream failed'):
             self.node(stream=busy())
         with self.assertRaisesRegex(TestFailure, 'exactly one'):

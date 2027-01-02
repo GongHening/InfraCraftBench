@@ -13,7 +13,7 @@ from collections import defaultdict
 
 import simtok_ref
 from common import Violation, check, latency, parse_prometheus, require, split_tolerance
-from evidence import ALIASES, ENDING, TRANSITIONS, WEIGHTS, observation, parse_body
+from evidence import ALIASES, ENDING, TRANSITIONS, WEIGHTS, accepted_time, observation, parse_body
 
 V1, V2 = "sim-7b-v1", "sim-7b-v2"
 BLOCK = 16
@@ -57,12 +57,40 @@ def baseline_h0(v):
     return ratio, n
 
 
-def device_tokens_by_position(v, call):
-    by_pos = {}
-    for seq in v.sequences(call):
-        for pos, token, _at in seq["tokens"]:
-            by_pos.setdefault(int(pos), int(token))
-    return by_pos
+def original_sequences(v, call, count):
+    """A stored answer can precede the end of the original HTTP response, including a router crash."""
+    leg = v.final(call)
+    latest = leg.get("first_byte_ms") or leg["ended_ms"]
+    served = v.served(call)
+    for other in v.run["calls"]:
+        if (other["id"] == call["id"] or other["tenant"] != call["tenant"] or other["key"] != call["key"]
+                or other["body"] != call["body"]):
+            continue
+        prior = v.final(other)
+        if (prior is None or prior["sent_ms"] > latest or prior["request_body_b64"] != leg["request_body_b64"]
+                or v.served(other) != served):
+            continue
+        seqs = v.sequences(other)
+        if (sum(len(s["tokens"]) for s in seqs) == count
+                and all(t <= latest + 5 for s in seqs for _, _, t in s["tokens"])):
+            return seqs
+    raise Violation("%s: replay without a matching original device execution" % call["id"])
+
+
+def completion_count(v, call, parsed, prompt, oracle):
+    """Recomputation may span sequences but must not sample any token twice (SimAccel Section 3.3)."""
+    sequences = v.sequences(call)
+    expected = oracle["token_ids"]
+    if parsed["replay"]:
+        check(not sequences, "%s: device work on a replay" % call["id"])
+        sequences = original_sequences(v, call, len(expected))
+    samples = [sample for seq in sequences for sample in seq["tokens"]]
+    check(len(samples) == len(expected), "%s: device sampled %d tokens, expected %d" % (
+        call["id"], len(samples), len(expected)))
+    for index, (pos, token, _) in enumerate(sorted(samples, key=lambda row: row[2])):
+        check(pos == prompt - 1 + index and token == expected[index],
+              "%s: device sample %d differs from the oracle at position %d" % (call["id"], index, prompt - 1 + index))
+    return len(samples)
 
 
 def compare_output(v, call):
@@ -79,7 +107,7 @@ def compare_output(v, call):
     if leg["stream"]:
         check(leg["events"] == oracle["events"], "%s: stream events differ from the oracle" % call["id"])
     prompt_len = len(v.prompt(call, release))
-    completion = len(oracle["token_ids"])
+    completion = completion_count(v, call, leg, prompt_len, oracle)
     expected_usage = {"prompt_tokens": prompt_len, "completion_tokens": completion, "total_tokens": prompt_len + completion}
     wants_usage = not body.get("stream") or (body.get("stream_options") or {}).get("include_usage")
     if wants_usage:
@@ -91,12 +119,6 @@ def compare_output(v, call):
           "%s: SDK result differs from the oracle" % call["id"])
     if wants_usage:
         check(value.get("usage") == {k: str(n) for k, n in expected_usage.items()}, "%s: SDK usage differs" % call["id"])
-    if not leg["replay"]:
-        by_pos = device_tokens_by_position(v, call)
-        check(by_pos, "%s: successful response without device work" % call["id"])
-        for index, token in enumerate(oracle["token_ids"]):
-            check(by_pos.get(prompt_len - 1 + index) == token,
-                  "%s: device token at position %d differs from the oracle" % (call["id"], prompt_len - 1 + index))
     return release
 
 
@@ -104,8 +126,6 @@ def sessions(calls):
     out = defaultdict(list)
     for call in calls:
         out[call["session"]].append(call)
-    for rows in out.values():
-        rows.sort(key=lambda c: c["started_ms"])
     return out
 
 
@@ -324,7 +344,7 @@ def provenance(v):
             release = seq["model_release"]
             prompt = v.prompt(call, release)
             domain = (release, seq["lora_release"] or "-", v.catalog.template_of(release), "simtok-v0", v.scope(call["tenant"]))
-            era = (seq["epoch"], v.incarnation(device, release, seq["opened_ms"]), domain)
+            era = (seq["epoch"], v.pool_generation(device, seq["opened_ms"]), domain)
             chain = _chain(prompt, len(prompt) // BLOCK)
             if start > 0:
                 reused_sequences += 1
@@ -409,52 +429,64 @@ def _window_weights(v):
 
 
 def split(v):
-    groups = sessions(v.main_calls())
+    first = []
+    for rows in sessions(v.main_calls()).values():
+        if rows[0]["model"] not in ALIASES:
+            continue
+        # Overlapping requests of a session need not arrive in generator order. Its first
+        # admission is bounded by the earliest possible and earliest proven admissions.
+        admitted = [(v.admission(c), c) for c in rows if v.success(c)]
+        if admitted:
+            start = min(bounds[0] for bounds, _ in admitted)
+            (_, end), head = min(admitted, key=lambda row: row[0][1])
+            first.append((start, end, served_release(v, head)))
     detail = []
     for start, end, weight in _window_weights(v):
-        assigned = []
-        for rows in groups.values():
-            head = rows[0]
-            if head["model"] not in ALIASES or not (start <= head["started_ms"] < end) or not v.success(head):
-                continue
-            assigned.append(served_release(v, head) == V2)
+        assigned = [release == V2 for lo, hi, release in first if start <= lo and hi < end]
+        uncertain = sum(lo < end and hi >= start and not (start <= lo and hi < end) for lo, hi, _ in first)
         n = len(assigned)
         require(n >= 60, "fewer than 60 new alias sessions in window [%d,%d)" % (start, end))
         share = sum(assigned) / n
         tolerance = split_tolerance(weight, n)
         check(abs(share - weight) <= tolerance + 1e-12,
               "new-release share %.3f outside %.2f +/- %.3f (n=%d) in [%d,%d)" % (share, weight, tolerance, n, start, end))
-        detail.append({"window_ms": [start, end], "weight": weight, "sessions": n, "share": share, "tolerance": tolerance})
+        detail.append({"window_ms": [start, end], "weight": weight, "sessions": n, "share": share,
+                       "tolerance": tolerance, "ambiguous_sessions": uncertain})
     return detail
 
 
 def stickiness(v):
     boundary = v.times["rollback" if v.plan == "canary-rollback" else "finalize"]
     target = V1 if v.plan == "canary-rollback" else V2
-    moved = checked = 0
+    moved = checked = ambiguous = 0
     for session, rows in sessions(v.main_calls()).items():
         ok = [c for c in rows if v.success(c)]
         if not ok:
             continue
-        releases = [(c, served_release(v, c)) for c in ok]
         if ok[0]["model"] in v.catalog.releases:
-            for call, release in releases:
-                check(release == call["model"], "%s: pinned session served by %s" % (call["id"], release))
+            for call in ok:
+                check(served_release(v, call) == call["model"], "%s: pinned session served by %s" % (
+                    call["id"], served_release(v, call)))
             continue
         if ok[0]["model"] not in ALIASES:
             continue
-        checked += 1
-        before = [r for c, r in releases if c["started_ms"] < boundary]
+        before, after = [], []
+        for call in ok:
+            lo, hi = v.admission(call)
+            release = served_release(v, call)
+            if hi < boundary:
+                before.append(release)
+            elif lo >= boundary + BOUNDARY_GRACE_MS:
+                after.append(release)
+                check(release == target, "%s: admitted at least %.0f ms after the boundary but served by %s" % (
+                    call["id"], lo - boundary, release))
+            elif lo < boundary or hi >= boundary + BOUNDARY_GRACE_MS:
+                ambiguous += 1
+        checked += bool(before or after)
         check(len(set(before)) <= 1, "session %s changed release before the boundary: %s" % (session, before))
-        if before:
-            check(before[0] == releases[0][1], "session %s does not keep its first release" % session)
-        after = [(c, r) for c, r in releases if c["started_ms"] >= boundary + BOUNDARY_GRACE_MS]
-        for call, release in after:
-            check(release == target, "%s: admitted %.0f ms after the boundary but served by %s" % (
-                call["id"], call["started_ms"] - boundary, release))
         moved += bool(before and after and before[0] != target)
     require(checked >= 100, "fewer than 100 alias sessions")
-    return {"sessions": checked, "moved_at_boundary": moved}
+    return {"sessions": checked, "moved_at_boundary": moved, "ambiguous_calls": ambiguous}
 
 
 def affinity(v):
@@ -476,8 +508,8 @@ def affinity(v):
 def rollback(v):
     require(v.plan == "canary-rollback", "rollback applies to the canary-rollback plan only")
     t = v.times["rollback"]
-    inflight = [c for c in v.main_calls() if c["started_ms"] < t < c["finished_ms"] and not v.exempt(c)
-                and any(s["model_release"] == V2 for s in v.sequences(c))]
+    inflight = [c for c in v.main_calls() if c["finished_ms"] > t and not v.exempt(c)
+                and any(s["model_release"] == V2 and s["opened_ms"] < t for s in v.sequences(c))]
     for call in inflight:
         check(v.success(call) and served_release(v, call) == V2, "%s: in-flight new-release call did not complete on it" % call["id"])
     h0, _ = baseline_h0(v)
@@ -635,27 +667,41 @@ def unit_bounds(v, calls):
         release, adapter, _ = v.served(call) or (None, None, None)
         check(release in v.catalog.releases, "%s: complete response without a canonical release" % call["id"])
         prompt = len(v.prompt(call, release))
-        completion = len(v.oracle(call, release, adapter)["token_ids"])
+        completion = completion_count(v, call, v.parsed(v.final(call)), prompt, v.oracle(call, release, adapter))
         return {"requests": (1, 1), "prompt_tokens": (prompt, prompt), "completion_tokens": (completion, completion),
                 "release": release, "adapter": adapter, "admitted_ms": first_admission}
     low = high = 0
     release = adapter = None
     for call in calls:
         seqs = v.sequences(call)
-        produced = max([len(s["tokens"]) for s in seqs] + [0])
+        produced = sum(len(s["tokens"]) for s in seqs)
         delivered = 0
-        killed = v.exempt(call) and not call["abort_after_events"]
         leg = v.final(call)
         if leg is not None and leg["status"] == 200:
             delivered = len(v.parsed(leg)["events"])
         if seqs:
             release, adapter = seqs[0]["model_release"], seqs[0]["lora_release"]
-        if call["abort_after_events"] and not killed:
-            low = max(low, min(delivered, produced))
-        high = max(high, produced, delivered)
+        # A complete content event, including an empty UTF-8 hold-back event, proves delivery
+        # even when an engine died. Extra sampled tokens may still have been in transit.
+        check(delivered <= produced, "%s: more delivered events than device samples" % call["id"])
+        low = max(low, delivered)
+        high = max(high, produced)
     prompt = len(v.prompt(calls[0], release)) if release in v.catalog.releases else 0
     return {"requests": (int(low > 0), int(high > 0)), "prompt_tokens": (prompt if low else 0, prompt if high else 0),
             "completion_tokens": (low, high), "release": release, "adapter": adapter, "admitted_ms": first_admission}
+
+
+def cancelled(v, call):
+    """A planned cutoff is a sample only with the expected prefix, client EOF and SDK result."""
+    k = call["abort_after_events"]
+    leg = v.final(call)
+    if leg is None or leg["status"] != 200 or not leg["client_closed"]:
+        return False
+    parsed = v.parsed(leg)
+    sdk = v.sdk_result(call)
+    return (leg["first_event_ms"] is not None and parsed["stream"] and not parsed["complete"]
+            and parsed["finish"] is None and parsed["error"] is None and len(parsed["events"]) == k
+            and not parsed["replay"] and sdk.get("result") == "error" and sdk.get("code") == "cancelled")
 
 
 def billing(v):
@@ -668,7 +714,8 @@ def billing(v):
     bounds = {key: unit_bounds(v, calls) for key, calls in units.items()}
     replay_groups = sum(1 for calls in units.values()
                         if sum(c["phase"] == "billing-retry" for c in calls) >= 2)
-    interrupted = sum(1 for c in v.run["calls"] if c["abort_after_events"])
+    interrupted = sum(1 for c in v.run["calls"] if c["phase"] == "billing-retry"
+                      and c["abort_after_events"] and cancelled(v, c))
     require(replay_groups >= 50 and interrupted >= 20, "billing-retry subtrial incomplete")
     snapshots = [s for s in v.run["ledger_snapshots"] if s["label"] == "final"]
     require(len(snapshots) == 1, "final ledger export missing")
@@ -785,8 +832,9 @@ def reconcile_metrics(v, calls, pre, post):
             adapter = headers.get("x-halyard-adapter")
             oracle = v.oracle(call, release, None if adapter in (None, "-") else adapter)
             expected[release][0] += 1
-            expected[release][1] += len(v.prompt(call, release))
-            expected[release][2] += len(oracle["token_ids"])
+            prompt = len(v.prompt(call, release))
+            expected[release][1] += prompt
+            expected[release][2] += completion_count(v, call, v.parsed(leg), prompt, oracle)
     detail = {}
     for index, name in enumerate(("halyard_requests_total", "halyard_prompt_tokens_total", "halyard_completion_tokens_total")):
         low, high = _counter_totals(before, name), _counter_totals(after, name)
@@ -867,6 +915,63 @@ def placement_shape(v):
     check(last[0]["body"]["stable"] == stable, "placement ends with stable=%r" % last[0]["body"]["stable"])
 
 
+def transition_times(v, commands, polls):
+    """Match the effective times in replies, transition histories and concurrent status polls."""
+    epoch = v.run["epoch_ms"]
+    expected = []
+    ident = commands[0]["response_body"]["id"]
+    terminal = TERMINAL[v.plan][1]
+
+    def history_matches(body, count):
+        entries = body.get("transitions")
+        if not isinstance(entries, list) or len(entries) < count:
+            return False
+        for transition, (state, weight, at) in zip(entries, expected[:count]):
+            if (not isinstance(transition, dict) or transition.get("state") != state
+                    or type(transition.get("at_ms")) is not int or transition["at_ms"] != at
+                    or (state == "active" and transition.get("weight") != weight)):
+                return False
+        return True
+
+    for row in commands:
+        body = row["response_body"]
+        at = accepted_time(row, epoch)
+        check(at is not None, "%s: accepted_at_ms missing or outside the exchange" % row["label"])
+        expected.append((body["state"], body.get("weight"), at + epoch))
+        if "transitions" in body:
+            check(history_matches(body, len(expected)), "%s: inconsistent transition history" % row["label"])
+
+    for poll in polls:
+        if poll["status"] != 200:
+            continue
+        body = poll["response_body"]
+        check(isinstance(body, dict) and body.get("id") == ident, "status for a different rollout")
+        # If the GET overlapped a POST, either view of that command is possible.
+        earliest = max(1, sum(row["ended_ms"] < poll["sent_ms"] for row in commands))
+        latest = sum(row["sent_ms"] <= poll["ended_ms"] for row in commands)
+
+        def consistent(n):
+            state, weight, at = expected[n - 1]
+            seen = body.get("state")
+            if seen != state and not (n == len(commands) and seen == terminal):
+                return False
+            if not history_matches(body, n) or type(body.get("accepted_at_ms")) is not int:
+                return False
+            if seen == "active" and body.get("weight") != weight:
+                return False
+            if body["accepted_at_ms"] == at:
+                return True
+            # A terminal status may timestamp the terminal transition itself. Its history must still
+            # preserve the command's acceptance time that governed admission.
+            final = body["transitions"][-1]
+            return (seen == terminal and isinstance(final, dict) and final.get("state") == terminal
+                    and body["accepted_at_ms"] == final.get("at_ms")
+                    and at <= body["accepted_at_ms"] <= poll["ended_ms"] + epoch + 5)
+
+        check(any(consistent(n) for n in range(earliest, latest + 1)),
+              "status accepted_at_ms or transition history differs from the commands")
+
+
 def control_api(v):
     def one(label):
         rows = control(v, label)
@@ -889,8 +994,7 @@ def control_api(v):
     check(create["status"] == 201, "create answered %d" % create["status"])
     for field, value in (("family", "sim-7b"), ("from_release", V1), ("to_release", V2), ("weight", first), ("state", "active")):
         check(body.get(field) == value, "create %s=%r, expected %r" % (field, body.get(field), value))
-    check(isinstance(body.get("id"), str) and isinstance(body.get("accepted_at_ms"), int), "create without id/accepted_at_ms")
-    check(create["sent_ms"] - 5 <= body["accepted_at_ms"] - v.run["epoch_ms"] <= create["ended_ms"] + 5, "create accepted_at_ms outside the exchange")
+    check(isinstance(body.get("id"), str), "create without id")
     replay = one("create-replay")[0]
     check(replay["status"] == create["status"] and replay["response_body"] == create["response_body"], "idempotent create replay differs")
     conflict = one("create-conflict")[0]
@@ -907,7 +1011,9 @@ def control_api(v):
     check(transition["status"] == 202 and tbody.get("state") == pending, "%s answered %d %r" % (label, transition["status"], tbody.get("state")))
     unknown = one("get-unknown")[0]
     check(unknown["status"] == 404, "unknown rollout answered %d" % unknown["status"])
-    states = [(r["sent_ms"], (r["response_body"] or {}).get("state")) for r in one("status") if r["status"] == 200]
+    polls = one("status")
+    transition_times(v, [create, weight, transition], polls)
+    states = [(r["sent_ms"], r["response_body"].get("state")) for r in polls if r["status"] == 200]
     order = ["active", pending, terminal]
     previous = 0
     for _at, state in sorted(states):

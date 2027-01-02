@@ -91,7 +91,7 @@ func newSim(t *testing.T, seed uint64, n int, voters int) *sim {
 		s.ids = append(s.ids, fmt.Sprintf("n%d", i))
 	}
 	s.opts = Options{Peers: s.ids, ElectionTicks: 10, HeartbeatTicks: 2, MaxMsgBytes: 200, MaxInflight: 4,
-		CacheBytes: 300, FetchBytes: 150, LeavingTicks: 40}
+		CacheBytes: 300, FetchBytes: 150}
 	for _, id := range s.ids {
 		nd := &simNode{id: id, up: true, snap: simSnap{voters: s.ids[:voters]}}
 		s.nodes[id] = nd
@@ -756,6 +756,9 @@ func TestRemovedNodeLearnsLater(t *testing.T) {
 	s.start(g, 1)
 	if !s.run(200, func() bool { return g.r.Soft().Role == RoleSpare }) {
 		t.Fatalf("removed node still has role %d", g.r.Soft().Role)
+	}
+	if got := g.r.Voters(); !slices.Equal(got, rest) {
+		t.Fatalf("spare reports stale voters %v, want %v", got, rest)
 	}
 	term := s.leader().r.term
 	s.run(300, func() bool { return false })

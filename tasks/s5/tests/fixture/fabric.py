@@ -161,9 +161,14 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 headers = {k: v for k, v in self.headers.items()
                            if k.lower() not in ("host", "connection", "transfer-encoding")}
+                started = clock()
                 upstream.request(self.command, self.path, body, headers)
                 reply = upstream.getresponse()
                 reply_body = reply.read(LIMIT+1)
+                if (self.command == "POST" and self.path.split("?")[0] == "/internal/v1/encode"
+                        and source in ("meta-a", "meta-b") and "peer" in nodes[target] and not background):
+                    record({"encode": target, "source": source, "begin": started, "end": clock(),
+                            "status": reply.status})
                 if delayed:
                     record({**delayed, "status": reply.status})
                 if len(reply_body) > LIMIT:

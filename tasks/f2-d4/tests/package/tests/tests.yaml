@@ -711,8 +711,8 @@
   implementation: source_present
   entry: cb_f2:run
   implementation_entry: native_grader.f2.operations:device_errors
-  procedure: Inject DEVICE_ERROR while idle, then send valid traffic. Require success and the
-    oracle response from the first request after injection.
+  procedure: Inject DEVICE_ERROR while idle, then send valid traffic. Verify an affected call
+    or a confirmed reset in a new epoch. Require correct responses from the first request.
 - id: F2-D4-FLT-003
   title: state integrity after two faults
   suite: flt
@@ -720,6 +720,7 @@
   - REQ-F2-KV-003#s1
   - REQ-F2-ERR-002#s3
   - REQ-F2-ERR-003#s3
+  - REQ-F2-RTR-001#s4
   layer: 1
   rdt_node: root
   traps:
@@ -741,7 +742,8 @@
   entry: cb_f2:run
   implementation_entry: native_grader.f2.operations:device_errors
   procedure: Inject two confirmed device failures separated by the specified recovery interval.
-    Require correct post-fault responses and no device resource leak.
+    From 30 s after reset with the model available, check MIX device shares before the second
+    failure. Require correct post-fault responses and no device resource leak.
 - id: F2-D4-FLT-004
   title: whole-batch disconnect
   suite: flt
@@ -1054,6 +1056,7 @@
   - REQ-F2-OBS-004#s1
   - REQ-F2-OBS-004#s2
   - REQ-F2-KV-003#s3
+  - REQ-F2-PRE-001#s1
   layer: 1
   rdt_node: root
   traps:
@@ -1069,6 +1072,8 @@
     rebind:
       rdt_node: root -> root
     recalibrate: true
+  procedure: 'Check PREEMPT responses and recomputation starts as in COMP-017, then
+    compare the preemption counter with the preempted requests and Step records.'
   implementation: source_present
   entry: cb_f2:run
   implementation_entry: native_grader.f2.metrics:preemption_counter
@@ -1342,6 +1347,10 @@
     rebind:
       rdt_node: root -> root
     recalibrate: true
+  procedure: 'For the overload phase, count requests first sent completely in the
+    12 s window that eventually succeed. Check admission and drain deadlines and
+    require all recovery requests to succeed. Record address peaks and device
+    observations for diagnosis.'
   implementation: source_present
   entry: cb_f2:run
   implementation_entry: native_grader.f2.operations:sustained
@@ -1648,7 +1657,7 @@
   - OR
   - TS
   - GS
-  procedure: Remove a device node while it serves active requests and reset its device. At other
+  procedure: Remove a device node while streams are active at another address and reset its device. At other
     addresses, check uninterrupted correctness from the instant of the loss, including next tokens
     within 5000 ms. Recreate the node and run deploy.sh up with the same inventory. Observe service
     recovery and MIX shares.
@@ -1712,8 +1721,8 @@
   - OR
   - GS
   - TS
-  procedure: Kill every service main process on one device node that is producing tokens for an
-    active stream. Verify correct continuation, then run the shared-prefix cases on the recovered
+  procedure: Kill every service main process on one device node during an active stream at
+    another address. Verify correct continuation, then run the shared-prefix cases on the recovered
     cluster to expose reuse of stale sequence or block identifiers. Check subsequent device shares
     and cleanup.
   implementation: source_present
@@ -1783,8 +1792,9 @@
   - TS
   procedure: Complete two consecutive requests with the same 2048-token prefix without a fault
     or flush. Verify the second uses at most 512 prefill tokens. During a subsequent cohort sharing
-    that prefix, inject DEVICE_ERROR on the device with the observed hit. Verify the fault took
-    effect, continue the in-flight responses and check new requests against the oracle.
+    that prefix, inject DEVICE_ERROR on the device with the observed hit, or fault it while idle
+    if the cohort ran elsewhere. Confirm an affected call or, when idle, reset in a new epoch.
+    Verify continuity and check new requests against the oracle.
   implementation: source_present
   entry: cb_f2:run
   implementation_entry: native_grader.f2.operations:device_errors
@@ -2135,7 +2145,7 @@
   - OR
   - SSE
   - TS
-  procedure: Observe active generation on a device node. Stop its service groups for 10 to 20
+  procedure: During active generation at a surviving address, stop one node's service groups for 10 to 20
     s while leaving its agent and device running. At other addresses verify in-flight streams
     resume at the next token within 5 s, new short streams start within 5 s, and all valid replies
     through 30 s after SIGCONT match the oracle. Check the returning replica's share of MIX traffic.
@@ -2166,7 +2176,7 @@
   - OR
   - SSE
   - TS
-  procedure: Prove a stream that used the stopped replica continued on a second device. Check
+  procedure: If a stream used the stopped replica, prove that it continued on a second device. Check
     continuity and short-stream first tokens at other addresses. From 1000 ms after SIGCONT inspect
     the resumed device's Step starts for all tags advanced elsewhere during the pause or subsequently.
     Include steps with no sample.
@@ -2198,7 +2208,7 @@
   - OR
   - SSE
   - TS
-  procedure: Send SIGTERM to all service groups on one active device node. Require exit 0 within
+  procedure: Send SIGTERM to one device node's service groups during live traffic at another address. Require exit 0 within
     20 s of each signal, deploy again with the original inventory and observe readiness. At other
     addresses keep new and in-flight traffic running. Verify exact responses and a maximum 5 s
     gap between token events until recovery, then check the recovered MIX shares.

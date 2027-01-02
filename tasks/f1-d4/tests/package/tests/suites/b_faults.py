@@ -1,6 +1,7 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 """Single-node fault plans. No partitions, clock changes, slow disks or D4 sessions."""
 
+import http.client
 import json
 import random
 import time
@@ -427,40 +428,73 @@ def crash_during_snapshot(ctx):
     # snapshots as well as first-time publication.
     snapshot(ctx, ledger.writes, "baseline_snapshot")
     acknowledged = 0  # writes in flight at a cut that were answered OK
-    for n, (op, when) in enumerate([("fsync", "before"), ("fsync", "after"), ("rename", "before")]):
+    overlaps = 0
+    for n, (op, when) in enumerate([("write", "before"), ("fsync", "after"), ("rename", "before")]):
         with ctx.connect() as c:
             for i in range(64 if n == 0 else 8):
                 ledger.put(c, ledger.key(i), blob(ctx.seed, f"snapshot-new-{n}-{i}", 256 << 10))
         ledger.dump()
-        acknowledged += _cut_snapshot(ctx, ledger, op, when, acknowledged)
+        answered, observed = _cut_snapshot(ctx, ledger, op, when, acknowledged)
+        acknowledged += answered
+        overlaps += int(observed)
+    ctx.note("snapshot_cuts_observed", overlaps)
+    if not overlaps:
+        raise Inconclusive("no snapshot operation was held across a power cut")
+
+
+def _snapshot_overlap(op, gate, released, request, writers_ns, cut_ns):
+    """The gate must precede all concurrent PUTs and stay held through KILL."""
+    return (gate.get("active") is True and gate.get("hit") is True and gate.get("op") == op
+            and released.get("active") is False and released.get("hit") is True
+            and released.get("t_ns") == gate.get("t_ns") and released.get("op") == op
+            and request["status"] == 0 and cut_ns is not None
+            and request["sent_ns"] <= gate.get("t_ns", 0) <= writers_ns <= cut_ns <= request["finished_ns"])
 
 
 def _cut_snapshot(ctx, ledger, op, when, acknowledged):
-    """Cut the power at one point of a snapshot; return how many of the writes in flight were answered OK."""
+    """Cut power and check every outcome, even when the checkpoint was missed."""
     name = f"{op}-{when}"
     targets = [(ctx.key(f"snapshot-inflight/{name}/{i}"), blob(ctx.seed, f"snapshot-flight-{name}-{i}", 65536))
                for i in range(4)]
     connections = [ctx.connect(timeout=5) for _ in targets]
-    writers = []
-    armed = False
+    target = ctx.bound_node()
+    node = ctx.cluster.node(target)
+    request = {}
+    cut = None
+
+    def snapshot_request():
+        request["sent_ns"] = time.monotonic_ns()
+        try:
+            status, body, _ = ctx.admin("POST", "/snapshot", timeout=35, node=target, follow=0)
+        except (OSError, http.client.HTTPException) as exc:
+            status, body = 0, str(exc)  # The cut can interrupt a partially written reply.
+        request.update(status=status, body=body, finished_ns=time.monotonic_ns())
+
+    def gate_status():
+        return ctx.cluster.fs(node, "GET", "/block")
+
     try:
-        ctx.fs("POST", "/arm", {"op": op, "nth": 1, "when": when})
-        armed = True
-        # Request the snapshot from the member whose volume is armed.
-        job = Job(ctx.admin, "POST", "/snapshot", timeout=10, **server_kw(ctx))
+        # Start quiescent. In particular an ordinary PUT cannot supply a
+        # matching log flush. A write gate also covers O_SYNC and O_DSYNC.
+        ctx.cluster.fs(node, "POST", "/block", {"ops": [op], "nth": 1, "when": when})
+        job = Job(snapshot_request)
+        ctx.wait_until(lambda: gate_status()["hit"] or job.done(), timeout=30, interval=0.005)
+        gate = gate_status()
+        writers_ns = time.monotonic_ns()
         writers = [Job(_attempt, c, "PUT", key, value)
                    for c, (key, value) in zip(connections, targets)]
-        ctx.wait_until(lambda: ctx.fs("GET", "/stats")["armed_hit"] or job.done(),
-                       timeout=2, interval=0.005)
-        ctx.note(f"snapshot_cut_{name}", {"fs": ctx.fs("GET", "/stats"), "post_already_done": job.done()})
-        crash(ctx, "torn")
-        armed = False
-        reply = job.result(15)
+        evidence(ctx, "crash_begin", mode="torn", node=target, gate=gate)
+        cut = ctx.power_loss(torn=True, blocked_node=target)
+        cut_ns = cut["signal_ns"]
+        evidence(ctx, "crash_end", mode="torn", result=cut)
+        job.result(40)
         outcomes = [writer.result(10) for writer in writers]
-        ctx.note(f"interrupted_snapshot_response_{name}", {"status": reply[0], "body": reply[1]})
+        overlap = _snapshot_overlap(op, gate, cut["released_gate"], request, writers_ns, cut_ns)
+        ctx.note(f"snapshot_cut_{name}", {"node": target, "gate": gate, "request": request,
+                                        "writers_ns": writers_ns, "cut_ns": cut_ns, "observed": overlap})
     finally:
-        if armed:
-            crash(ctx, "torn")
+        if cut is None:
+            ctx.cluster.fs(node, "POST", "/unblock", {"abandon": False})
         for c in connections:
             c.close()
     recover(ctx)
@@ -475,7 +509,7 @@ def _cut_snapshot(ctx, ledger, op, when, acknowledged):
     ledger.verify()
     for (key, _), choices in zip(targets, observed):
         _verify_pending(ctx, key, choices)
-    return answered
+    return answered, overlap
 
 
 @observation_only

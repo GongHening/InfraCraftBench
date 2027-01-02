@@ -31,6 +31,7 @@ if __name__ == "__main__":
 import oracle
 from cluster import Cluster, call, as_json, as_object, sample_get
 from common import CHUNK, SEEDS, Clock, canonical
+from durability import identify_writes
 from evidence import CAP, NODES, PLANS
 from observe import MODEL, Publication, DockerEngine, read_release
 from proxies import Faults, TokenBucket
@@ -348,6 +349,12 @@ class Trial:
         self.observed["crash"]["final_cut"] = {"node": n, "t": began, "cut": cut, "names": names, "t_ready": ready,
                                                "active": self.active(n)}
 
+    def collect_file_ops(self):
+        # Process the operation trace after restarting, outside the downtime budget.
+        ops = self.roles.power.file_operations(self.clock.origin)
+        identify_writes(ops, self.release)
+        self.observed["crash"]["final_cut"]["file_ops"] = ops
+
     def rollout(self, release, initial=False):
         if not initial:
             self.fault_setup()
@@ -405,11 +412,13 @@ class Trial:
                             e.quit()
                         expected = {f["name"]: f["sha256"] for f in release.manifest["files"]}
                         healthy = read["ok"] and read["root"] == release.root and {n: row["sha256"] for n, row in read["files"].items()} == expected
+                        sent = self.clock.now()
                         rstatus, rbody, _ = self.endpoint("POST", url + "/canary-report",
                                                            {"node": n, "healthy": healthy, "detail": "independent loader hash"})
+                        accepted = self.clock.now()
                         attempts[n] += 1
                         self.observed["canary_reports"].append({"node": n, "probe": read, "healthy": healthy, "status": rstatus,
-                                                                  "body": as_json(rbody), "t_ack": self.clock.now()})
+                                                                  "body": as_json(rbody), "t_sent": sent, "t_ack": accepted})
                         if rstatus == 200:
                             reports.add(n)
                         elif attempts[n] == 40:
@@ -472,6 +481,7 @@ class Trial:
                 terminal = self.observed["rollout"]["terminal_t"]
                 if self.plan == "crash":
                     self.stage("power loss", self.final_power_loss)
+                    self.stage("file operations", self.collect_file_ops)
                 self.stage("loader", self.loader_probes, terminal)
                 # Origin bytes count until 60 s after the terminal state, whatever became of the probes.
                 time.sleep(max(0, terminal + FINAL_TAIL - self.clock.now()))
@@ -506,6 +516,10 @@ class Trial:
 
     def collect_requests(self):
         until = self.clock.now()
+        rollout = self.observed["rollout"]
+        if rollout.get("terminal_t") is not None:
+            start, end = rollout["t_ack"] - .5, rollout["terminal_t"] + FINAL_TAIL
+            self.observed["peer_window"] = self.fabric.recorder.byte_window(start, end)
         origin, bins = self.egress.recorder.snapshot()
         fabric, fabric_bins = self.fabric.recorder.snapshot()
         slow = self.observed.get("hostile", {}).get("slow", [])
@@ -521,9 +535,11 @@ class Trial:
             origin_bins=[{"bin": k, "bytes": v} for k, v in sorted(merged.items())], requests_until=until)
 
     def release_metadata(self):
-        return dict(root=self.release.root, previous_root=self.before.root, total_bytes=self.release.total_bytes,
+        return dict(model=MODEL, version=self.release.version, root=self.release.root, previous_root=self.before.root,
+                    total_bytes=self.release.total_bytes,
                     chunks=sorted(self.release.chunks), manifest_sha256=hashlib.sha256(self.release.v2_bytes).hexdigest(),
-                    files={e["name"]: {"sha256": e["sha256"], "bytes": e["bytes"]} for e in self.release.manifest["files"]})
+                    files={e["name"]: {"sha256": e["sha256"], "bytes": e["bytes"], "chunks": e["chunks"]}
+                           for e in self.release.manifest["files"]})
 
 
 def capture(platform, work, plan, seed, nonce, key):

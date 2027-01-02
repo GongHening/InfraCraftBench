@@ -22,6 +22,7 @@ PUBLIC_FILES = ("lib/libsimaccel.so", "lib/libsimtok.so", "share/simtok-v0.merge
 SIMACCEL = Path("infrastructure/simaccel")
 MODEL = "sim-7b-v1"
 QUOTA = 32
+SHARED_CAPACITY, ENGINE_RESERVE = 32, 64
 # Requests that one engine executes at a time, and those that may wait for a slot.
 MAX_RUNNING, QUEUE_LIMIT = 4, 12
 TENANTS = (9007199254740992, 9007199254740993, 9223372036854775807)
@@ -82,7 +83,8 @@ def performance_metrics(results):
 
 def performance_diagnostics(results):
     # Latencies only cover accepted requests. Keep the workload split for both sides of the pair.
-    counts = {str(row["seed"]): row["pressure_counts"] for row in results.get("S14-EVC-002", [])
+    counts = {str(row["seed"]): dict(row["pressure_counts"], completion_rate_per_s=row.get("completion_rate_per_s"))
+              for row in results.get("S14-EVC-002", [])
               if "pressure_counts" in row}
     return {"S14-EVC-002": counts} if counts else {}
 
@@ -330,7 +332,7 @@ def launch(docker, net, artifacts, work, model, seed):
         state = data / role
         state.mkdir()
         config = dict(listen=f"0.0.0.0:{port}", admin_token=ADMIN, internal_token=INTERNAL,
-                      shared_capacity_blocks=32)
+                      shared_capacity_blocks=SHARED_CAPACITY)
         if role == "control":
             config["bootstrap"] = dict(tenants=tenants)
             config["block_tokens"] = 16
@@ -360,10 +362,10 @@ def launch(docker, net, artifacts, work, model, seed):
         docker.start(role, net, ["/app/bin/lf-engine"],
                      mounts=[base_mount, (public, "/device", "ro")],
                      env=dict(LF_ENGINE_LISTEN="0.0.0.0:8100", LF_DEVICE_SOCKET="/device/sim.sock",
-                              LF_MODEL_PATH=f"/data/weights/{MODEL}", LF_CACHE_RESERVE="64",
+                              LF_MODEL_PATH=f"/data/weights/{MODEL}", LF_CACHE_RESERVE=str(ENGINE_RESERVE),
                               LF_CACHE_QUOTAS=encoded({str(t): QUOTA for t in TENANTS}),
                               LF_CONTROL_URL="http://control:8300", LF_INTERNAL_TOKEN=INTERNAL,
-                              LF_SHARED_CAPACITY_BLOCKS="32", LF_MAX_RUNNING=MAX_RUNNING,
+                              LF_SHARED_CAPACITY_BLOCKS=str(SHARED_CAPACITY), LF_MAX_RUNNING=MAX_RUNNING,
                               LF_QUEUE_LIMIT=QUEUE_LIMIT, GOMAXPROCS="2", IDD_NODE=role))
     holds = data / "holds"
     holds.mkdir()

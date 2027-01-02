@@ -53,6 +53,10 @@
 //   - POST /fill {"bytes":N}: reserve N bytes of the volume (the placeholder
 //     file of a disk-full test); 0 frees it. Writes past the quota get ENOSPC.
 //
+//   - POST /space-error {"attempts":N,"duration_ms":M}: reject up to N growing
+//     writes or allocations with ENOSPC for M ms. Two zeros clear the fault.
+//     Writes within reserved space remain available.
+//
 //   - POST /flip {"count":N,"seed":S,"skip_tail_bytes":B,"nonzero_only":Z,"recent_bytes":R}:
 //     flip one bit at N random positions of the backing files (call while the
 //     processes are stopped); with R > 0 only among the R bytes written last,
@@ -62,14 +66,21 @@
 //     directory; allocated_bytes is the sum of their allocated blocks (st_blocks*512, each inode
 //     counted once however many hard links it has), the space the files occupy on disk. dirty_bytes
 //     includes the unsynced bytes of removed files that are still counted; files counts the caches
-//     of files that have a name.
+//     of files that have a name. armed_seen counts matching operations through the first hit of
+//     POST /arm. armed_at_ns gives its CLOCK_MONOTONIC timestamp, or zero before the hit.
+//     POST /crash reports the same checkpoint evidence before clearing it.
 //
 //   - POST /block, POST /unblock, GET /block: stop the n-th matching operation without modelling
 //     a power cut, and resume it (trace.go).
 //
+//   - POST /arm {"op":"fsync"|"rename"|"read"|"write","when":"before"|"after","nth":N}:
+//     hold a matching operation for POST /crash. Reads and writes count FUSE requests.
+//     An after checkpoint requires a successful operation and, for data, a nonempty transfer.
+//
 // Optional flags: --fusermount mounts through the setuid fusermount helper instead of mount(2)
 // (for hosts without a user namespace); --oplog FILE appends every operation to FILE as JSON
-// lines; --read-only mounts read-only; --reclaim-unlinked frees the unsynced bytes of an unlinked
+// lines, with SHA-256 of successful writes when --log-write-hashes is set. --read-only mounts
+// read-only; --reclaim-unlinked frees the unsynced bytes of an unlinked
 // file when its last descriptor is closed, at once if none is open (without it they count against
 // the quota until the next crash, as before).
 //
@@ -118,6 +129,7 @@ const recentWrites = 4096
 
 // fileState is the volatile cache of one backing inode.
 type fileState struct {
+	flushMu     sync.Mutex // serializes fsync batches, synchronous writes and truncation
 	mu          sync.Mutex
 	ino         uint64 // backing inode number the cache was created for
 	path        string
@@ -128,6 +140,51 @@ type fileState struct {
 	inode       *gofs.Inode
 	handles     map[*handle]struct{} // open descriptors; Release takes one out before closing it
 	detached    bool                 // the file has no name any more: the cache is not in idfs.files
+}
+
+// discardLocked removes all older writes in [start, end). A later read, flush
+// or torn crash must not replay them over bytes already durable on disk.
+// Keep both sides of a split record in their original position in write order.
+func (st *fileState) discardLocked(start, end int64) {
+	if len(st.recs) == 0 || start >= end {
+		return
+	}
+	keep := make([]rec, 0, len(st.recs))
+	for _, r := range st.recs {
+		stop := r.off + int64(len(r.data))
+		lo, hi := max(start, r.off), min(end, stop)
+		if lo >= hi {
+			keep = append(keep, r)
+			continue
+		}
+		if r.off < lo {
+			keep = append(keep, rec{off: r.off, data: r.data[:lo-r.off]})
+		}
+		if hi < stop {
+			keep = append(keep, rec{off: hi, data: r.data[hi-r.off:]})
+		}
+		st.dirty -= hi - lo
+	}
+	st.recs = keep
+}
+
+// Truncation and cache clipping are one operation. Wait for any batch that
+// could recreate the old tail before taking mu, which the batch needs to finish.
+func (st *fileState) truncate(size int64, apply func() error) error {
+	st.flushMu.Lock()
+	defer st.flushMu.Unlock()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if err := apply(); err != nil {
+		return err
+	}
+	if size == 0 {
+		st.recs, st.dirty = nil, 0
+	} else {
+		st.discardLocked(size, st.size)
+	}
+	st.size, st.backingSize = size, size
+	return nil
 }
 
 func (st *fileState) isDetached() bool {
@@ -149,16 +206,20 @@ func (st *fileState) anyDescriptor(fn func(fd int)) bool {
 }
 
 type idfs struct {
-	backing string
-	quota   int64
-	mu      sync.Mutex
-	files   map[uint64]*fileState
-	orphans map[*fileState]struct{} // caches of files without a name that still count (see detach)
-	root    *gofs.Inode
-	filler  int64
-	usage   int64 // backing bytes (logical file lengths), refreshed
-	alloc   int64 // backing bytes allocated (st_blocks*512, each inode once), refreshed
-	eio     struct {
+	backing    string
+	quota      int64
+	mu         sync.Mutex
+	files      map[uint64]*fileState
+	orphans    map[*fileState]struct{} // caches of files without a name that still count (see detach)
+	root       *gofs.Inode
+	filler     int64
+	spaceFault struct {
+		remaining int
+		until     time.Time
+	}
+	usage int64 // backing bytes (logical file lengths), refreshed
+	alloc int64 // backing bytes allocated (st_blocks*512, each inode once), refreshed
+	eio   struct {
 		op, substr string
 		until      time.Time
 	}
@@ -166,13 +227,15 @@ type idfs struct {
 		writes, fsyncs, eios, enospc, crashes int64
 	}
 	recentMu sync.Mutex
-	recent   []extent // the last recentWrites writes, oldest first
+	recent   []extent    // the last recentWrites writes, oldest first
+	ioArmed  atomic.Bool // avoid taking f.mu on every read and write when no data checkpoint is armed
 	arm      struct {
 		op, substr string
 		when       string // "before" (default) or "after" the operation
 		nth, seen  int
 		hit        bool
 		hitPath    string
+		hitNS      int64
 		release    chan struct{}
 	}
 }
@@ -195,7 +258,8 @@ func (f *idfs) checkpoint(op, path, when string) bool {
 		f.mu.Unlock()
 		return false
 	}
-	f.arm.hit, f.arm.hitPath = true, path
+	f.arm.hit, f.arm.hitPath, f.arm.hitNS = true, path, monoNS()
+	f.ioArmed.Store(false)
 	ch := f.arm.release
 	f.mu.Unlock()
 	<-ch
@@ -391,6 +455,16 @@ func (f *idfs) eioActive(op, path string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.eio.op == op && time.Now().Before(f.eio.until) && strings.Contains(path, f.eio.substr)
+}
+
+// The caller holds f.mu. Only requests for space consume a bounded fault.
+func (f *idfs) rejectGrowthLocked() bool {
+	if f.spaceFault.remaining <= 0 || !time.Now().Before(f.spaceFault.until) {
+		return false
+	}
+	f.spaceFault.remaining--
+	f.stats.enospc++
+	return true
 }
 
 func (f *idfs) refreshUsage() {
@@ -641,9 +715,28 @@ func (n *node) Tmpfile(ctx context.Context, flags uint32, mode uint32, out *fuse
 	return nil, nil, 0, syscall.ENOSYS
 }
 
+// An O_TRUNC open of an existing file must join the same serialization as
+// ftruncate. A failed open leaves all cached data intact.
+func (f *idfs) openBacking(path string, flags int, mode uint32) (int, error) {
+	if flags&syscall.O_TRUNC != 0 {
+		var s syscall.Stat_t
+		if syscall.Stat(path, &s) == nil && s.Mode&syscall.S_IFMT == syscall.S_IFREG {
+			st := f.state(s.Ino, path, nil)
+			var fd int
+			err := st.truncate(0, func() error {
+				var err error
+				fd, err = syscall.Open(path, flags, mode)
+				return err
+			})
+			return fd, err
+		}
+	}
+	return syscall.Open(path, flags, mode)
+}
+
 func (n *node) Open(ctx context.Context, flags uint32) (gofs.FileHandle, uint32, syscall.Errno) {
 	flags = flags &^ (syscall.O_APPEND | syscall.O_DIRECT | fuse.FMODE_EXEC)
-	fd, err := syscall.Open(n.backingPath(), int(flags)|syscall.O_CLOEXEC, 0)
+	fd, err := g.openBacking(n.backingPath(), int(flags)|syscall.O_CLOEXEC, 0)
 	if err != nil {
 		record(ctx, "open", n.backingPath(), gofs.ToErrno(err), "flags", flags)
 		return nil, 0, gofs.ToErrno(err)
@@ -659,7 +752,7 @@ func (n *node) Create(ctx context.Context, name string, flags uint32, mode uint3
 	if pass(ctx, "create", p, "before") {
 		return nil, nil, 0, syscall.EIO
 	}
-	fd, err := syscall.Open(p, int(flags)|os.O_CREATE|syscall.O_CLOEXEC, mode)
+	fd, err := g.openBacking(p, int(flags)|os.O_CREATE|syscall.O_CLOEXEC, mode)
 	if err != nil {
 		record(ctx, "create", p, gofs.ToErrno(err), "flags", flags)
 		return nil, nil, 0, gofs.ToErrno(err)
@@ -684,14 +777,6 @@ func (n *node) Create(ctx context.Context, name string, flags uint32, mode uint3
 		return nil, nil, 0, errno
 	}
 	child := ch.Operations().(*node)
-	if flags&syscall.O_TRUNC != 0 {
-		// The file existed and was cut to nothing by the open; so is what was cached for it.
-		if st := g.cached(child.StableAttr().Ino); st != nil {
-			st.mu.Lock()
-			st.recs, st.dirty = nil, 0
-			st.mu.Unlock()
-		}
-	}
 	h := child.open(fd, flags, p)
 	logicalSize(h.st, &out.Attr.Size, &out.Attr.Blocks)
 	record(ctx, "create", p, 0, "h", h.id, "flags", flags, "ino", s.Ino)
@@ -798,39 +883,19 @@ func (n *node) Setattr(ctx context.Context, f gofs.FileHandle, in *fuse.SetAttrI
 	if sz, ok := in.GetSize(); ok {
 		// ftruncate goes through the descriptor and the descriptor's cache: the file may have been renamed
 		// or unlinked since it was opened, and its inode number may belong to another file by now.
-		var st *fileState
 		var p string
 		var err error
 		if h, ok := f.(*handle); ok {
-			st, p = h.st, h.path()
-			err = syscall.Ftruncate(h.fd, int64(sz))
+			p = h.path()
+			err = h.st.truncate(int64(sz), func() error { return syscall.Ftruncate(h.fd, int64(sz)) })
 		} else {
-			st, p = g.cached(n.StableAttr().Ino), n.backingPath()
-			err = syscall.Truncate(p, int64(sz))
+			p = n.backingPath()
+			st := g.state(n.StableAttr().Ino, p, nil)
+			err = st.truncate(int64(sz), func() error { return syscall.Truncate(p, int64(sz)) })
 		}
 		record(ctx, "truncate", p, gofs.ToErrno(err), "size", sz)
 		if err != nil {
 			return gofs.ToErrno(err)
-		}
-		if st != nil {
-			st.mu.Lock()
-			// Truncation is durable at once; cached writes beyond it are dropped or clipped.
-			var keep []rec
-			for _, r := range st.recs {
-				if r.off >= int64(sz) {
-					st.dirty -= int64(len(r.data))
-					continue
-				}
-				if r.off+int64(len(r.data)) > int64(sz) {
-					st.dirty -= r.off + int64(len(r.data)) - int64(sz)
-					r.data = r.data[:int64(sz)-r.off]
-				}
-				keep = append(keep, r)
-			}
-			st.recs = keep
-			st.size = int64(sz)
-			st.backingSize = int64(sz)
-			st.mu.Unlock()
 		}
 		in.Valid &^= fuse.FATTR_SIZE
 	}
@@ -924,9 +989,22 @@ var _ = (gofs.FileAllocater)((*handle)(nil))
 var _ = (gofs.FileLseeker)((*handle)(nil))
 
 func (h *handle) Read(ctx context.Context, dest []byte, off int64) (fuse.ReadResult, syscall.Errno) {
+	throttle("read")
+	if len(dest) > 0 && g.ioArmed.Load() && g.checkpoint("read", h.path(), "before") {
+		return nil, syscall.EIO
+	}
 	if ops != nil && h.read.CompareAndSwap(false, true) {
 		record(ctx, "read", h.path(), 0, "h", h.id)
 	}
+	result, errno := h.readData(dest, off)
+	if errno == 0 && g.ioArmed.Load() && result.Size() > 0 && g.checkpoint("read", h.path(), "after") {
+		result.Done()
+		return nil, syscall.EIO
+	}
+	return result, errno
+}
+
+func (h *handle) readData(dest []byte, off int64) (fuse.ReadResult, syscall.Errno) {
 	h.st.mu.Lock()
 	defer h.st.mu.Unlock()
 	size := h.st.backingSize
@@ -963,8 +1041,16 @@ func (h *handle) Write(ctx context.Context, data []byte, off int64) (uint32, sys
 	if pass(ctx, "write", p, "before") {
 		return 0, syscall.EIO
 	}
+	if len(data) > 0 && g.ioArmed.Load() && g.checkpoint("write", p, "before") {
+		return 0, syscall.EIO
+	}
 	n, errno := h.write(ctx, data, off)
-	record(ctx, "write", p, errno, "h", h.id, "off", off, "len", len(data))
+	if ops != nil {
+		recordWrite(ctx, p, errno, h.id, off, data, n)
+	}
+	if errno == 0 && n > 0 && g.ioArmed.Load() && g.checkpoint("write", p, "after") {
+		return 0, syscall.EIO
+	}
 	if errno == 0 && pass(ctx, "write", p, "after") {
 		return 0, syscall.EIO
 	}
@@ -987,6 +1073,10 @@ func (h *handle) write(ctx context.Context, data []byte, off int64) (uint32, sys
 	h.st.mu.Unlock()
 	if grow > 0 {
 		g.mu.Lock() // extraLocked walks g.files, which state() changes under g.mu
+		if g.rejectGrowthLocked() {
+			g.mu.Unlock()
+			return 0, syscall.ENOSPC
+		}
 		used := g.usage + g.filler + g.extraLocked()
 		g.mu.Unlock()
 		if used+grow > g.quota {
@@ -999,20 +1089,24 @@ func (h *handle) write(ctx context.Context, data []byte, off int64) (uint32, sys
 	g.mu.Lock()
 	g.stats.writes++
 	g.mu.Unlock()
+	if h.sync {
+		// An fsync may already be writing a snapshot of the old records.
+		h.st.flushMu.Lock()
+		defer h.st.flushMu.Unlock()
+	}
 	h.st.mu.Lock()
 	defer h.st.mu.Unlock()
 	if h.sync {
-		if _, err := syscall.Pwrite(h.fd, data, off); err != nil {
+		n, err := syscall.Pwrite(h.fd, data, off)
+		if err != nil {
 			return 0, gofs.ToErrno(err)
 		}
-		if h.st.size < off+int64(len(data)) {
-			h.st.size = off + int64(len(data))
-		}
-		if h.st.backingSize < off+int64(len(data)) {
-			h.st.backingSize = off + int64(len(data))
-		}
-		g.noteWrite(h.st, off, int64(len(data)))
-		return uint32(len(data)), gofs.ToErrno(syscall.Fdatasync(h.fd))
+		end := off + int64(n)
+		h.st.discardLocked(off, end)
+		h.st.size = max(h.st.size, end)
+		h.st.backingSize = max(h.st.backingSize, end)
+		g.noteWrite(h.st, off, int64(n))
+		return uint32(n), gofs.ToErrno(syscall.Fdatasync(h.fd))
 	}
 	if len(h.st.recs) == 0 {
 		h.st.size = h.st.backingSize
@@ -1047,6 +1141,18 @@ func (h *handle) fsync(ctx context.Context, flags uint32) syscall.Errno {
 	g.mu.Lock()
 	g.stats.fsyncs++
 	g.mu.Unlock()
+	if errno := h.flushCached(p); errno != 0 {
+		return errno
+	}
+	if g.checkpoint("fsync", p, "after") {
+		return syscall.EIO // the power was cut right after this fsync
+	}
+	return 0
+}
+
+func (h *handle) flushCached(p string) syscall.Errno {
+	h.st.flushMu.Lock()
+	defer h.st.flushMu.Unlock()
 	if g.eioActive("fsync", p) {
 		h.st.mu.Lock()
 		h.st.recs, h.st.dirty, h.st.size = nil, 0, h.st.backingSize
@@ -1087,9 +1193,6 @@ func (h *handle) fsync(ctx context.Context, flags uint32) syscall.Errno {
 		h.st.size = h.st.backingSize
 	}
 	h.st.mu.Unlock()
-	if g.checkpoint("fsync", p, "after") {
-		return syscall.EIO // the power was cut right after this fsync
-	}
 	return gofs.ToErrno(err)
 }
 
@@ -1141,6 +1244,10 @@ func (h *handle) Getattr(ctx context.Context, out *fuse.AttrOut) syscall.Errno {
 
 func (h *handle) Allocate(ctx context.Context, off uint64, sz uint64, mode uint32) syscall.Errno {
 	g.mu.Lock()
+	if g.rejectGrowthLocked() {
+		g.mu.Unlock()
+		return syscall.ENOSPC
+	}
 	used := g.usage + g.filler + g.extraLocked()
 	g.mu.Unlock()
 	if used+int64(sz) > g.quota {
@@ -1188,8 +1295,11 @@ func (f *idfs) crash(mode string, seed uint64) map[string]any {
 	rng := rand.New(rand.NewPCG(seed, 0xc4a5))
 	f.mu.Lock()
 	hit, hitPath := f.arm.hit, f.arm.hitPath
+	seen, hitNS := f.arm.seen, f.arm.hitNS
 	release := f.arm.release
 	f.arm.op, f.arm.release, f.arm.hit = "", nil, false
+	f.arm.seen, f.arm.hitPath, f.arm.hitNS = 0, "", 0
+	f.ioArmed.Store(false)
 	type entry struct {
 		path string
 		*fileState
@@ -1216,6 +1326,9 @@ func (f *idfs) crash(mode string, seed uint64) map[string]any {
 	f.mu.Unlock()
 	sort.Slice(states, func(i, j int) bool { return states[i].path < states[j].path })
 	for _, st := range states {
+		// A flush in flight must finish before the cut changes its batch.
+		// Never wait for flushMu under f.mu or while holding a checkpoint.
+		st.flushMu.Lock()
 		st.mu.Lock()
 		if len(st.recs) > 0 {
 			limit := int64(0)
@@ -1243,16 +1356,17 @@ func (f *idfs) crash(mode string, seed uint64) map[string]any {
 		if syscall.Stat(st.path, &s) == nil && s.Ino == st.ino {
 			st.backingSize, st.size = s.Size, s.Size
 		}
-		inode, path := st.inode, st.path
 		st.mu.Unlock()
-		f.invalidate(inode, path)
+		st.flushMu.Unlock()
 	}
 	if release != nil {
 		close(release) // blocked operations now fail with EIO; their data is already gone
 	}
+	// Invalidation can wait for a read or write holding a page locked.
+	f.invalidateAll()
 	f.refreshUsage()
 	return map[string]any{"mode": mode, "dropped_bytes": dropped, "torn_kept_bytes": kept, "armed_hit": hit,
-		"armed_path": hitPath}
+		"armed_path": hitPath, "armed_seen": seen, "armed_at_ns": hitNS}
 }
 
 // invalidateAll drops the kernel's cached pages of every file that has a cache.
@@ -1392,6 +1506,10 @@ func (f *idfs) control(sock, token string) {
 		log.Fatal(err)
 	}
 	os.Chmod(sock, 0o600)
+	http.Serve(ln, f.controlHandler(token))
+}
+
+func (f *idfs) controlHandler(token string) http.Handler {
 	mux := http.NewServeMux()
 	auth := func(h http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -1445,9 +1563,27 @@ func (f *idfs) control(sock, token string) {
 		}
 		f.arm.op, f.arm.substr, f.arm.nth, f.arm.seen = req.Op, req.PathSubstr, max(1, req.Nth), 0
 		f.arm.when = req.When
-		f.arm.hit, f.arm.hitPath, f.arm.release = false, "", make(chan struct{})
+		f.arm.hit, f.arm.hitPath, f.arm.hitNS, f.arm.release = false, "", 0, make(chan struct{})
+		f.ioArmed.Store(req.Op == "read" || req.Op == "write")
 		f.mu.Unlock()
 		reply(w, map[string]any{"armed": req.Op, "nth": req.Nth})
+	}))
+	mux.HandleFunc("POST /space-error", auth(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Attempts   int `json:"attempts"`
+			DurationMs int `json:"duration_ms"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil ||
+			req.Attempts < 0 || req.Attempts > 1024 || req.DurationMs < 0 || req.DurationMs > 60000 ||
+			(req.Attempts == 0) != (req.DurationMs == 0) {
+			http.Error(w, "bounded fault requires attempts and duration_ms, both positive or both zero", 400)
+			return
+		}
+		f.mu.Lock()
+		f.spaceFault.remaining = req.Attempts
+		f.spaceFault.until = time.Now().Add(time.Duration(req.DurationMs) * time.Millisecond)
+		f.mu.Unlock()
+		reply(w, map[string]any{"attempts": req.Attempts, "duration_ms": req.DurationMs})
 	}))
 	mux.HandleFunc("POST /fill", auth(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -1495,11 +1631,12 @@ func (f *idfs) control(sock, token string) {
 		out := map[string]any{"usage_bytes": f.usage, "allocated_bytes": f.alloc, "filler_bytes": f.filler, "quota_bytes": f.quota,
 			"dirty_bytes": dirty, "files": len(f.files), "writes": f.stats.writes, "fsyncs": f.stats.fsyncs,
 			"eio": f.stats.eios, "enospc": f.stats.enospc, "crashes": f.stats.crashes,
-			"armed": f.arm.op, "armed_hit": f.arm.hit, "armed_path": f.arm.hitPath}
+			"armed": f.arm.op, "armed_hit": f.arm.hit, "armed_path": f.arm.hitPath,
+			"armed_seen": f.arm.seen, "armed_at_ns": f.arm.hitNS}
 		f.mu.Unlock()
 		reply(w, out)
 	}))
-	http.Serve(ln, mux)
+	return mux
 }
 
 func main() {
@@ -1511,6 +1648,7 @@ func main() {
 	allowOther := flag.Bool("allow-other", false, "let other users (the node's uid 1000 services) use the mount; needs root")
 	fusermount := flag.Bool("fusermount", false, "mount through the setuid fusermount helper instead of mount(2)")
 	oplogPath := flag.String("oplog", "", "append every operation to this file as JSON lines")
+	logWriteHashes := flag.Bool("log-write-hashes", false, "include SHA-256 of successful writes in the operation log")
 	readOnly := flag.Bool("read-only", false, "mount read-only")
 	flag.BoolVar(&reclaimUnlinked, "reclaim-unlinked", false, "stop counting the unsynced bytes of an unlinked file once no descriptor is open on it")
 	flag.Parse()
@@ -1519,7 +1657,7 @@ func main() {
 		if err != nil {
 			log.Fatalf("oplog: %v", err)
 		}
-		ops = &opLog{file: file}
+		ops = &opLog{file: file, writeHashes: *logWriteHashes}
 	}
 	g = newVolume(*backing, *quota)
 	g.refreshUsage()

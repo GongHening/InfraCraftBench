@@ -119,8 +119,9 @@ affected nodes and the order of the controllers are random. Each expected change
 1. All five data disks become slow together for about 10 s. No disk is an outlier. No
    node may be reported slow or isolated, no alert may be sent, and reads and writes
    must still succeed.
-2. One disk becomes slow in one kind of operation, reads or writes. The other kinds
-   keep their full speed. All controllers must agree that this node is slow or
+2. One disk becomes slow in one kind of operation. The three trials cover reads,
+   writes and flushes separately. The other kinds keep their full speed.
+   All controllers must agree that this node is slow or
    isolated and leads no shard, and must keep that placement until the delay ends.
    From 1 s after the agreement it receives no backend GET. Afterwards the node must
    become healthy again and the resolution must be delivered.
@@ -230,7 +231,9 @@ may hold a record as a version that belongs to another mutation.
   restart is linearizable under the KV-session model. Every acknowledged mutation
   survives a full process/power-loss cycle; incomplete writes are atomic. Repeat
   session mutations have one effect. The three load plans also require at least
-  512 acknowledged unique ledger mutations and successful healthy reads and writes.
+  512 acknowledged writes to distinct new ledger keys per plan and seed. Count
+  scheduled writes before fault onset, including the mixed warm-up. The healthy
+  baseline must also include both successful reads and successful writes.
   Measure the healthy completion fraction.
   The relay requires every prescribed mutation and read to finish as specified. An
   always-unavailable system cannot pass safety.

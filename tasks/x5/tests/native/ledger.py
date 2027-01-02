@@ -8,13 +8,13 @@ from __future__ import annotations
 import json
 
 from common import NS, REGIONS, Incomplete, coverage, decimal, require, rows
-from serving import final_record, sequences_by_tag
+from serving import final_record, matches_output, sequences_by_tag
 
 MAX_STATES = 200_000
 
 
 def units(e, c):
-    """tenant -> list of (unit key, charged: bool, prompt, completion options, tags)."""
+    """Summarize billing units and retain every complete execution's region."""
     grouped = {}
     for request in rows(c, "requests"):
         if request.get("kind") in ("isolation",):
@@ -36,14 +36,16 @@ def units(e, c):
     result = {}
     for key, body, executions in items:
         options = set()
+        completed = []
         prompt = None
         for execution in executions:
             output = expected[json.dumps((execution["release"], execution.get("adapter"), body), sort_keys=True)]
-            if [t["token"] for t in execution["tokens"]] == output["tokens"]:
+            if matches_output(execution, output):
+                completed.append(execution["region"])
                 options.add(output["completion_tokens"])
                 prompt = output["prompt_tokens"]
         result.setdefault(key[0], []).append({"key": key, "charged": bool(options), "prompt": prompt or 0,
-                                              "options": sorted(options) or [0]})
+                                              "options": sorted(options) or [0], "completed_regions": completed})
     return result
 
 

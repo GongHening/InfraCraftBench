@@ -67,7 +67,8 @@ class PerformanceTests(unittest.TestCase):
         calls = [dict(success(120000+i), id=i, traffic_class="batch" if i % 5 == 4 else "interactive") for i in range(4320)]
         view = Mock(parsed=dict(edge=dict(times=[1, 2])))
         view.phase.return_value = calls
-        view.edges.side_effect = lambda c: [dict(id="edge", status=200 if view.useful(c) else 503, sent_ms=0)]
+        view.edges.side_effect = lambda c: [dict(id="edge", status=200 if view.useful(c) else 503, sent_ms=0, ended_ms=5,
+                                                response_headers={"x-idd-definite": "true"})]
         view.seqs.side_effect = lambda c: []
         with patch("predicates.class_admission"):
             view.useful.side_effect = lambda c: c["id"] < 1296
@@ -81,10 +82,11 @@ class PerformanceTests(unittest.TestCase):
         # Every call is refused at first. A second later one half is admitted and the other half is refused again.
         calls = [dict(success(120000), id=i, finished_ms=121100 if i % 2 else 121011,
                       traffic_class="batch" if i % 5 == 4 else "interactive") for i in range(4320)]
-        refused, admitted = dict(id="refused", status=503), dict(id="admitted", status=200, sent_ms=121001)
+        refused = dict(id="refused", status=503, ended_ms=121011, response_headers={"x-idd-definite": "true"})
+        admitted = dict(id="admitted", status=200, sent_ms=121001)
         view = Mock(parsed=dict(refused=dict(times=[]), admitted=dict(times=[121050, 121062])))
         view.phase.return_value = calls
-        view.edges.side_effect = lambda c: [dict(refused, sent_ms=120001),
+        view.edges.side_effect = lambda c: [dict(refused, sent_ms=120001, ended_ms=120002),
                                             admitted if c["id"] % 2 else dict(refused, sent_ms=121001)]
         view.seqs.side_effect = lambda c: []
         view.useful.side_effect = lambda c: c["id"] % 2 == 1
@@ -92,6 +94,40 @@ class PerformanceTests(unittest.TestCase):
             row = goodput(view)
         self.assertEqual((row["accepted"], row["rejected"]), (2160, 2160))
         self.assertEqual((row["ttft_p99_ms"], row["token_gap_p99_ms"], row["rejected_p99_ms"]), (49, 12, 10))
+
+    def test_rejection_needs_a_last_request_and_a_definite_response(self):
+        calls = [dict(success(120000), id=i, submitted=i >= 100, finished_ms=129000,
+                      traffic_class="batch" if i % 5 == 4 else "interactive") for i in range(4320)]
+        admitted = dict(id="ok", status=200, sent_ms=120001)
+        refused = dict(id="no", sent_ms=120001, ended_ms=120006, status=503, response_headers={"x-idd-definite": "true"})
+        def edges(c):
+            if c["id"] < 200:
+                return []  # adapter did not submit, or the SDK did not send
+            if c["id"] < 300:
+                return [refused, dict(refused, sent_ms=121001, ended_ms=129000, status=0)]
+            return [refused if c["id"] < 400 else admitted]
+        view = Mock(parsed=dict(ok=dict(times=[120050, 120062]), no=dict(times=[])))
+        view.phase.return_value = calls
+        view.seqs.return_value = []
+        view.edges.side_effect = edges
+        view.useful.side_effect = lambda c: c["id"] >= 400
+        view.result.side_effect = lambda c: (dict(result="no_result") if c["id"] < 100 else
+                                             dict(code="timeout") if c["id"] < 200 else
+                                             dict(code="connection") if c["id"] < 300 else {})
+        with patch("predicates.class_admission"):
+            result = goodput(view)
+        self.assertEqual((result["accepted"], result["rejected"], result["rejected_p99_ms"]), (3920, 100, 5))
+        self.assertEqual(result["arrivals"], dict(scheduled=4320, submitted=4220, first_http=4120, no_http=200,
+                                                  no_result=100, timed_out=100, disconnected=100))
+
+    def test_recovery_requires_the_sdk_to_send_every_arrival(self):
+        calls = [dict(success(60000+i), id=i) for i in range(720)]
+        view = Mock()
+        view.phase.return_value = calls
+        view.result.return_value = {}
+        view.edges.side_effect = lambda c: [dict(sent_ms=c['started_ms'])] if c["id"] else []
+        with patch("predicates.incident_successes", return_value=calls), self.assertRaisesRegex(AssertionError, "without HTTP"):
+            recovery(view)
 
     def test_a_platform_that_serves_more_of_the_burst_does_not_lose_by_its_latencies(self):
         specs = {name: dict(check="S2-GP-001", direction="lower") for name in ("ttft_p99_ms", "token_gap_p99_ms")}

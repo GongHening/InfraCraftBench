@@ -132,10 +132,10 @@ class PerformanceObservations(unittest.TestCase):
         e.spec = Mock(return_value={"max_steps": 1, "checkpoint": {"interval_steps": 1}})
         e.terminal = Mock(return_value=("SUCCEEDED", 100 * NS))
         e.completed_steps = Mock(return_value={("a", 0): NS})
-        e.commits = Mock(return_value={0: {"rename_ns": 91 * NS, "manifest": {"attempt_id": "a"}}})
+        e.publications = Mock(return_value=[{"step": 0, "rename_ns": 91 * NS, "manifest": {"attempt_id": "a"}}])
         publication(e, case)
         self.assertEqual(e.performance_metrics, {"checkpoint_publish_s": 90})
-        e.commits.return_value = {}
+        e.publications.return_value = []
         with self.assertRaises(Failure):
             publication(e, case)
 
@@ -143,7 +143,7 @@ class PerformanceObservations(unittest.TestCase):
         snap = {"at_ns": 100 * NS, "manifests": [], "shard_dirs": [], "tmp_files": []}
         self.e.cases = Mock(return_value=[{"id": "cancel", "inventory": [snap]}])
         self.e.spec = Mock(return_value={"checkpoint": {"keep_last": 3}})
-        self.e.commits = Mock(return_value={})
+        self.e.publications = Mock(return_value=[])
         self.e.terminal = Mock(return_value=("CANCELLED", NS))
         retention(self.e, 0)
         snap["shard_dirs"].append("shards/00000001/a")

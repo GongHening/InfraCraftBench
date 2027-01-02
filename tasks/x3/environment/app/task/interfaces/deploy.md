@@ -81,8 +81,10 @@ DaemonSets, StatefulSets, Services, Secrets, PersistentVolumeClaims and Pods in
   nonzero. After `up` returns, Pods must stay Ready without restarts.
 * `deploy.sh status --kubeconfig FILE` prints one JSON object
   `{"ready":BOOL,"components":[{"name":STRING,"ready":BOOL}]}` and exits 0 iff ready, else 1.
-* `deploy.sh down --kubeconfig FILE [--purge]` deletes every participant resource except
-  PersistentVolumeClaims (also those with `--purge`). Repeating it exits 0.
+* `deploy.sh down --kubeconfig FILE` deletes every participant resource except
+  PersistentVolumeClaims. Repeating it exits 0.
+  `deploy.sh down --kubeconfig FILE --purge` deletes every participant resource,
+  including PersistentVolumeClaims.
   The evaluator measures the durations of `up` and `down`.
 * The two `down` commands, `status` and the second `up` of the clean case have 900 s
   together, and `down --purge` has 300 s.

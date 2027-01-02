@@ -50,6 +50,15 @@ struct DirEntry {
     uint32_t type = 0;
 };
 
+// Non-overlapping byte ranges written through this handle. A partial write
+// must never pin the rest of a chunk to an earlier committed version.
+struct Patches {
+    std::map<uint64_t, std::string> ranges;
+    void write(uint64_t offset, const char* bytes, uint64_t count);
+    void truncate(uint64_t length);
+    uint64_t end() const;
+};
+
 struct OpenFile {
     std::string session;
     std::mutex mu;
@@ -58,8 +67,9 @@ struct OpenFile {
     int flags = 0;
     uint64_t size = 0;
     std::map<uint64_t, ChunkRef> chunks;   // committed layout
-    std::map<uint64_t, std::string> dirty;  // chunk index -> chunk bytes from offset 0
-    uint64_t dirty_bytes = 0;
+    std::map<uint64_t, Patches> dirty;
+    uint64_t keep = UINT64_MAX;  // lowest pending truncate, even after re-extension
+    bool modified() const { return !dirty.empty() || keep != UINT64_MAX; }
 };
 
 class FileSystem {
@@ -91,9 +101,6 @@ public:
     int ftruncate(int fd, uint64_t size);
 
     int64_t deadline_ms() const { return meta_->deadline_ms(); }
-    // A handle that buffers more than this is flushed before it takes the next write.
-    static constexpr uint64_t kDirtyLimit = 64ull << 20;
-    static constexpr size_t kDirtyChunks = 32;
 
 private:
     FileSystem(std::vector<std::string> meta, std::map<std::string, std::string> chunk_addrs, std::string client, int64_t deadline);
@@ -114,6 +121,7 @@ private:
     int store_chunk(const OpenFile& f, uint64_t idx, const std::string& data, ChunkRef& ref);
     void retry_closes();
     int flush_locked(OpenFile& f);
+    int commit_draft(OpenFile& f, uint64_t generation);
     std::string chunk_addr(const std::string& node);
 
     std::unique_ptr<MetaClient> meta_;

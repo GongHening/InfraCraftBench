@@ -7,7 +7,7 @@ family = "cross-domain"
 kind = "composite"
 
 [verifier]
-profile = "single-host-v1.9"
+profile = "single-host-v1.10"
 performance = "separate"
 
 [verifier.host]
@@ -17,6 +17,7 @@ cpus = 36
 # Free space, before grading starts, of the file system that holds the output directory. Three draws at a
 # time need 60 GiB still free there when the draws start, after the grader has put its copy of the checkout
 # and the unpacked asset image there; 80 GiB is enough. With 30 GiB free two run at a time, otherwise one.
+# A paired reference must have capacity to run with the submission's concurrency.
 disk = "80G"
 requires = [
     "x86-64-v3 processors (AVX2), which the frozen training runtime of the asset image needs",

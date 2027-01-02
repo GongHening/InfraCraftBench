@@ -7,7 +7,7 @@ family = "cross-domain"
 kind = "composite"
 
 [verifier]
-profile = "single-host-v4"
+profile = "single-host-v5"
 performance = "separate"
 
 [environment]

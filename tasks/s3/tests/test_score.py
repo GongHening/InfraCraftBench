@@ -143,7 +143,7 @@ class ReductionTest(unittest.TestCase):
                 self.setUp()
 
     def test_rejected_device_reports_and_audit_connections(self):
-        for name, phase, checks in (("quota", "local_shard_open", {"QUOTA"}), ("quota", "shard_fsync", {"PUBLISH"}),
+        for name, phase, checks in (("quota", "local_shard_open", {"QUOTA"}), ("quota", "shard_fsync", {"PUBLISH", "QUOTA"}),
                                     ("quota", "after_first_state_read", {"RESTORE", "FAULTS"}),
                                     ("reader", "reader", {"READERS", "FAULTS"}),
                                     ("repair", "after_first_state_read", {"RESTORE", "FAULTS", "REPAIR"})):
@@ -204,7 +204,7 @@ class ReductionTest(unittest.TestCase):
             ("cases/sut-io_crash-31/audit.jsonl", other_attempt, {"PUBLISH", "IOERROR"}),
         )
 
-    def test_a_cancelled_job_may_keep_a_generation_it_had_no_time_to_report(self):
+    def test_a_manifest_alone_cannot_establish_a_cancelled_generation(self):
         def listed(rows):
             catalogs = [row for row in rows if row["op"] == "http" and row["endpoint"].endswith("/checkpoints")]
             catalogs[-1]["reply"]["steps"].append(15)
@@ -221,7 +221,7 @@ class ReductionTest(unittest.TestCase):
         self.edit("cases/sut-cancel-31/case.json", kept)
         self.assertEqual(self.lost("FAIL"), {"PUBLISH", "RETENTION"})
         self.edit("cases/sut-cancel-31/blob.jsonl", installed)
-        self.assertEqual({row["status"] for row in self.reduce()[1]["checks"]}, {"PASS"})
+        self.assertEqual(self.lost("FAIL"), {"PUBLISH", "RETENTION"})
 
     def test_background_write_requirement(self):
         def waiting(rows):
@@ -259,7 +259,7 @@ class ReductionTest(unittest.TestCase):
             (host, lambda rows: release(rows, 7).update(op="reader_blocked"), {"READERS"}),
             # The reader closes before 23 is durable, so 23 may have waited for it.
             (host, lambda rows: release(rows, 7).update(at_ns=reservation(rows, 23)["at_ns"]), {"READERS"}),
-            (host, lambda rows: reservation(rows, 31).update(at_ns=1 << 60), {"READERS"}),
+            (host, lambda rows: reservation(rows, 31).update(at_ns=1 << 60), {"READERS", "QUOTA"}),
             (blob, late_removal, {"READERS"}),
             (blob, no_last_removal, {"READERS"}),
             ("cases/sut-reader-31/case.json", lambda row: row["inventory_2"]["remote"].append("job/31/manifest.json"),

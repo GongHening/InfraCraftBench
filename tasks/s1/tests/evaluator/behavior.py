@@ -1,6 +1,7 @@
 """Evaluator-owned black-box probes. No submitted test result determines a pass."""
 import base64
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, suppress
 from http.client import HTTPException
 from itertools import count
 import json
@@ -235,6 +236,11 @@ class ScriptHandler(BaseHTTPRequestHandler):
     def log_message(self, *_args):
         pass
 
+    def handle(self):
+        # Deadline cases can disconnect during a response or the next keep-alive read.
+        with suppress(BrokenPipeError, ConnectionResetError):
+            super().handle()
+
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
         with self.server.lock:
@@ -244,30 +250,27 @@ class ScriptHandler(BaseHTTPRequestHandler):
         if action.get("delay"):
             time.sleep(action["delay"])
         if action.get("disconnect"):
+            self.close_connection = True
             self.connection.shutdown(socket.SHUT_RDWR)
             self.connection.close()
             return
         encoded = json.dumps(action["body"]).encode()
-        try:
-            self.send_response(action.get("http", 200))
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(encoded)))
-            self.end_headers()
-            pause = action.get("trickle", 0)
-            size = math.ceil(len(encoded) / 8) if pause else len(encoded)
-            for start in range(0, len(encoded), size):
-                self.wfile.write(encoded[start:start + size])
-                time.sleep(pause)
-        except (BrokenPipeError, ConnectionResetError):
-            pass
+        self.send_response(action.get("http", 200))
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(encoded)))
+        self.end_headers()
+        pause = action.get("trickle", 0)
+        size = math.ceil(len(encoded) / 8) if pause else len(encoded)
+        for start in range(0, len(encoded), size):
+            self.wfile.write(encoded[start:start + size])
+            time.sleep(pause)
 
 
 def read_frame(pipe, deadline):
     buffer = bytearray()
     size = 4
-    selector = selectors.DefaultSelector()
-    selector.register(pipe, selectors.EVENT_READ)
-    try:
+    with selectors.DefaultSelector() as selector:
+        selector.register(pipe, selectors.EVENT_READ)
         while len(buffer) < size:
             left = deadline - time.monotonic()
             if left <= 0 or not selector.select(left):
@@ -282,8 +285,6 @@ def read_frame(pipe, deadline):
                     raise ValueError("oversized SDK frame")
                 size = 4 + length
         return json.loads(buffer[4:])
-    finally:
-        selector.close()
 
 
 def exchange(process, command, timeout=8):
@@ -317,19 +318,25 @@ def sdk_matrix(submission, directory, env, seed, *, bind="127.0.0.1", launcher=N
     canonical = {}
     for language in ("python", "java"):
         for name, actions, config, result_kind, code, attempts, timeout in cases:
-            server = ScriptServer(actions, bind)
-            thread = threading.Thread(target=server.serve_forever, daemon=True)
-            thread.start()
-            endpoint_file = directory / f"sdk-{language}-{name}.json"
-            gateway = f"http://{bind}:{server.server_port}"
-            endpoint_file.write_text(json.dumps({"gateway": "http://127.0.0.1:9" if "base_url" in config else gateway}))
-            config = {field: gateway if field == "base_url" else value for field, value in config.items()}
-            with (directory / f"sdk-{language}-{name}.stderr").open("wb") as stderr:
+            with ExitStack() as resources:
+                server = resources.enter_context(ScriptServer(actions, bind))
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                resources.callback(thread.join)
+                resources.callback(server.shutdown)
+                endpoint_file = directory / f"sdk-{language}-{name}.json"
+                gateway = f"http://{bind}:{server.server_port}"
+                endpoint_file.write_text(json.dumps({"gateway": "http://127.0.0.1:9" if "base_url" in config else gateway}))
+                config = {field: gateway if field == "base_url" else value for field, value in config.items()}
+                stderr = resources.enter_context((directory / f"sdk-{language}-{name}.stderr").open("wb"))
                 if launcher is None:
                     process = subprocess.Popen([str(submission/"sdk"/language/"sdk-testee"), "--endpoints", str(endpoint_file)],
                                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr, env=env)
                 else:
                     process = launcher(language, endpoint_file, stderr)
+                # Stop a failed driver before closing its buffered pipes.
+                resources.enter_context(process.stdin)
+                resources.enter_context(process.stdout)
                 try:
                     # The card sets no limit for the start of the driver.
                     hello = exchange(process, {"cmd": "hello"}, timeout=30)
@@ -377,7 +384,5 @@ def sdk_matrix(submission, directory, env, seed, *, bind="127.0.0.1", launcher=N
                 finally:
                     if process.poll() is None:
                         process.kill()
-                        process.wait()
-                    server.shutdown()
-                    server.server_close()
+                        process.wait(timeout=3)
     return observations

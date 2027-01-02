@@ -47,12 +47,14 @@ func(t *Table) operation(id string)*Operation{for i:=range t.Ops{if t.Ops[i].ID=
 
 type group struct {def Shard; node *replica.Node; eng *engine.Engine; admin *http.ServeMux; ops atomic.Uint64; hot atomic.Int64}
 type Service struct {
+    clock replica.ClockAnchor
     inv Inventory; self Host; hosts map[string]Host; controls []string; data []string
     dir string; bind string; waitForReplay bool; catalog *group; schema *proto.Schema; log *server.Logger; meters *server.Metrics
     mu sync.RWMutex; groups map[string]*group; table atomic.Pointer[Table]
     ready atomic.Bool; connections atomic.Int64; refreshes atomic.Uint64; moves atomic.Uint64
     peers sync.Map; adminLock sync.Mutex; unreachable map[string]time.Time; routeMu sync.Mutex; stopping chan struct{}
     kvMu sync.Mutex; kvConns map[net.Conn]struct{}; listeners []net.Listener; acceptWG, kvWG sync.WaitGroup
+    draining atomic.Bool
 }
 func (s *Service) initial() Table {
     cfg:=s.inv.Config;t:=Table{Epoch:1,Ops:[]Operation{},QuotaReady:true}
@@ -71,7 +73,7 @@ func (s *Service) initial() Table {
 func slot(id string)(int,error){if id=="catalog"{return 0,nil};if len(id)<2||id[0]!='s'{return 0,errors.New("invalid shard")};i,e:=strconv.ParseUint(id[1:],10,16);if e!=nil||i>50000||fmt.Sprint(i)!=id[1:]{return 0,errors.New("invalid shard")};return 1+int(i),nil}
 func (s *Service) local(id string)*group{s.mu.RLock();defer s.mu.RUnlock();return s.groups[id]}
 func (s *Service) open(def Shard)(*group,error){
-    index,err:=slot(def.ID);if err!=nil{return nil,err}
+    _,err:=slot(def.ID);if err!=nil{return nil,err}
     s.mu.Lock();defer s.mu.Unlock()
     select {
     case <-s.stopping:
@@ -88,10 +90,10 @@ func (s *Service) open(def Shard)(*group,error){
         peer:=h.Address
         if id==s.self.ID {peer=s.bind}
         nodes=append(nodes,replica.NodeInfo{Name:id,KV:net.JoinHostPort(h.Address,"7001"),
-            Admin:net.JoinHostPort(h.Address,"8000"),Peer:net.JoinHostPort(peer,strconv.Itoa(11000+index))})
+            Admin:net.JoinHostPort(h.Address,"8000"),Peer:net.JoinHostPort(peer,"11000")})
     }
     eng:=engine.New(s.inv.Config.Capacity)
-    n,err:=replica.Open(replica.Config{Self:s.self.ID,Nodes:nodes,Members:def.Replicas,DataDir:dir,Sync:s.inv.Config.Sync!="batch",Engine:eng,Log:s.log,InitialQuota:s.initialQuota(def.ID),
+    n,err:=replica.Open(replica.Config{Group:def.ID,Clock:s.clock,Self:s.self.ID,Nodes:nodes,Members:def.Replicas,DataDir:dir,Sync:s.inv.Config.Sync!="batch",Engine:eng,Log:s.log,InitialQuota:s.initialQuota(def.ID),
         CacheBytes:8<<20,Hooks:replica.Hooks{ObserveFsync:s.meters.ObserveFsync,SnapshotDone:s.meters.SnapshotDone,Fatal:func(ev string,e error){s.log.Event("error",ev,e.Error());os.Exit(4)}}})
     if err!=nil {var ce *raftlog.CorruptionError;if errors.As(err,&ce){s.log.Event("error","corruption_detected",ce.Why,"file",ce.File,"offset",ce.Offset);os.Exit(3)};return nil,err}
     if err=n.Start();err!=nil{return nil,err}

@@ -10,8 +10,8 @@ from collections import defaultdict
 
 import textstream
 from evidence import BLOCK_TOKENS, ENGINE_NODES, WORKLOAD, Missing, Violation, b64, require, violate_if
-from timeline import (FAULT_TAIL_MS, FLAG_NO_SAMPLE, FLAG_PREFILL, RELEASE, Parsed, RunView, decode_json, mismatch,
-                      parse_metrics, placement_violation, prefix_mismatch, quantile)
+from timeline import (FAULT_TAIL_MS, FLAG_NO_SAMPLE, FLAG_PREFILL, RELEASE, Parsed, RunView, decode_json,
+                      finished_at_prefill, mismatch, parse_metrics, placement_violation, prefix_mismatch, quantile)
 
 PLACEMENT_SETTLE_MS = 10000
 # spec.md Section 4.7: placement resumes this long after the link is up or the prefill device is ready again.
@@ -146,6 +146,7 @@ def _framing(call, parsed: Parsed):
 
 def existing_api(view: RunView):
     outcomes = defaultdict(dict)
+    conflicts = set()
     checked = 0
     for call in view.calls:
         if call["kind"] not in ("existing", "existing-dup"):
@@ -153,6 +154,14 @@ def existing_api(view: RunView):
         parsed = view.parsed[call["id"]]
         case = call["case"]
         if call["kind"] == "existing-dup":
+            primary = view.by_id.get(call["request_id"])
+            require(primary is not None and primary["case"] == case == "duplicate-id"
+                    and primary["phase"] == call["phase"] and primary["body"] == call["body"]
+                    and primary["sent_ms"] <= call["sent_ms"] < primary["ended_ms"]
+                    and any(seq["opened_ms"] <= call["sent_ms"] < (seq["closed_ms"] or math.inf)
+                            for _, seq in view.sequences(primary["id"])),
+                    "duplicate request did not overlap the primary's device work")
+            conflicts.add(call["phase"])
             violate_if(call["status"] != 409, "duplicate request id answered %s" % call["status"])
             error = parsed.error or {}
             violate_if((error.get("type"), error.get("code")) != ("conflict_error", "request_in_progress"), "409 body differs")
@@ -178,6 +187,7 @@ def existing_api(view: RunView):
     for case, phases in outcomes.items():
         require(set(phases) == {"ex-coloc", "ex-disagg"}, "case %s missing in a mode" % case)
         violate_if(phases["ex-coloc"] != phases["ex-disagg"], "case %s differs between modes" % case)
+    require(conflicts == {"ex-coloc", "ex-disagg"}, "missing concurrent duplicate-id probe in a mode")
     require(checked >= 70, "existing-API set incomplete (%d cases)" % checked)
     return {"cases": checked, "valid_compared": len(outcomes)}
 
@@ -349,7 +359,7 @@ def transfer_identity(view: RunView):
         w = max(pos + n_in for (_, _, pos, n_in, flags, _, node) in entries if node == pnode and flags & FLAG_PREFILL)
         violate_if(w not in (m - 1, m), "%s: prefill device wrote %d positions of %d" % (tag, w, m))
         applied = [(n, line) for n, line in view.imports_into(tag) if line["outcome"] == "applied"]
-        if len(call["oracle"]["token_ids"]) < 2 and not applied:
+        if not applied and finished_at_prefill(view, call, roles):
             continue
         violate_if(len(applied) != 1, "%s: %d applied imports" % (tag, len(applied)))
         dnode, line = applied[0]
@@ -360,6 +370,9 @@ def transfer_identity(view: RunView):
         violate_if(export["blocks"] != math.ceil(w / BLOCK_TOKENS), "%s: export of %d blocks for %d positions" % (tag, export["blocks"], w))
         after = [(start, pos, n_in, flags) for (start, _, pos, n_in, flags, _, node) in entries
                  if node == dnode and start >= line["t_end_ms"]]
+        if not after and finished_at_prefill(view, call, roles):
+            checked += 1
+            continue
         violate_if(not after, "%s: no decode-side entry after the import" % tag)
         start, pos, n_in, flags = after[0]
         if w == m:
@@ -457,7 +470,8 @@ def transfer_budgets(view: RunView):
     _streams_ok(view, burst)
     for call in burst:
         imports = view.imports_into(call["id"])
-        violate_if(not any(line["outcome"] == "applied" for _, line in imports), "%s: burst request was not transferred" % call["id"])
+        violate_if(not imports and not finished_at_prefill(view, call, view.roles_at(call["sent_ms"])[2]),
+                   "%s: burst request was not transferred" % call["id"])
         bad = [line["outcome"] for _, line in imports if line["outcome"] != "applied"]
         violate_if(bad, "%s: imports ended %s" % (call["id"], bad))
     return {"burst": len(burst), "burst_ttft_max_ms": _max_ttft(view, burst)}
@@ -508,7 +522,19 @@ def _faults(view, kind, count, *, role=None):
     found = [f for f in view.faults if f["kind"] == kind and f["follows"] is None
              and (role is None or _role_of(view, f["target"], f["start_ms"]) == role)]
     require(len(found) == count, "expected %d %s faults, found %d" % (count, kind, len(found)))
-    return [_proven(f) for f in found]
+    for fault in found:
+        if kind == "LINK_DOWN" and view.plan == "fault-recovery" and not fault["effects"]:
+            # A service can observe the outage and route around the link without losing an import.
+            start, end = fault["start_ms"], fault["end_ms"]
+            samples = view.devices[fault["target"]].stats
+            require(end is not None and not fault["id"].endswith(":none")
+                    and any(s["at_ms"] < start and s["link_up"] for s in samples)
+                    and any(start <= s["at_ms"] < end and not s["link_up"] for s in samples)
+                    and any(s["at_ms"] >= end and s["link_up"] for s in samples),
+                    "no proven outage and restoration on %s" % fault["target"])
+        else:
+            _proven(fault)
+    return found
 
 
 def _role_of(view, node, t):
@@ -575,16 +601,41 @@ def decode_failure(view: RunView):
     for fault in faults:
         node, at = fault["target"], fault["start_ms"]
         dv = view.devices[node]
-        pending = [view.by_id[dv.tags.get(line["tag_id"])] for line in dv.imports
-                   if dv.tags.get(line["tag_id"]) in view.by_id and line["outcome"] != "applied"
-                   and (line["t_start_ms"] or line["at_ms"]) <= at + 5000 and line["at_ms"] >= at - 5000]
+        pending = {}
+        for line in dv.imports:
+            tag = dv.tags.get(line["tag_id"])
+            if tag not in view.by_id or line["outcome"] == "applied" or line["at_ms"] < at:
+                continue
+            # An interrupted import may still have been queued, with no link times at all.
+            seq = dv.seqs.get(line["seq"])
+            if not seq or seq["opened_ms"] > at or (seq["closed_ms"] is not None and seq["closed_ms"] < at):
+                continue
+            if line["t_start_ms"] is None:
+                if line["outcome"] not in ("DEVICE_ERROR", "ABORTED"):
+                    continue
+            elif line["t_start_ms"] > at:
+                continue
+            pending[tag] = view.by_id[tag]
         streams = [c for c in _open_on(view, node, at) if view.parsed[c["id"]].stream]
         require(len(streams) >= 3, "only %d streams decoding on %s at the fault" % (len(streams), node))
         # What was open on the device that failed next is judged by S11-FLT-006.
-        again = {c["id"] for f in view.faults if f["follows"] == fault["id"]
+        again = {c["id"]: f["start_ms"] for f in view.faults if f["follows"] == fault["id"]
                  for c in _open_on(view, f["target"], f["start_ms"])}
         around = _in_flight_or_sent(view, at, at + FAULT_TAIL_MS[fault["kind"]])
-        _streams_ok(view, [c for c in around + pending if c["id"] not in again])
+        _streams_ok(view, [c for c in around if c["id"] not in again])
+        for tag, call in pending.items():
+            oracle = call.get("oracle")
+            require(oracle is not None, "missing oracle for interrupted import " + tag)
+            remaining = {(oracle["prompt_tokens"] - 1 + i, token) for i, token in enumerate(oracle["token_ids"])}
+            for produced, pos, token, owner in view.tokens(tag):
+                if (pos, token) not in remaining:
+                    continue
+                # A later failure can interrupt this takeover in turn (FLT-006).
+                if produced >= again.get(tag, math.inf):
+                    break
+                violate_if(produced >= at and owner == node, "%s: unapplied import resumed on %s" % (tag, node))
+                remaining.remove((pos, token))
+            violate_if(remaining and tag not in again, "%s: no complete takeover after unapplied import" % tag)
         complete_before_fault = 0
         for call in streams:
             resumed = _resumed(view, call["id"], node, at)
@@ -645,10 +696,14 @@ def repeated_failure(view: RunView):
             "interrupted": len(interrupted), "interrupted_twice": len(twice), "requests": len(around)}
 
 
-def _migration_steps(view, tag, m, ids, prefill, source, destination, trigger):
+def _migration_steps(view, tag, m, ids, prefill, source, destination, trigger, *, close=None):
     """A single ordered write at each input position, including NO_SAMPLE and the generated history."""
     rows = view.entries(tag)
     tokens = view.tokens(tag)
+    if close is not None:
+        rows = [row for row in rows if row[1] <= close]
+        tokens = [row for row in tokens if row[0] <= close]
+        ids = ids[:len(tokens)]
     violate_if(len(tokens) != len(ids), "missing or duplicate device productions")
     written = 0
     previous_end = -math.inf
@@ -681,8 +736,8 @@ def _migration_steps(view, tag, m, ids, prefill, source, destination, trigger):
         violate_if(owners.setdefault(node, seq) != seq, "multiple computing sequences on " + node)
         if not flags & FLAG_NO_SAMPLE:
             samples.append((end, written - 1, node))
-    violate_if(p_width not in (m - 1, m) or first_d3 is None or last_d1 is None,
-               "missing P→D1→D3 execution")
+    violate_if(p_width not in (m - 1, m) or last_d1 is None or (close is None and first_d3 is None),
+               "missing migration execution stage")
     violate_if(written != m + len(ids) - 1 or len(samples) != len(ids), "wrong final write position or sample count")
     for i, (at, pos, value, node) in enumerate(tokens):
         violate_if((at, pos, node) != samples[i] or pos != m - 1 + i or value != ids[i],
@@ -698,8 +753,44 @@ def _migration_steps(view, tag, m, ids, prefill, source, destination, trigger):
                   and s["flags"] & 2 and s["charged_ns"] >= 3.9 * s["model_ns"] > 0}
     require(any(node == source and at in slow_steps for at, _, _, node in tokens),
             "no slow Step of the migration stream recorded")
-    violate_if(first_d3[0] < trigger, "D3 started before SLOW")
+    violate_if(first_d3 is not None and first_d3[0] < trigger, "D3 started before SLOW")
     return rows, tokens, owners, p_width, first_d3, last_d1
+
+
+def _migration_import(view, tag, owners, src, node, line):
+    origin, export = view.export_of_import(line)
+    violate_if(origin != src or export is None,
+               "incorrect migration route, export identity or outcome")
+    sender, receiver = view.devices[origin], view.devices[node]
+    violate_if(sender.tags.get(export["tag_id"]) != tag or export["seq"] != owners[src]
+               or sender.seq_tag.get(export["seq"]) != tag
+               or receiver.seq_tag.get(line["seq"]) != tag
+               or (node in owners and line["seq"] != owners[node]),
+               "transfer does not belong to the computing sequences")
+    violate_if(sender.seqs[export["seq"]]["epoch"] != export["epoch"]
+               or receiver.seqs[line["seq"]]["epoch"] != line["epoch"],
+               "transfer names a different sequence epoch")
+    violate_if(line["blocks"] <= 0 or line["blocks"] != export["blocks"]
+               or line["bytes"] != line["blocks"] * (16 << 20) or line["bytes"] != export["bytes"],
+               "invalid block or byte count")
+    a, b = line["t_start_ms"], line["t_end_ms"]
+    violate_if(a is None or b is None or not export["at_ms"] <= a < b <= line["at_ms"],
+               "import was not actually in flight")
+    return export
+
+
+def _migration_pair(rows, prefill, source, p_width, initial, export):
+    first_d1 = next(start for start, _, _, _, _, _, node in rows if node == source)
+    last_p = max(end for _, end, _, _, _, _, node in rows if node == prefill)
+    violate_if(initial["blocks"] != math.ceil(p_width / BLOCK_TOKENS)
+               or export["at_ms"] < last_p or initial["at_ms"] > first_d1,
+               "P→D1 prompt geometry or timing differs")
+
+
+def _migration_prefix(m, tokens, export):
+    completed = sum(at <= export["at_ms"] for at, _, _, _ in tokens)
+    full_blocks = (m + completed - 1) // BLOCK_TOKENS
+    violate_if(not 192 <= export["blocks"] <= full_blocks, "expected a large immutable prefix")
 
 
 def _migration_transfers(view, call, stages, slow, cut, work):
@@ -714,44 +805,22 @@ def _migration_transfers(view, call, stages, slow, cut, work):
     seen = set()
     exports = []
     for (node, line), (src, dst, outcome) in zip(imports, expected):
-        origin, export = view.export_of_import(line)
-        violate_if((origin, node, line["outcome"]) != (src, dst, outcome) or export is None,
-                   "incorrect migration route, export identity or outcome")
-        sender, receiver = view.devices[origin], view.devices[node]
-        violate_if(sender.tags.get(export["tag_id"]) != tag or export["seq"] != owners[src]
-                   or sender.seq_tag.get(export["seq"]) != tag
-                   or receiver.seq_tag.get(line["seq"]) != tag
-                   or (node != interrupted and line["seq"] != owners[node]),
-                   "transfer does not belong to the computing sequences")
-        violate_if(sender.seqs[export["seq"]]["epoch"] != export["epoch"]
-                   or receiver.seqs[line["seq"]]["epoch"] != line["epoch"],
-                   "transfer names a different sequence epoch")
-        violate_if(line["blocks"] <= 0 or line["blocks"] != export["blocks"]
-                   or line["bytes"] != line["blocks"] * (16 << 20) or line["bytes"] != export["bytes"],
-                   "invalid block or byte count")
-        a, b = line["t_start_ms"], line["t_end_ms"]
-        violate_if(a is None or b is None or not export["at_ms"] <= a < b <= line["at_ms"],
-                   "import was not actually in flight")
+        violate_if(node != dst or line["outcome"] != outcome, "incorrect migration destination or outcome")
+        export = _migration_import(view, tag, owners, src, node, line)
         if src == source:
             violate_if(export["at_ms"] < slow["start_ms"], "migration KV mirrored before SLOW")
         seen.add((src, export["epoch"], export["export_id"]))
         exports.append(export)
     initial, failed, prefix, tail = [line for _, line in imports]
-    first_d1 = next(start for start, _, _, _, _, _, node in rows if node == source)
-    last_p = max(end for _, end, _, _, _, _, node in rows if node == prefill)
-    violate_if(initial["blocks"] != math.ceil(p_width / BLOCK_TOKENS)
-               or exports[0]["at_ms"] < last_p or initial["at_ms"] > first_d1,
-               "P→D1 prompt geometry or timing differs")
+    _migration_pair(rows, prefill, source, p_width, initial, exports[0])
     violate_if(not slow["start_ms"] <= failed["t_start_ms"] < cut["start_ms"] <= failed["t_end_ms"]
                or failed["released"],
                "LINK_DOWN did not interrupt the first D→D copy")
     violate_if(not failed["at_ms"] <= prefix["t_start_ms"] < prefix["at_ms"] <= tail["t_start_ms"]
                or tail["at_ms"] > first_d3[0],
                "retry or handoff out of order")
-    for i, line in ((1, failed), (2, prefix)):
-        completed = sum(at <= exports[i]["at_ms"] for at, _, _, _ in tokens)
-        full_blocks = (view.m(call) + completed - 1) // BLOCK_TOKENS
-        violate_if(not 192 <= line["blocks"] <= full_blocks, "expected a large immutable prefix")
+    for i in (1, 2):
+        _migration_prefix(view.m(call), tokens, exports[i])
     overlap = sum(node == source and prefix["t_start_ms"] < at < prefix["t_end_ms"]
                   for at, _, _, node in tokens)
     violate_if(not overlap, "source stopped producing during successful pre-copy")
@@ -832,15 +901,7 @@ def _copies_after(view, tag, slow, decoders):
             and line["from"] == source and line["t_start_ms"] is not None and line["t_start_ms"] >= slow["start_ms"]]
 
 
-def decode_migration(view: RunView):
-    call, second = _migration_streams(view)
-    tag, m = call["id"], view.m(call)
-    ids = call["oracle"]["token_ids"]
-    kept = [c for c in view.calls if c is not second]
-    _streams_ok(view, kept)
-    for stream in kept:
-        _migration_framing(stream, view.parsed[stream["id"]])
-    parsed = view.parsed[tag]
+def _migration_roles(view, call):
     version, mode, roles = view.roles_at(call["sent_ms"])
     prefills = [node for node, role in roles.items() if role == "prefill"]
     decoders = {node for node, role in roles.items() if role == "decode"}
@@ -861,6 +922,19 @@ def decode_migration(view: RunView):
                    or any(not isinstance(d, dict) or not isinstance(d.get("node"), str) for d in devices)
                    or {d["node"]: d.get("role") for d in devices} != roles,
                    "serving configuration changed during the migration stream")
+    return prefills[0], decoders
+
+
+def decode_migration(view: RunView):
+    call, second = _migration_streams(view)
+    tag, m = call["id"], view.m(call)
+    ids = call["oracle"]["token_ids"]
+    kept = [c for c in view.calls if c is not second]
+    _streams_ok(view, kept)
+    for stream in kept:
+        _migration_framing(stream, view.parsed[stream["id"]])
+    parsed = view.parsed[tag]
+    prefill, decoders = _migration_roles(view, call)
     faults = [f for f in view.faults if f["start_ms"] < second["sent_ms"]]
     slow = _slowdown(view, call, faults, decoders)
     if not any(f["kind"] == "LINK_DOWN" for f in faults):
@@ -872,9 +946,9 @@ def decode_migration(view: RunView):
     source, interrupted = slow["target"], cut["target"]
     violate_if(source == interrupted or {source, interrupted} - decoders, "fault targets were not distinct decoders")
     destination, = decoders - {source, interrupted}
-    work = _migration_steps(view, tag, m, ids, prefills[0], source, destination, slow["start_ms"])
+    work = _migration_steps(view, tag, m, ids, prefill, source, destination, slow["start_ms"])
     overlap, blocks, tail, lifetime = _migration_transfers(
-        view, call, (prefills[0], source, interrupted, destination), slow, cut, work)
+        view, call, (prefill, source, interrupted, destination), slow, cut, work)
     device_times = [t for t, _, _, _ in work[1]]
     wire_times = [t for _, t in parsed.contents]
     tolerance = abs(view.run["clock_offset_error_ms"])
@@ -898,12 +972,29 @@ def migration_cancel(view: RunView):
     """The client of the second migration stream leaves while its KV moves to another decoder."""
     _, call = _migration_streams(view)
     tag, close = call["id"], call["client_close_ms"]
-    decoders = {node for node, role in view.roles_at(call["sent_ms"])[2].items() if role == "decode"}
+    prefill, decoders = _migration_roles(view, call)
     slow = _slowdown(view, call, [f for f in view.faults if f["start_ms"] >= call["sent_ms"]], decoders)
     copies = _copies_after(view, tag, slow, decoders)
     violate_if(not copies, "no migration pre-copy attempted after SLOW")
-    require(close is not None and any(line["t_start_ms"] <= close <= line["at_ms"] for line in copies),
-            "the client did not leave during the attempted pre-copy")
+    require(close is not None and any(line["t_end_ms"] is not None and line["t_start_ms"] <= close < line["t_end_ms"]
+                                      for line in copies), "the client did not leave during the attempted pre-copy")
+    source, m = slow["target"], view.m(call)
+    rows, tokens, owners, width, _, _ = _migration_steps(
+        view, tag, m, call["oracle"]["token_ids"], prefill, source, None, slow["start_ms"], close=close)
+    # Enforce the same P→D1 pairing and prefix up to disconnect. Later cleanup
+    # includes every import, even a queued import with no transfer timestamps.
+    started = [(node, line) for node, line in view.imports_into(tag)
+               if line["at_ms"] <= close or (line["t_start_ms"] is not None and line["t_start_ms"] <= close)]
+    violate_if(len(started) != 2, "expected one prompt import and one migration prefix before close")
+    started.sort(key=lambda item: item[1]["at_ms"])
+    (decoder, initial), (receiver, prefix) = started
+    violate_if(decoder != source or initial["outcome"] != "applied" or prefix not in copies,
+               "incorrect prompt or prefix route")
+    prompt = _migration_import(view, tag, owners, prefill, decoder, initial)
+    _migration_pair(rows, prefill, source, width, initial, prompt)
+    copied = _migration_import(view, tag, owners, source, receiver, prefix)
+    violate_if(copied["at_ms"] < slow["start_ms"], "migration KV mirrored before SLOW")
+    _migration_prefix(m, tokens, copied)
     why = prefix_mismatch(call, view.parsed[tag])
     violate_if(why, "%s: %s" % (tag, why))
     cleaned = [close]
@@ -912,9 +1003,12 @@ def migration_cancel(view: RunView):
                    "the sequence on %s was never closed normally" % node)
         cleaned.append(sequence["closed_ms"])
     for node, export in view.exports_of(tag):
+        if export["at_ms"] <= close:
+            violate_if(export is not prompt and export is not copied, "unused migration export before close")
         release = view.devices[node].releases_by_export.get(export["export_id"])
         violate_if(release is None or release["cause"] not in ("ReleaseExport", "import"),
                    "an export on %s was never released explicitly" % node)
+        require(release["at_ms"] >= export["at_ms"], "release precedes export")
         cleaned.append(release["at_ms"])
     cleaned.extend(line["at_ms"] for _, line in view.imports_into(tag))
     violate_if(max(cleaned) > close + MIGRATION_CLEANUP_MS,
@@ -966,7 +1060,7 @@ def slow_prefill_ttft(view: RunView):
 def cancellation(view: RunView):
     closed = [c for c in view.calls if c["client_close_ms"] is not None]
     require(len(closed) >= 200, "only %d client closes" % len(closed))
-    during_transfer = 0
+    during_transfer = set()
     work_delays, close_delays, release_delays = [], [], []
     for call in closed:
         tag, close = call["id"], call["client_close_ms"]
@@ -984,14 +1078,18 @@ def cancellation(view: RunView):
                        "%s: work continued after sequence cleanup" % tag)
         for node, export in view.exports_of(tag):
             release = view.devices[node].releases_by_export.get(export["export_id"])
-            ends = [line["at_ms"] for _, line in view.imports_of_export(node, export)]
             violate_if(release is None, "%s: export on %s never released" % (tag, node))
             violate_if(release["cause"] not in ("ReleaseExport", "import"), "%s: invalid export release" % tag)
+            require(release["at_ms"] >= export["at_ms"], "release precedes export")
             release_delays.append(max(0, release["at_ms"] - close))
-            if export["at_ms"] <= close and (not ends or close <= max(ends)):
-                during_transfer += 1
-    require(during_transfer >= 40, "only %d closes fell during a transfer" % during_transfer)
-    return {"closes": len(closed), "during_transfer": during_transfer,
+            for receiver, line in view.imports_of_export(node, export):
+                if (view.devices[receiver].tags.get(line["tag_id"]) == tag
+                        and line["t_start_ms"] is not None and line["t_end_ms"] is not None
+                        and export["at_ms"] <= line["t_start_ms"] <= close < line["t_end_ms"]
+                        and close <= release["at_ms"]):
+                    during_transfer.add(tag)
+    require(len(during_transfer) >= 40, "only %d closes fell during a transfer" % len(during_transfer))
+    return {"closes": len(closed), "during_transfer": len(during_transfer),
             "cancel_work_max_ms": max(work_delays, default=None),
             "cancel_close_max_ms": max(close_delays, default=None),
             "cancel_release_max_ms": max(release_delays, default=None)}
@@ -1123,7 +1221,10 @@ def billing(view: RunView):
             violate_if(outcomes and row.get("outcome") not in outcomes,
                        "%s: outcome %r, expected %s" % (call["id"], row.get("outcome"), " or ".join(sorted(outcomes))))
         counted += 1
-    for capture in view.run["usage"]["reports"]:
+    reports = view.run["usage"]["reports"]
+    require({call["tenant"] for call in view.calls} <= {capture["tenant"] for capture in reports},
+            "usage report missing for a tenant")
+    for capture in reports:
         report = _json_capture(capture, "usage report")
         tenant, lo, hi = capture["tenant"], capture["from"], capture["to"]
         violate_if(report.get("tenant") != tenant or report.get("object") != "billing.usage", "usage report header")
@@ -1251,6 +1352,25 @@ def _doc(op):
     return doc if isinstance(doc, dict) else {}
 
 
+def _config_target(doc, target, label):
+    """Match a public serving document to the evaluator's requested config."""
+    for key in ("mode", "prefill", "decode"):
+        value = target.get(key)
+        violate_if(key not in doc or type(doc[key]) is not type(value) or doc[key] != value,
+                   "%s: %s differs from requested %r" % (label, key, value))
+    if doc.get("state") != "applied":
+        return
+    devices = doc.get("devices")
+    violate_if(not isinstance(devices, list) or len(devices) != len(ENGINE_NODES)
+               or any(not isinstance(d, dict) or d.get("node") not in ENGINE_NODES for d in devices)
+               or {d["node"] for d in devices} != set(ENGINE_NODES), "%s: incomplete serving devices" % label)
+    roles = [d.get("role") for d in devices]
+    counts = {"colocated": len(ENGINE_NODES)} if target["mode"] == "colocated" else {
+        "prefill": target["prefill"], "decode": target["decode"]}
+    violate_if(any(roles.count(role) != count for role, count in counts.items()),
+               "%s: roles %s differ from requested %s" % (label, roles, counts))
+
+
 def config_api(view: RunView):
     ops = view.run["config_ops"]
     by_label = defaultdict(list)
@@ -1282,13 +1402,16 @@ def config_api(view: RunView):
     versions_after = [doc.get("version") for at, doc in view.polls if max(op["ended_ms"] for op in invalid) < at]
     if versions_before and versions_after:
         violate_if(versions_after[0] != versions_before[-1], "invalid bodies changed the version")
-    previous = None
+    previous = 1
+    targets = {1: {"mode": "colocated"}}
+    changes = {}
     accepted = conflicts = 0
     apply_times, put_times = [], []
     puts = sorted(by_label.get("put", []) + by_label.get("noop", []) + by_label.get("concurrent", []), key=lambda o: o["sent_ms"])
     for op in puts:
         doc = _doc(op)
-        before = view.roles_at(op["sent_ms"])[0] if previous is None else previous
+        require(op.get("request_b64"), "missing serving-config PUT body")
+        target = decode_json(b64(op["request_b64"]))
         label = op["label"]
         if label.startswith("concurrent"):
             older = [d for at, d in view.polls if at <= op["sent_ms"]]
@@ -1305,18 +1428,38 @@ def config_api(view: RunView):
                 continue
         violate_if(op["status"] != 200, "%s answered %s" % (label, op["status"]))
         put_times.append(op["ended_ms"] - op["sent_ms"])
-        if label.startswith(("noop", "concurrent")):
+        if target == targets[previous]:
             # The concurrent PUT repeats the config being applied: after it applied, it is a no-op.
-            violate_if(doc.get("version") != before or doc.get("state") != "applied", "no-op PUT changed the version or state")
+            violate_if(doc.get("version") != previous or doc.get("state") != "applied", "no-op PUT changed the version or state")
+            _config_target(doc, target, label)
             continue
-        violate_if(before is not None and doc.get("version") != before + 1, "%s: version %s after %s" % (label, doc.get("version"), before))
-        violate_if(doc.get("state") not in ("applying", "applied"), "%s: state %s" % (label, doc.get("state")))
+        violate_if(type(doc.get("version")) is not int or doc["version"] != previous + 1,
+                   "%s: version %s after %s" % (label, doc.get("version"), previous))
+        violate_if(doc.get("state") != "applying", "%s: state %s" % (label, doc.get("state")))
+        for key in ("mode", "prefill", "decode"):
+            violate_if(key in doc and doc[key] != target.get(key), "%s: PUT returned a different %s" % (label, key))
         applied = view.applied_time(doc.get("version"))
-        violate_if(applied is None, "%s: version %s never applied" % (label, doc.get("version")))
+        violate_if(applied is None or applied < op["sent_ms"], "%s: version %s never applied after PUT" % (label, doc.get("version")))
         apply_times.append(max(0, applied - op["ended_ms"]))
         previous = doc.get("version")
+        targets[previous] = target
+        changes[previous] = op
         accepted += 1
-    require(accepted >= 3, "fewer than three accepted changes recorded")
+    for poll in polls:
+        doc = _doc(poll)
+        version = doc.get("version")
+        violate_if(type(version) is not int or version not in targets or doc.get("state") not in ("applying", "applied"),
+                   "GET returned unexpected version or state")
+        # A GET overlapping an accepted PUT may observe either version.
+        violate_if(any((v > version and put["ended_ms"] <= poll["sent_ms"])
+                       or (v <= version and put["sent_ms"] > poll["ended_ms"]) for v, put in changes.items()),
+                   "GET version %s is inconsistent with accepted changes" % version)
+        violate_if(doc["state"] == "applying" and poll["sent_ms"] >= view.applied_time(version),
+                   "GET reverted to applying for version %s" % version)
+        _config_target(doc, targets[version], "GET version %s" % version)
+    # One change establishes the initial disaggregated mode, then the online changes follow.
+    expected = 1 + len(WORKLOAD.PLANS["ratio"]["config_changes_ms"])
+    require(accepted == expected, "expected %d accepted changes, observed %d" % (expected, accepted))
     return {"accepted": accepted, "conflicts": conflicts, "invalid_probes": len(invalid),
             "config_get_max_ms": max(op["ended_ms"] - op["sent_ms"] for op in polls),
             "config_put_max_ms": max(put_times), "config_apply_max_ms": max(apply_times)}

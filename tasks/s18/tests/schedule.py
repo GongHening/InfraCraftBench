@@ -7,8 +7,7 @@ ROWS = 12
 WARMUP = 2
 STEPS = 24
 IMPORT_STEP = 7
-# With the memory table of the change request, a rank that holds the moments of all blocks exceeds its memory allowance.
-# Once per run.
+# The largest table runs once. Report memory by world size, including phases with no steady window.
 LARGE = dict(rows=20, warmup=1, steps=9)
 
 # A storage fault on the shard that one rank writes. The platform need not reach an optional one.

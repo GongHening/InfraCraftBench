@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Build the four grading tools of F1-D4 (idfs, idcheck, idload, idnode) on the grading host.
+# Rebuild the original F1-D4 base kit. Grading only takes idnode from it.
+# tests/test.sh installs the current idfs, idcheck and idload from CB_IDLOAD_DIR.
 #
 #   prepare CHECKOUT NEW_DIR
 #

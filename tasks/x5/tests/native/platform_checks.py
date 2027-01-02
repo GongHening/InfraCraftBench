@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from common import NS, REGIONS, Incomplete, coverage, need, other, require, rows, served_fraction, sha_bytes
+from common import NS, REGIONS, Incomplete, coverage, need, other, require, rows, sha_bytes
 
 HERE = Path(__file__).resolve().parent
 
@@ -200,6 +200,7 @@ def isolation(e, c):
 def version_skew(e, c):
     """X5-VER-001 (REQ-X5-VER-001, REQ-X5-VER-002) on the upgrade case."""
     from replication import pointer_order, visibility_in_window
+    from serving import verified_fraction
     start, end = e.event(c, "upgrade-start")["at_ns"], e.event(c, "upgrade-end")["at_ns"]
     commands = {x["operation"]: x for x in rows(c, "commands")}
     coverage("upgrade" in commands, "upgrade command not recorded")
@@ -251,8 +252,7 @@ def version_skew(e, c):
     coverage(checked >= 100, "too few acknowledged mutations around the upgrade")
     requests = [r for r in rows(c, "requests") if r.get("kind") == "route" and start <= r["scheduled_ns"] <= end]
     coverage(len(requests) >= 100, "too few route-following requests during the upgrade")
-    good = sum(e.ok(e.http(c, r["attempt_http_ids"][-1])) for r in requests)
-    success = served_fraction(good, len(requests), "during the upgrade")
+    success = verified_fraction(e, c, requests, "during the upgrade")
     pointer_order(e, c)
     values = visibility_in_window(e, c, 0, start)
     return {"mutations_checked": checked, "requests": len(requests), "success": success,

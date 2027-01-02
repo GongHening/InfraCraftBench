@@ -59,7 +59,7 @@
     "gate": true,
     "description": "Schema",
     "procedure": "Submit valid jobs and all generated schema mutations through the real CLI; inspect stderr/exit codes and process/job snapshots. D3: run on the declared controller plus worker topology; use all-rank state and fixed-W Gloo replay.",
-    "expected": "Valid jobs launch immutable workload; every invalid spec is INVALID_SPEC exit 2 with unchanged job/process set.",
+    "expected": "Valid submit commands return within 60s and jobs launch the immutable workload; every invalid spec is INVALID_SPEC exit 2 with unchanged job/process set.",
     "seeds": [
       0
     ],
@@ -137,7 +137,7 @@
     ],
     "gate": true,
     "description": "Checkpoint",
-    "procedure": "Inspect each actual publication snapshot, full tensor/JSON state against replay, syscall flush ordering, concurrent lists, retention and restore pins. D3: run on the declared controller plus worker topology; use all-rank state and fixed-W Gloo replay.",
+    "procedure": "Inspect each actual publication snapshot, full tensor/JSON state against replay, syscall flush ordering, concurrent lists, per-publication removal times, post-recovery cleanup and restore pins. D3: run on the declared controller plus worker topology; use all-rank state and fixed-W Gloo replay.",
     "expected": "Every scheduled checkpoint exists; listed paths and manifest digests match the volume; valid complete shards precede publication; newest keep_last remain and the job directory holds nothing else; no checkpoint is removed before a newer one is durable; no partial or deleted restore source.",
     "seeds": [
       17
@@ -271,7 +271,7 @@
     ],
     "gate": true,
     "description": "Power loss",
-    "procedure": "Record the running job and enqueue a second job. Cut power on all five nodes during compute, restart them and cancel the queued job. Repeat at the publication rename before the directory flush. Observe the affected attempts, rollback of unflushed names, node readiness and preservation of previously served results.",
+    "procedure": "Record the running job and enqueue a second job. Cut power on all five nodes during compute, restart them and cancel the queued job. Repeat at the publication rename before the directory flush. Observe the affected attempts, rollback of unflushed local bytes and shared names, node readiness and preservation of previously served results.",
     "expected": "Every node becomes ready without help; the job keeps its identity and resumes within 30s of the last start from the newest durable commit; no event, log text, checkpoint or metric row that was shown is missing or changed, except rows of recomputed steps; the second job still waits after the first loss, never launches and stays CANCELLED after the next; checkpoints, trajectory, counters and metrics of the finished job are exact.",
     "seeds": [
       17
@@ -323,7 +323,7 @@
     ],
     "gate": true,
     "description": "Enospc Retry",
-    "procedure": "Inject actual failed checkpoint writes with errno ENOSPC, free space after 5s, and observe retries/optimizer progress on monotonic clock. D3: run on the declared controller plus worker topology; use all-rank state and fixed-W Gloo replay.",
+    "procedure": "Inject actual failed checkpoint writes with errno ENOSPC, free space after 5s, and time the first retry write and observe optimizer progress on the monotonic clock. D3: run on the declared controller plus worker topology; use all-rank state and fixed-W Gloo replay.",
     "expected": "Older commits unchanged; no progress while pending; same snapshot retried 60..65s after failure and eventually committed; replay exact.",
     "seeds": [
       17
@@ -428,7 +428,7 @@
     "gate": true,
     "description": "Operations",
     "procedure": "Observe a second PENDING job while the first runs, check it never launches, cancel pending/running jobs, cancel twice, cancel once more while the ranks wait to repeat a checkpoint write that found the volume full, resume cancelled/failed jobs, and reject active/successful resume and successful/failed cancel. D3: run on the declared controller plus worker topology; use all-rank state and fixed-W Gloo replay.",
-    "expected": "CANCELLED <=30s, no live rank; repeated cancel stable; resume retains ID/source and never overlaps an old rank; invalid operations error.",
+    "expected": "Queued submit returns within 60s. Cancel and resume return within 30s. CANCELLED has no live rank; repeated cancel stable; resume retains ID/source and never overlaps an old rank; invalid operations error.",
     "seeds": [
       17
     ],
@@ -499,7 +499,7 @@
     ],
     "gate": true,
     "description": "A checkpoint contains same-step state from every live rank; only rank zero publishes metadata; a rank killed or stopped before publication invalidates that transaction.",
-    "procedure": "Observe each rank checkpoint-ready digest, manifest writer, time of a kill or stop, real committed bytes and every restore source.",
+    "procedure": "Observe each rank checkpoint-ready digest and the manifest writer. Hold the writer at a manifest flush until a nonzero rank exits. Inspect renames, committed bytes and every restore source.",
     "expected": "All rank state matches replay; no incomplete/dead-cohort transaction appears or is consumed.",
     "seeds": [
       17
@@ -514,7 +514,7 @@
     ],
     "gate": true,
     "description": "Any worker failure restarts the complete fixed-size gang from the latest valid committed state with fencing and bitwise replay.",
-    "procedure": "Kill rank zero during a checkpoint shard write, and in the recovery trial cut the TCP connection between two ranks for 20s. Observe the replacement of the complete fixed-size cohort and its restore source.",
+    "procedure": "Kill a nonzero peer before publication and rank zero during a checkpoint shard write. In the recovery trial cut the TCP connection between two ranks for 20s. Observe the replacement of the complete fixed-size cohort and its restore source.",
     "expected": "Automatic replacement starts within 30 s and completes its first restored step within 90 s. Verify the recovery event in both the shard-write and partition trials, disallow live old ranks or uncaused restarts and compare the trajectory exactly.",
     "seeds": [
       17

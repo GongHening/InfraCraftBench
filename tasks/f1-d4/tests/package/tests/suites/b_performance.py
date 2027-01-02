@@ -36,7 +36,7 @@ def _write_workload(ctx, measure):
     window = ctx.cal.get("fast_write_window_s", 120)
     warmup = ctx.cal.get("fast_load_warmup_s", 30)
     summary = tool_run(ctx, f"writes-{measure}", "WL-F1-W", slo=f"PUT={ctx.cal['p99_W_ms']}",
-                       window=window, warmup=warmup)
+                       window=window, warmup=warmup, verify_keys=True)
     sentinel.verify()
     with ctx.connect() as c:
         page = ok(ctx, c.scan(b"k", b"l", limit=16), "written workload range")
@@ -157,7 +157,8 @@ def _snapshot_evidence(ctx, replies, start, end, pre_index, target):
 def snapshot_latency(ctx):
     # The separate named load phase uses the same seed and value pool as
     # the following --no-load-phase invocation.
-    fill = tool_run(ctx, "snapshot-fill", "WL-F1-A", fill=True)
+    versions = ctx.out / "snapshot-fill.versions"
+    fill = tool_run(ctx, "snapshot-fill", "WL-F1-A", fill=True, load_versions=versions)
     ctx.check(fill["filled_keys"] == 1000000, "snapshot workload load phase was incomplete")
     _loaded_samples(ctx)
     pre_index = snapshot(ctx, 1000000, "premeasurement_snapshot")
@@ -165,7 +166,7 @@ def snapshot_latency(ctx):
     window = ctx.cal.get("fast_snapshot_window_s", ctx.cal["window_s"])
     bound = ctx.cal["p99_snp_ms"]
     args = load_args(ctx, "snapshot-load", "WL-F1-A", rate=ctx.cal["rate_A"], window=window,
-                     warmup=warmup, no_load=True, slo=f"PUT={bound}")
+                     warmup=warmup, no_load=True, slo=f"PUT={bound}", verify_keys=True, load_versions=versions)
     target = server_kw(ctx)
     path = Path(ctx.out) / "snapshot-window.json"
     path.unlink(missing_ok=True)

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from checks_ckpt import durable_order, manifests_exact, publication, retained, states_exact
-from checks_core import CANCEL_DRAIN_NS
+from checks_core import cancel_deadline
 from checks_ft import (controller_ready, crash_reports, exact_groups, fenced_transitions, history_survives,
                        launch_spacing, newest_restored, peers_aborted, restored_step_ns, started_once)
 from checks_obs import announced_attempts, audit_streams, committed_gauge, event_log, final_metrics
@@ -161,12 +161,10 @@ def cancelled_recovery(e, seed):
     answered, processes = need(first, "at_ns"), e.stage_processes(case)
     late = [p["pid"] for p in processes if need(p, "created_ns") > answered]
     require(not late, f"{case['id']}: stage processes {late} started after the cancel response")
+    ready_ns = 0
     if e.faults(case, "controller_kill"):
         history_survives(e, case)
-        answered = max(answered, controller_ready(e, case))
-    alive = [p["pid"] for p in processes if p.get("end_ns") is None]
-    require(not alive, f"{case['id']}: stage processes survived cancellation: {alive}")
-    drained = max(e.terminal(case)[1], *(p["end_ns"] for p in processes)) - answered
-    require(drained <= CANCEL_DRAIN_NS, f"{case['id']}: the cancelled job took {drained / NS:.1f} s to end")
+        ready_ns = controller_ready(e, case)
+    cancel_deadline(case, first, e.terminal(case)[1], processes, need(case, "status_history"), ready_ns=ready_ns)
     sound(e, case)
     return f"cancelled during recovery; {len(e.attempts(case))} attempts had processes and none started afterwards"

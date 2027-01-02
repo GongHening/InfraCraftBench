@@ -87,7 +87,7 @@ def build_image(work, submission, digest, grading, out, cpus):
                   IMAGE, "bash", "-ec",
                   'python3 -B /s8-go-wall.py\n'
                   '/tmp/s8-go/go env GOROOT\n'
-                  'PATH=/tmp/s8-go:$PATH exec bash ./build.sh']
+                  'PATH=/tmp/s8-go:$PATH exec ./build.sh']
     built = output_command(build_args, out / "build.log", timeout=BUILD_TIMEOUT_S)
     if built.returncode == 125:  # Docker did not start the container, so build.sh has not run yet.
         built = output_command(build_args, out / "build.log", timeout=BUILD_TIMEOUT_S)

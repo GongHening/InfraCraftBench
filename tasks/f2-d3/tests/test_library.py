@@ -8,10 +8,10 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-from staging import MODEL, SECOND, Judged, fake
+from staging import HERE, MODEL, SECOND, Judged, fake
 
 from native_grader import run
-from native_grader.context import TestFailure
+from native_grader.context import InfraError, TestFailure
 from native_grader.f2 import wire, workloads
 from native_grader.f2.context import InferenceContext
 from native_grader.simaccel import Device
@@ -110,6 +110,40 @@ class Verification(Judged):
 
 
 class Records(unittest.TestCase):
+    def test_code_windows_are_seeded_consecutive_and_repeatable(self):
+        # A byte tokenizer lets this exercise the complete generator without the native library.
+        encoder = SimpleNamespace(encode_chat=lambda messages: range(4 + len(messages[0]["content"].encode())))
+        rows = [dict(TIMESTAMP=str(i * i), ContextTokens=200 + i, GeneratedTokens=i + 1) for i in range(60)]
+
+        def schedule(seed, poisson):
+            ctx = fake(seed=seed, pkg=HERE.parent / "environment", cluster=SimpleNamespace(topology={"devices": [{}]}),
+                       oracle=SimpleNamespace(get=lambda model: encoder), body=lambda **fields: fields)
+            ctx.prompt = lambda tokens, **options: InferenceContext.prompt(ctx, tokens, **options)
+            load = workloads.Workloads(ctx)
+            load.trace = lambda name: rows
+            return load.schedule("CODE", .5, 0, 40, poisson=poisson)
+
+        for poisson in (False, True):
+            starts = set()
+            for seed in (1, 2, 3):
+                plan = schedule(seed, poisson)
+                self.assertEqual(plan, schedule(seed, poisson))
+                self.assertEqual(len(plan), 20)
+                self.assertEqual(plan[0][0] > 0, poisson)
+                self.assertTrue(all(a[0] < b[0] for a, b in zip(plan, plan[1:])))
+                start = plan[0][1]["max_tokens"] - 1
+                starts.add(start)
+                for (_, body, _, _), row in zip(plan, rows[start:]):
+                    messages = body["messages"]
+                    self.assertEqual(len(encoder.encode_chat(messages)), row["ContextTokens"])
+                    self.assertEqual(body["max_tokens"], row["GeneratedTokens"])
+                    self.assertEqual([m["role"] for m in messages], ["user"])
+                    self.assertRegex(messages[0]["content"], r"(#|//|--) [A-Za-z]+ ")
+            self.assertGreater(len(starts), 1)
+        del rows[10:]
+        with self.assertRaises(InfraError):
+            schedule(1, True)
+
     def test_accounting_and_logs_of_the_device(self):
         rows = [{"tag": tag, "device_ns": charged} for tag, charged in (("a", "5"), ("b", "6"), ("c", "7"))]
         pages = {0: {"tag": rows[:2], "next_tag_id": "2", "tags_total": "3"},

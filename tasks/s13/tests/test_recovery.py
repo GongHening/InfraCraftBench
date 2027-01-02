@@ -61,6 +61,7 @@ def observe(plan="canary-rollback", lost=()):
         if call["case"].startswith("cut-"):
             call["finished_ms"] = KILL + 5
     sessions, responses, ledger, bodies = {}, {}, {}, {}
+    admitted = {}
     confirmed, crashed = set(), False  # Sessions with a completed call.
     for call in sorted(calls, key=lambda c: c["started_ms"]):
         at, tag, unit = call["started_ms"], call["request_id"], (call["tenant"], call["key"])
@@ -79,6 +80,7 @@ def observe(plan="canary-rollback", lost=()):
                 id=tag, status=409, sent_ms=at + 1, ended_ms=at + 19, response_headers={"x-halyard-definite": "true"},
                 body_gzip_b64=b64encode(gzip.compress(canonical({"error": {"code": "idempotency_conflict"}}))).decode()))
             continue
+        admitted.setdefault(unit, EPOCH + at + 1)
         ended = at >= ACCEPTED
         weight = max((sent, value) for sent, value in WEIGHTS.values() if sent < at)[1]
         if "weight" in lost and crashed and at < WEIGHTS["new"][0]:
@@ -110,7 +112,7 @@ def observe(plan="canary-rollback", lost=()):
                 responses[unit] = release, raw, kind
             if not cut:
                 row = ledger.setdefault(unit, dict(tenant=unit[0], unit_key=unit[1], unit_id=2 ** 54 + len(ledger),
-                                                   admitted_ms=EPOCH + at + 1, requests=1))
+                                                   admitted_ms=admitted[unit], requests=1))
                 row.update(release=release, adapter=adapter, template=served["template"], prompt_tokens=PROMPT,
                            completion_tokens=tokens)
         adapter = v.catalog.adapter_for(release) if call["model"].endswith(":support") else None
@@ -119,8 +121,14 @@ def observe(plan="canary-rollback", lost=()):
         if replay:
             headers["x-halyard-replay"] = "true"
         interrupted = call["abort_after_events"] or call["case"].startswith("cut-")
-        call["sdk_result"] = json.dumps(dict(result="error" if interrupted else "ok"))
+        result = dict(result="error" if interrupted else "ok")
+        if call["abort_after_events"]:
+            result["code"] = "cancelled"
+        call["sdk_result"] = json.dumps(result)
         v.legs[call["id"]].append(dict(id=tag, status=200, sent_ms=at + 1, ended_ms=call["finished_ms"] - 1,
+                                       first_event_ms=at + 2 if call["body"]["stream"] else None,
+                                       client_closed=bool(call["abort_after_events"]),
+                                       request_body_b64=b64encode(canonical(call["body"])).decode(),
                                        response_headers=headers, body_gzip_b64=b64encode(gzip.compress(raw)).decode()))
     run["calls"] = calls
 
@@ -286,6 +294,36 @@ class RecoveryTests(unittest.TestCase):
         self.assertVerdict(router_recovery, lambda v: v.final(case(v, "cut-4"))["response_headers"].update({"x-halyard-release": V1}),
                            "FAIL", "had begun with")
 
+    def test_first_event_and_connection_must_bracket_the_kill(self):
+        def mutate(name, **fields):
+            return lambda v: v.final(case(v, name)).update(fields)
+
+        for change in (mutate("cut-0", first_event_ms=None), mutate("cut-0", first_event_ms=KILL+1),
+                       mutate("cut-1", ended_ms=KILL-5), mutate("cut-2", status=502),
+                       lambda v: capture(v, case(v, "cut-3"), b"data: {"),
+                       lambda v: capture(v, case(v, "cut-0"), captured(v, case(v, "cut-0")).replace(
+                           b"simtok-v0", b"wrong-tokenizer")),
+                       lambda v: v.legs[case(v, "cut-4")["id"]].clear()):
+            with self.subTest(change):
+                self.assertNotEqual(self.verdict(router_recovery, change)[0], "PASS")
+
+    def test_cancellations_need_ingress_and_adapter_evidence(self):
+        def ignored(v):
+            case(v, "aborted-0")["sdk_result"] = '{"result":"ok"}'
+
+        def missing_close(v):
+            v.final(case(v, "aborted-1"))["client_closed"] = False
+
+        def too_early(v):
+            call = case(v, "aborted-0")
+            raw = captured(v, call)
+            capture(v, call, raw[:raw.rindex(b'"content"')])
+
+        for predicate in (router_recovery, usage_recovery):
+            for change in (ignored, missing_close, too_early):
+                with self.subTest(check=predicate.__name__, change=change.__name__):
+                    self.assertNotEqual(self.verdict(predicate, change)[0], "PASS")
+
     def test_another_body_under_the_key_of_an_open_call(self):
         def executed(v):
             call = case(v, "conflict-aborted")
@@ -340,6 +378,7 @@ class RecoveryTests(unittest.TestCase):
                 (both("last", template="hy-chat/1"), "FAIL", "attributed to"),
                 (lambda v: v.final(case(v, "last"))["response_headers"].pop("x-halyard-release"), "FAIL", "canonical release"),
                 (both("last", admitted_ms=EPOCH), "FAIL", "admitted_ms"),
+                (both("cut-0", admitted_ms=EPOCH + STARTS["rec-restored"] + 1101), "FAIL", "admitted_ms"),
                 (lambda v: row(v, "last").update(unit_id=1), "FAIL", "differs between"),
                 (twice, "FAIL", "2 records"), (unknown, "FAIL", "not requested"),
                 (lambda v: v.run["record_queries"][0].update(status=0, body=None), "FAIL", "status 0"),
@@ -405,6 +444,48 @@ class RecoveryTests(unittest.TestCase):
 
         self.assertVerdict(rollout_recovery, unharmed, "INCONCLUSIVE", "no engine was killed")
         self.assertVerdict(rollout_recovery, lambda v: (unharmed(v), endless(v)), "FAIL", "was not finalized")
+
+    def test_queued_before_grace_and_admitted_afterwards(self):
+        def queued(v):
+            call = late(v)
+            call["started_ms"] = ACCEPTED + 100
+            v.final(call)["response_headers"]["x-halyard-release"] = V1
+
+        self.assertVerdict(rollout_recovery, queued, "FAIL", "after the transition")
+
+    def test_fast_terminal_and_live_transition_are_distinct(self):
+        def early(v):
+            # A fast dual-resident implementation finished before either kill.
+            for name in ("r1", "r2"):
+                v.loads[name][2:] = []
+                v.loads[name].insert(1, dict(event="load_end", release=V2, at_ms=0, epoch=1))
+            status = exchange(v, "rec-status")
+            status[0].update(sent_ms=133600, ended_ms=133610, status=200, response_body=status[-1]["response_body"])
+            status[1]["response_body"] = status[-1]["response_body"]
+
+        def pending(v):
+            v.loads["r2"][1]["at_ms"] = 135000
+            v.loads["r2"][2]["at_ms"] = 135100
+
+        def between(v):
+            pending(v)
+            v.loads["r2"][1]["at_ms"] = 134100
+            exchange(v, "rec-status")[1].update(status=503)
+
+        for change, expected in ((early, ("terminal", "terminal")), (pending, ("pending", "pending")),
+                                 (between, ("pending", "unobserved"))):
+            status, info = self.verdict(rollout_recovery, change)
+            self.assertEqual(status, "PASS", info)
+            self.assertEqual((info["controller_phase"], info["engine_phase"]), expected)
+
+    def test_transition_holds_the_leaving_release_with_streams(self):
+        for plan in ENDING:
+            calls = [c for c in self.runs[plan].run["calls"] if c["phase"] == "rec-transition"]
+            self.assertEqual(len(calls), 76)
+            draining = [c for c in calls if c["offset_ms"] < 3000 and c["body"]["stream"]
+                        and c["body"]["max_tokens"] >= 1200]
+            self.assertEqual({c["sdk"] for c in draining}, {"typescript", "python"})
+            self.assertTrue(all(self.runs[plan].served(c)[0] == V1 for c in draining))
 
     def test_only_calls_on_the_killed_engine_are_exempt(self):
         kill = 134200

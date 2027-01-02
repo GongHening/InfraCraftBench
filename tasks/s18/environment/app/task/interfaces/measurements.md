@@ -57,6 +57,15 @@ its processes to `/shared/osprey/ckpt` begins or ends more than 50 ms after the
 first process of the successor started. The same limit applies to the manifest
 renames of an attempt.
 
+In `commit_crash`, the step directory must be durable before the first
+successor process starts. The evaluator requests the resize as soon as the
+second attempt appears. A resize of a running step cannot demonstrate a
+stop before the first step. When the request overlaps the first step's start
+or the sync falls inside the kernel's process-start clock tick, the evaluator
+may repeat the case once under the original watchdog to resolve the affected
+observation. The original performance sample and any failures stand. An
+unresolved observation stays inconclusive.
+
 The evaluator kills an agent only after `status` named a process that listens on
 the `agent_port`. The replacement time runs from the kill to the start of the
 first `status` command that reports a ready node with another live process on
@@ -98,7 +107,9 @@ a window, with W the world size of the window's attempt: steady
 sample. Hard bound on every node in every case: `memory.peak <= 4294967296` and
 no `oom_kill`. At 2^12 rows the constant dominates these limits. The large-state
 run applies them to a state of 276.5 MiB per float32 copy, sharded over 6 and
-then 4 ranks.
+then 4 ranks. The 4-rank segment has at most four steps and thus no steady
+window. The save, restore and hard limits still apply. Cgroup totals measure
+memory consumption and cannot identify the tensors contributing to it.
 
 ## Restore read volume and parity
 
@@ -110,7 +121,9 @@ For v3, count parity I/O and all validation or reconstruction buffers in the
 same windows and memory limits. The single-host profile checks actual parity
 reads on restore and fsync before manifest publication at the grader's FUSE
 mount. The grader checks delivery of each scheduled per-worker fault, including
-the end of each hold. Restore holds require at least one participating reader. A
+the end of each hold. Restore holds require at least one participating reader
+on the controller or a worker. Only successful reads of the restored checkpoint
+between the rank kill and the successor's first completed step count. A
 fault that `faults/plans.json` marks as optional depends on how the platform
 does its I/O and need not occur. A check without its required storage
 observations does not pass. Use ordinary file I/O and explicit file and

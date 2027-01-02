@@ -36,6 +36,7 @@ type billingEvent struct {
 
 type billableRequest struct {
 	admission
+	order     int // Journal order breaks ties within one admission second, also after replay.
 	prompt    int64
 	delivered int64
 }
@@ -86,7 +87,7 @@ func (u *adapterUsage) replay() error {
 
 func (u *adapterUsage) apply(event billingEvent) {
 	if a := event.Admission; a != nil {
-		u.requests[a.ID] = &billableRequest{admission: *a}
+		u.requests[a.ID] = &billableRequest{admission: *a, order: len(u.requests)}
 		return
 	}
 	if request := u.requests[event.ID]; request != nil && event.Delivered > request.delivered {
@@ -151,16 +152,16 @@ type tokenCount struct {
 }
 
 // report lists the usage of the units whose first request was admitted in [from, to). The requests of a tenant with the
-// same key within an hour are one unit, which counts as its longest answer.
+// same key within an hour are one unit. Bill its longest answer to the first version that delivered content.
 func (u *adapterUsage) report(tenant string, from, to int64, sampled []tokenCount) []*adapterUsageRow {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	type unit struct {
-		Key     string
-		Time    int64
-		Release string
+		key string
+		at  int64
 	}
-	best := make(map[unit]*billableRequest)
+	charged := make(map[unit]*adapterUsageRow)
+	longest := make(map[unit]int64)
 	rows := make(map[string]*adapterUsageRow)
 	ensure := func(a boundAdapter) *adapterUsageRow {
 		row := rows[a.Release]
@@ -176,7 +177,12 @@ func (u *adapterUsage) report(tenant string, from, to int64, sampled []tokenCoun
 			requests = append(requests, request)
 		}
 	}
-	sort.Slice(requests, func(i, j int) bool { return requests[i].At < requests[j].At })
+	sort.Slice(requests, func(i, j int) bool {
+		if requests[i].At == requests[j].At {
+			return requests[i].order < requests[j].order
+		}
+		return requests[i].At < requests[j].At
+	})
 	admitted := make(map[string]int64)
 	inWindow := make(map[string]*billableRequest)
 	for _, request := range requests {
@@ -192,16 +198,17 @@ func (u *adapterUsage) report(tenant string, from, to int64, sampled []tokenCoun
 		if request.delivered == 0 {
 			continue
 		}
-		key := unit{request.Key, at, request.Adapter.Release}
-		if old := best[key]; old == nil || request.delivered > old.delivered {
-			best[key] = request
+		key := unit{request.Key, at}
+		if charged[key] == nil {
+			row := ensure(request.Adapter)
+			row.Requests++
+			row.PromptTokens += request.prompt
+			charged[key] = row
 		}
-	}
-	for _, request := range best {
-		row := ensure(request.Adapter)
-		row.Requests++
-		row.PromptTokens += request.prompt
-		row.CompletionTokens += request.delivered
+		if request.delivered > longest[key] {
+			charged[key].CompletionTokens += request.delivered - longest[key]
+			longest[key] = request.delivered
+		}
 	}
 	for _, count := range sampled {
 		if request := inWindow[count.ID]; request != nil && request.Adapter.Release == count.Release {

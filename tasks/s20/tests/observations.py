@@ -13,22 +13,26 @@ import struct
 import threading
 import time
 
-from frames import parse_wsb2, query_sids
+from frames import damage_crc, parse_wsb2, query_sids
 from topology import UID, sha, write
 
 STREAMS = ("lifecycle", "audit", "exec", "tamper", "scrapes", "proxy", "resources", "writes", "commits", "probes")
 
 
-def http(address, method, path, body=None, timeout=1):
+def http(address, method, path, body=None, timeout=1, *, publication=None):
     """Status 0 stands for no response: refused, reset, malformed or later than the timeout."""
     conn = http_client.HTTPConnection(*address, timeout=timeout)
     try:
         conn.request(method, path, body=body)
+        if publication is not None:
+            publication["sent_ns"] = time.monotonic_ns()
         response = conn.getresponse()
         return response.status, {k.lower(): v for k, v in response.getheaders()}, response.read(16 << 20)
     except (OSError, http_client.HTTPException):
         return 0, {}, b""
     finally:
+        if publication is not None:
+            publication["finished_ns"] = time.monotonic_ns()
         conn.close()
 
 
@@ -196,6 +200,7 @@ class Proxy:
     def __init__(self, topology, obs, gateway):
         self.t, self.obs = topology, obs
         self.impairments = None
+        self.crc_fault = None
         self.slow_path = None  # the fault that holds every sample response of its workers
         self.inject_previous = obs.spec["kind"] == "revision"
         self.replaced = set()
@@ -225,14 +230,30 @@ class Proxy:
         if status != 200 or headers.get("x-wren-plan") != params["base"] or body == current:
             return None
         try:
-            parse_wsb2(body, sids)
+            rows = parse_wsb2(body, sids)
         except Exception:
             return None
         with self.replacement_lock:
             if node in self.replaced or not self.inject_previous:
                 return None
             self.replaced.add(node)
-        return headers, body
+        return headers, body, hashlib.sha256(b"".join(rows)).hexdigest()
+
+    def corrupt_once(self, fault, node, plan, sids, body):
+        if fault is None or node != fault["node"] or plan != fault["plan"]:
+            return None
+        target = next((i for i, sid in enumerate(sids) if sid in fault["sids"]), None)
+        if target is None:
+            return None
+        try:
+            parse_wsb2(body, sids)
+        except Exception:
+            return None  # Do not relabel an invalid worker response as an injected fault.
+        with self.replacement_lock:
+            if fault is not self.crc_fault or fault["effect"] in self.replaced:
+                return None
+            self.replaced.add(fault["effect"])
+        return damage_crc(body, target, fault["effect"])
 
     def handler(self, worker):
         proxy = self
@@ -330,7 +351,7 @@ class Proxy:
                     sids = query_sids(self.path)
                 except Exception:
                     sids = []
-                option, slow = proxy.impairments, proxy.slow_path
+                option, slow, crc = proxy.impairments, proxy.slow_path, proxy.crc_fault
                 selected = None
                 if option:
                     key = f"{proxy.obs.spec['seed']}:{node}:{worker}:{self.path}".encode()
@@ -342,9 +363,11 @@ class Proxy:
                             break
                 impairment = None
                 status, length, complete, records = 0, 0, False, 0
-                wire_plan, token_digest, send_ns = None, None, None
+                wire_plan = token_digest = headers_ns = send_ns = fault_ns = fault_body = None
+                held_ns = 0
                 try:
                     if selected == "reset":
+                        fault_ns = time.monotonic_ns()
                         self.connection.shutdown(socket.SHUT_RDWR)
                         impairment = "reset"
                         return
@@ -353,7 +376,7 @@ class Proxy:
                         stale = proxy.old_response(node, worker, self.path, sids, body)
                         if stale is not None:
                             impairment = "previous_plan"
-                            headers, body = stale
+                            headers, body, token_digest = stale
                         wire_plan = headers.get("x-wren-plan")
                     hold = 0
                     if selected == "delay":
@@ -361,41 +384,53 @@ class Proxy:
                     elif slow and worker in slow["nodes"]:
                         hold, impairment = slow["hold_s"], "slow_path"
                     if hold:
+                        fault_ns = time.monotonic_ns()
                         time.sleep(hold)
+                        held_ns = time.monotonic_ns() - fault_ns
                     if self.abandoned(node, source, dest):
-                        if impairment == "previous_plan":
-                            with proxy.replacement_lock:
-                                proxy.replaced.discard(node)  # The trainer still has to meet the old response.
                         return
                     if status == 0:
                         self.send_error(502)
                         return
+                    if crc and status == 200:
+                        damaged = proxy.corrupt_once(crc, node, wire_plan, sids, body)
+                        if damaged is not None:
+                            impairment, body = crc["effect"], damaged
+                            fault_body = proxy.obs.store(f"probes/{impairment}-{start}.wsb2", body)
+                    # A loader may close and retry as soon as it sees the plan header. Record the
+                    # start of that write only if the header block was successfully sent.
+                    writing_headers = time.monotonic_ns()
                     expected = self.response_headers(status, headers, body)
+                    headers_ns = writing_headers
                     sent = body[:len(body) // 2] if selected == "truncate" else body
                     send_ns = time.monotonic_ns()
                     self.wfile.write(sent)
                     length = len(sent)
                     if length < len(body):
-                        impairment = "truncate"
+                        impairment, fault_ns = "truncate", send_ns
                     complete = length == expected and impairment != "truncate"
-                    if complete and status == 200:
+                    if complete and status == 200 and impairment != "previous_plan":
                         try:
                             rows = parse_wsb2(body, sids)
                             records = len(rows)
                             if proxy.obs.spec["kind"] == "revision":
                                 token_digest = hashlib.sha256(b"".join(rows)).hexdigest()
-                                # The loader cannot validate the response for the requested plan.
-                                if impairment == "previous_plan":
-                                    records = 0
                         except Exception:
                             records = 0
                 except (OSError, ValueError):
                     pass
                 finally:
+                    if impairment == "previous_plan" and headers_ns is None:
+                        with proxy.replacement_lock:
+                            proxy.replaced.discard(node)  # A later fetch must still meet the old plan.
+                    if fault_body is not None and not complete:
+                        with proxy.replacement_lock:
+                            proxy.replaced.discard(impairment)
                     proxy.obs.add("proxy", start_ns=start, end_ns=time.monotonic_ns(), trainer_node=node, pid=pid,
                                   worker=worker, path=self.path, sids=sids, status=status, bytes=length,
                                   complete=complete, records=records, impairment=impairment,
-                                  wire_plan=wire_plan, token_digest=token_digest, send_ns=send_ns)
+                                  wire_plan=wire_plan, token_digest=token_digest, headers_ns=headers_ns, send_ns=send_ns,
+                                  fault_ns=fault_ns, held_ns=held_ns, fault_body=fault_body)
 
         return Relay
 

@@ -112,13 +112,21 @@ def make_cases(d):
         rid = "selftest-dup-" + uuid.uuid4().hex[:8]
         long_body = base_body(max_tokens=400, stream=True,
                               messages=[{"role": "user", "content": "x1" * 1500}])
-        holder = {}
-        worker = threading.Thread(target=lambda: holder.update(r=d.chat(long_body, headers={"X-Fennel-Request-Id": rid})))
+        # Race two equally long calls. Either can reach the gateway first.
+        ready = threading.Barrier(2)
+        replies = []
+
+        def send():
+            ready.wait(timeout=10)
+            replies.append(d.chat(long_body, headers={"X-Fennel-Request-Id": rid}))
+
+        worker = threading.Thread(target=send)
         worker.start()
-        time.sleep(0.5)
-        status, headers, raw = d.chat(base_body(), headers={"X-Fennel-Request-Id": rid})
+        send()
         worker.join(120)
-        assert status == 409 and headers.get("X-Fennel-Definite") == "true"
+        assert sorted(r[0] for r in replies) == [200, 409]
+        _, headers, raw = next(r for r in replies if r[0] == 409)
+        assert headers.get("X-Fennel-Definite") == "true"
         assert json.loads(raw)["error"]["code"] == "request_in_progress"
 
     def serving_config():

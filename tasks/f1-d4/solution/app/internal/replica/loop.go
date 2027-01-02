@@ -174,11 +174,24 @@ func (n *Node) ready() {
 	for _, rs := range rd.ReadStates {
 		n.readState(rs)
 	}
-	if rd.Commit > n.applyHanded {
+	spare := n.r.Soft().Role == raft.RoleSpare
+	advanced := rd.Commit > n.applyHanded
+	if advanced && spare && n.pub.Role == raft.RoleSpare {
+		// Retain a catch-up prefix in the WAL. We can evict its durable
+		// entries from the Raft cache and replay them once, on admission.
+		// Do not advance the externally reported applied index yet.
+		n.applyHanded = rd.Commit
+		n.r.AppliedTo(rd.Commit)
+	} else if advanced {
 		if ents := n.r.CommittedEntries(n.applyHanded+1, rd.Commit); len(ents) > 0 {
 			n.enqueueApply(applyTask{ents: ents})
 			n.applyHanded = ents[len(ents)-1].Index
 		}
+	}
+	if spare && (n.pub.Role != raft.RoleSpare || rd.Reset != nil || advanced) {
+		// An in-flight snapshot can arrive after a removal notification,
+		// including when this node never caught up to the original add.
+		n.enqueueApply(applyTask{retire: true})
 	}
 	n.publish()
 	n.checkCommitWaits()
@@ -279,7 +292,7 @@ func (n *Node) propose(ps []*proposal) {
 		return
 	}
 	if room == raftlog.RoomFull || !n.r.CanPersist() {
-		n.failAll(ps, Outcome{Kind: NoSpace})
+		n.refuseWrites(ps)
 		return
 	}
 	ents := make([]raft.Entry, len(ps))
@@ -303,6 +316,63 @@ func (n *Node) propose(ps []*proposal) {
 		}
 	}
 	n.mu.Unlock()
+}
+
+// A full log prevents new writes, but a session retry may already have
+// executed. Confirm leadership and the committed prefix, then consult the
+// session table on its owner goroutine without appending another command.
+func (n *Node) refuseWrites(ps []*proposal) {
+	type retry struct {
+		p           *proposal
+		client, seq uint64
+	}
+	var retries []retry
+	for _, p := range ps {
+		if p.done == nil {
+			continue
+		}
+		c, ok := decodeCommand(p.data)
+		if !ok || !c.session {
+			p.done(Outcome{Kind: NoSpace})
+			continue
+		}
+		retries = append(retries, retry{p, c.clientID, c.seq})
+	}
+	if len(retries) == 0 {
+		return
+	}
+	// A previous uncommitted attempt can still take effect. Do not give
+	// a definite rejection for that sequence until its outcome is known.
+	pending := map[[2]uint64]bool{}
+	n.r.AnyPending(func(e raft.Entry) bool {
+		if e.Type == raft.EntryNormal {
+			if c, ok := decodeCommand(e.Data); ok && c.session {
+				pending[[2]uint64{c.clientID, c.seq}] = true
+			}
+		}
+		return false
+	})
+	view := ReadView{node: n, term: n.pub.Term}
+	n.read(&readReq{deadline: retries[0].p.deadline, done: func(o Outcome) {
+		if o.Kind != Done {
+			for _, r := range retries {
+				r.p.done(o)
+			}
+			return
+		}
+		n.enqueueApply(applyTask{lookup: func() {
+			for _, r := range retries {
+				res, repeated := n.fsm.sess.m[r.client].repeat(r.seq)
+				switch {
+				case !view.Valid() || (!repeated && pending[[2]uint64{r.client, r.seq}]):
+					res = Outcome{Kind: Timeout}
+				case !repeated:
+					res = Outcome{Kind: NoSpace}
+				}
+				r.p.done(res)
+			}
+		}})
+	}})
 }
 
 // waitForLog distinguishes transient pressure from a volume refusal.

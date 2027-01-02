@@ -69,7 +69,7 @@ class Recorder:
     def request(self,kind,purpose,tenant,method,path,body=None,*,headers=None,credential=None,
                 endpoint=None,op_id=None,key=None,rid=None,doc=None,special=None,query=None,
                 session=None,scheduled=None,extra=None,fault=None,retries=0,omit_body=False,
-                final_retry_endpoint=None):
+                final_retry_endpoint=None, ingress=None):
         op_id=op_id or uuid.uuid4().hex
         rid=rid or str(uuid.uuid4())
         key=key or str(uuid.uuid4())
@@ -100,7 +100,7 @@ class Recorder:
             if final_retry_endpoint and number == retries + 1 and result is not None and result[0] is None:
                 target = final_retry_endpoint
             meta=dict(id=ident,op=op_id,attempt=number,endpoint=target,credential=credential,method=method,target=path)
-            context=dict(meta=meta,omit_body=omit_body,fault=fault if number==1 else None)
+            context=dict(meta=meta,omit_body=omit_body,fault=fault if number==1 else None,ingress=ingress)
             done=threading.Event()
             with self.lock:
                 self.pending[ident]=(context,done)
@@ -165,6 +165,8 @@ class Proxy(BaseHTTPRequestHandler):
         record.update(req_b64=None if context["omit_body"] else encoded(data),req_headers=fields,req_sha256=hashlib.sha256(data).hexdigest(),
                       resp_headers={},resp_b64=None,status=None,head_ns=None,sse=None,sut_status=None,sut_complete=False,
                       outcome="transport_error",start_ns=time.monotonic_ns())
+        if context.get("ingress") is not None:
+            context["ingress"].set()
         content=bytearray()
         address=urlsplit("http://"+record["endpoint"])
         upstream=HTTPConnection(address.hostname,address.port,timeout=60)

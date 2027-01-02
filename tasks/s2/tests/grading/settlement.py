@@ -1,6 +1,7 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 """Units whose charges are known exactly: shared keys, an outage of billing, and the ledger of the running release."""
 import base64
+from bisect import bisect_left
 from collections import Counter, defaultdict
 import json
 
@@ -22,6 +23,38 @@ def usage_report(query):
     assert body["object"] == "billing.usage" and body["tenant"] == query["tenant"], "usage report shape/tenant"
     assert (body["from"], body["to"], body["group_by"]) == (query["from"], query["to"], "model"), "usage report period/grouping"
     return body
+
+
+def redeliveries(run, outage=None):
+    """Every unconfirmed write is followed by an identical send within 15 seconds, even across restarts."""
+    bodies = defaultdict(list)
+    for attempt in run["settlement_attempts"]:
+        bodies[attempt["request_body"]].append(attempt)
+    suppressed, refused, confirmed = set(), set(), set()
+    for raw, attempts in bodies.items():
+        charge = json.loads(raw)
+        tenant, key = charge["tenant"], charge["key"]
+        if (tenant in OUTAGE["tenants"]) != (outage is not None):
+            continue
+        attempts.sort(key=lambda row: row["sent_ms"])
+        sent = [row["sent_ms"] for row in attempts]
+        for i, row in enumerate(attempts):
+            if row["status"] == 200 and not row["ack_suppressed"]:
+                confirmed.add((tenant, key))
+                continue
+            if row["ack_suppressed"]:
+                suppressed.add(tenant)
+            if row["refused"]:
+                refused.add((tenant, key))
+            end = row["ended_ms"]
+            next_send = bisect_left(sent, end, lo=i+1)
+            assert next_send < len(sent) and sent[next_send] <= end + 15000, \
+                f"unconfirmed usage of {tenant}/{key} was not resent unchanged within 15 s"
+    if outage is None:
+        require({"bench", "acme"} <= suppressed, "billing acknowledgments were not withheld")
+    else:
+        assert outage & refused, "no usage sent for the outage units during the outage"
+        assert outage <= confirmed, "outage units lack a confirmed settlement"
 
 
 def by_case(view, phase):
@@ -167,6 +200,7 @@ def outage(view):
             and completed + 5000 <= kills[0]["started_ms"] and kills[-1]["ended_ms"] <= down["ended_ms"]
             and completed + 15000 <= down["ended_ms"], "gateway kills outside the billing outage")
     assert down["refused"] > 0, "no usage sent while billing was unreachable"
+    redeliveries(view.run, {(call["tenant"], call["key"]) for call in calls})
     for call in calls:
         replay = replays[call["key"]]
         assert view.useful(replay) and view.result(replay)["value"] == view.result(call)["value"], \

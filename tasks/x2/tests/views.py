@@ -162,6 +162,7 @@ class ViewHistory:
 
     def follow_up(self):
         need(self.completed == 2, "the views were not probed after the rebuild")
+        purge = self.w.after_purge("view:seed", 2)
         q = self.challenge()
         self.compare("upgraded",q)
         self.send("replay-new","new",q,repeat="pin-2")
@@ -169,7 +170,7 @@ class ViewHistory:
         self.send("removed","old",q,repeat="volatile",error="REPLAY_EXPIRED")
         self.send("still-full","old",q,opening=True,error="VIEW_LIMIT")
         self.w.admin("ledger","view-ledger")
-        return self.reduce(3)
+        return dict(self.reduce(3), purge=purge)
 
     def compare(self, phase, q):
         for scope in ("old","new","live2"):

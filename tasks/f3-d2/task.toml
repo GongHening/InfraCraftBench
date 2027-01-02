@@ -8,7 +8,7 @@ kind = "ladder"
 depth = 2
 
 [verifier]
-profile = "single-host-v4"
+profile = "single-host-v5"
 performance = "none"
 
 [environment]

@@ -1,7 +1,7 @@
 {
   "simaccel.md": {
     "source": "tasks/f2-d2/environment/task/interfaces/simaccel.md",
-    "sha256": "02f9274058d8a4b55e052251de63ee74a10ed2cbfa869b260e1e560071fc5b78"
+    "sha256": "f56b301350972f7efd3f93c766e23c0e7b3040e8ce0694310e026e8ac0ea9d6e"
   },
   "simaccel.proto": {
     "source": "tasks/f2-d2/environment/task/interfaces/simaccel.proto",

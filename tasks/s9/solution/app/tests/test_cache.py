@@ -1,6 +1,7 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 """The cache volume of a node across restarts, without a network. A restart is a second Cache on the same directory."""
 import hashlib
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -13,6 +14,10 @@ sys.path[:0] = [str(APP / "bramble"), str(APP / "loader")]
 
 from bramble_loader.manifest import CHUNK, manifest
 from cache import Cache, size_under
+from common import ApiError
+from controller import Controller
+from node import Node
+from transfer import Transfer
 
 FULL, TAIL = b"f" * CHUNK, b"tail"
 
@@ -72,6 +77,27 @@ class CacheTest(unittest.TestCase):
         self.assertEqual((self.dir / "releases" / root / "a").read_bytes(), FULL + FULL + TAIL)
         self.assertEqual(self.cache.releases[root].bytes, 3 * CHUNK + len(TAIL))
 
+    def test_resume_repairs_repeated_chunk_from_either_surviving_copy(self):
+        content, _ = release("v1", a=[TAIL], b=[TAIL])
+        root = self.download(content, {})
+        key = digest(TAIL)
+        for survivor in ("a", "b", None):
+            with self.subTest(survivor=survivor):
+                for name in ("a", "b"):
+                    self.cache.write(root, [(name, 0, len(TAIL))], TAIL if name == survivor else b"tall")
+                self.restart()
+                transfer = Transfer(self.node(), root)
+                self.assertTrue(transfer.stage(content))
+                with patch.object(transfer, "source", return_value=None) as source:
+                    transfer.attempt(key)
+                if survivor:
+                    source.assert_not_called()
+                    transfer.cache.seal(root)
+                    self.assertEqual(transfer.cache.releases[root].bytes, 2 * len(TAIL))
+                else:
+                    source.assert_called_once_with(key)
+                    self.assertIsNone(transfer.cache.read(key))
+
     def test_damaged_copy_is_not_used_while_another_one_is(self):
         root = self.publish(*release("v1", a=[TAIL]))
         path = self.dir / "releases" / root / "a"
@@ -124,6 +150,69 @@ class CacheTest(unittest.TestCase):
         self.restart()
         self.assertEqual(list(self.cache.releases), [good])
         self.assertFalse(path.parent.exists())
+
+    def node(self):
+        return Node({"cache_dir": str(self.dir), "capacity_bytes": 2**30, "controller_url": "",
+                     "origin_url": "", "peers": {}, "id": "n1"})
+
+    def test_damaged_active_root_is_absent_from_reports_and_the_next_rollback(self):
+        content, chunks = release("v1", a=[TAIL])
+        root = self.publish(content, chunks)
+        good, other = release("v2", a=[b"good"])
+        self.publish(good, other)
+        self.cache.activate(order("old", content))
+        self.cache.activate(order("independent", good, model="other"))
+        self.cache.flush()
+        (self.dir / "releases" / root / "a").write_bytes(b"tall")
+        node = self.node()
+        with self.assertRaises(ApiError) as error:
+            node.lookup(["v1", "models", "m", "active"])
+        self.assertEqual(error.exception.status, 404)
+        controller = Controller({"cluster_id": "unit", "nodes": [{"id": node.id}],
+                                 "controller": {"origin_url": "", "state_dir": str(self.dir)}})
+        node.tell = lambda _, body: controller.report(dict(body, node=node.id))
+        node.send_report()
+        self.assertEqual(controller.node_list()[0]["active"], {"other": good["merkle_root"]})
+        wire, _ = controller.accept({"model": "m", "version": "v2", "root": good["merkle_root"],
+                                     "strategy": "all", "canary": [], "soak_seconds": 0})
+        self.assertEqual(json.loads(wire)["previous_root"], {node.id: None})
+        rollout = controller.rollouts[json.loads(wire)["id"]]
+        node.apply(controller.orders(node.id, ""))
+        self.assertEqual(node.lookup(["v1", "models", "m", "active"])["root"], good["merkle_root"])
+        with controller.lock:
+            controller.abort(rollout)
+        node.apply(controller.orders(node.id, ""))
+        node.send_report()
+        self.assertEqual(rollout.state, "rolled_back")
+        self.assertEqual(controller.node_list()[0]["active"], {"other": good["merkle_root"]})
+        self.assertIsNone(self.node().cache.state["active"].get("m"))
+
+    def test_retry_backoff_and_failure_count_survive_restart(self):
+        content, _ = release("v1", a=[TAIL])
+        root, key = content["merkle_root"], digest(TAIL)
+        transfer = Transfer(self.node(), root)
+        with patch("transfer.time.time", return_value=100) as wall, patch("transfer.backoff", return_value=6):
+            with patch.object(transfer, "fetch", return_value=(503, b"")):
+                for _ in range(6):
+                    wall.return_value += 10
+                    transfer.request(key, "origin")
+            wall.return_value += 2
+            resumed = Transfer(self.node(), root)
+            with patch.object(resumed, "source", return_value="origin"), patch.object(resumed, "fetch", return_value=(503, b"")) as fetch:
+                due = resumed.attempt(key)
+                fetch.assert_not_called()
+                self.assertGreater(due, time.monotonic() + 1.975)
+                self.assertLessEqual(resumed.delayed_until(key, "peer"), time.monotonic())
+                self.assertLessEqual(resumed.delayed_until(digest(FULL), "origin"), time.monotonic())
+                wall.return_value += 5
+                fetch.return_value = (503, b"")
+                with patch("transfer.backoff", return_value=6) as retry:
+                    resumed.attempt(key)
+                retry.assert_called_once_with(7)
+                wall.return_value += 7
+                fetch.return_value = (200, TAIL)
+                self.assertEqual(resumed.request(key, "origin"), TAIL)
+                self.assertLessEqual(Transfer(self.node(), root).delayed_until(key, "origin"), time.monotonic())
 
     def test_eviction_is_least_recently_used_and_only_if_it_helps(self):
         roots = [self.publish(*release(f"v{i}", a=[bytes([i]) * CHUNK])) for i in range(4)]

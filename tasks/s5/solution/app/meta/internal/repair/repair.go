@@ -24,10 +24,7 @@ import (
 
 type Monitor struct {
 	core            *cluster.Core
-	riskSince       time.Time
 	racksReadySince time.Time
-	eventID         string
-	lastRiskDetails map[string]any
 }
 
 func New(core *cluster.Core) *Monitor {
@@ -41,9 +38,7 @@ func (m *Monitor) Run() {
 		if m.core.IsPrimary() {
 			m.scan()
 		} else {
-			m.riskSince = time.Time{}
 			m.racksReadySince = time.Time{}
-			m.eventID = ""
 		}
 	}
 }
@@ -125,7 +120,7 @@ func (m *Monitor) scan() {
 		}
 	}
 	m.core.AtRisk.Store(affected)
-	m.updateRisk(affected, missing, epoch)
+	m.updateRisk(affected, missing, epoch, time.Now())
 	if m.readyToMove(len(upRacks), time.Now()) && m.core.MigrationBlock() == nil {
 		for _, obj := range objects {
 			m.rebalance(obj, epoch)
@@ -219,55 +214,87 @@ func (m *Monitor) rebalance(obj *state.Object, epoch uint64) {
 	}
 }
 
-func (m *Monitor) updateRisk(affected uint64, missing map[string]bool, epoch uint64) {
-	if affected == 0 {
-		if m.eventID != "" {
-			go m.alert(m.eventID, "resolved", m.lastRiskDetails)
+func (m *Monitor) saveRisk(risk state.RiskEpisode, epoch uint64) bool {
+	_, err := m.core.Mutate(state.RecRiskEpisode, func() (any, error) {
+		if _, current, _ := m.core.Role(); current != epoch {
+			return nil, cluster.ErrNotPrimary
 		}
-		m.riskSince, m.eventID = time.Time{}, ""
-		return
-	}
-	if m.riskSince.IsZero() {
-		m.riskSince = time.Now()
-		return
-	}
-	if m.eventID != "" || time.Since(m.riskSince) < 60*time.Second {
-		return
-	}
-	nodes := make([]string, 0, len(missing))
-	for id := range missing {
-		nodes = append(nodes, id)
-	}
-	sort.Strings(nodes)
-	m.eventID = fmt.Sprintf("%s/%d/%d", m.core.Self.ID, epoch, m.riskSince.UnixNano())
-	m.lastRiskDetails = map[string]any{"chunks": strconv.FormatUint(affected, 10), "nodes": nodes}
-	go m.alert(m.eventID, "firing", m.lastRiskDetails)
+		return risk, nil
+	})
+	return err == nil
 }
 
-func (m *Monitor) alert(event, status string, details map[string]any) {
+// Persist each delivery before contacting the webhook. If the primary disappears
+// after sending it, its successor can retry the same body and close the same episode.
+func (m *Monitor) updateRisk(affected uint64, missing map[string]bool, epoch uint64, now time.Time) {
 	if m.core.Inv.AlertURL == "" {
 		return
 	}
-	body, err := json.Marshal(map[string]any{
-		"schema": "tidewater-alert-v1", "cluster_id": m.core.Inv.ClusterID, "event_id": event,
-		"alert": "durability_at_risk", "state": status, "details": details,
-	})
-	if err != nil {
-		return
-	}
-	client := &http.Client{Timeout: 5 * time.Second}
-	for attempt := 0; attempt <= 5; attempt++ {
-		response, err := client.Post(m.core.Inv.AlertURL, "application/json", bytes.NewReader(body))
-		if err == nil {
-			response.Body.Close()
-			if response.StatusCode >= 200 && response.StatusCode < 300 {
+	risk := m.core.State.Risk()
+	if risk.Pending == "" {
+		switch {
+		case risk.SinceNS == 0:
+			if affected > 0 {
+				m.saveRisk(state.RiskEpisode{SinceNS: now.UnixNano()}, epoch)
+			}
+			return
+		case affected == 0:
+			if risk.EventID == "" {
+				m.saveRisk(state.RiskEpisode{}, epoch)
 				return
 			}
-		}
-		if attempt < 5 {
-			time.Sleep(time.Second)
+			risk.Pending = "resolved"
+		case risk.EventID != "" || now.Sub(time.Unix(0, risk.SinceNS)) < time.Minute:
+			return
+		default:
+			risk.Pending = "firing"
+			risk.EventID = fmt.Sprintf("%s/%d/%d", m.core.Self.ID, epoch, risk.SinceNS)
+			risk.Chunks = affected
+			for id := range missing {
+				risk.Nodes = append(risk.Nodes, id)
+			}
+			sort.Strings(risk.Nodes)
 		}
 	}
+	// Reserve each attempt in the log before sending it. A successor that
+	// takes over during the final HTTP call must not spend that retry again.
+	const maxAttempts = 6
+	if risk.Attempts < maxAttempts {
+		risk.Attempts++
+		if !m.saveRisk(risk, epoch) {
+			return
+		}
+		if role, current, _ := m.core.Role(); role != "primary" || current != epoch {
+			return
+		}
+		if !m.alert(risk) && risk.Attempts < maxAttempts {
+			return
+		}
+	}
+	if risk.Pending == "resolved" {
+		risk = state.RiskEpisode{}
+	} else {
+		risk.Pending, risk.Attempts = "", 0
+	}
+	m.saveRisk(risk, epoch)
+}
+
+func (m *Monitor) alert(risk state.RiskEpisode) bool {
+	body, err := json.Marshal(map[string]any{
+		"schema": "tidewater-alert-v1", "cluster_id": m.core.Inv.ClusterID, "event_id": risk.EventID,
+		"alert": "durability_at_risk", "state": risk.Pending,
+		"details": map[string]any{"chunks": strconv.FormatUint(risk.Chunks, 10), "nodes": risk.Nodes},
+	})
+	if err != nil {
+		return false
+	}
+	client := &http.Client{Timeout: 5 * time.Second}
+	response, err := client.Post(m.core.Inv.AlertURL, "application/json", bytes.NewReader(body))
+	if err != nil {
+		return false
+	}
+	response.Body.Close()
+	return response.StatusCode >= 200 && response.StatusCode < 300
 }
 
 // repairDamage rebuilds a damaged container in place if the layout names it, and removes it

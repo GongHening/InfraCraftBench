@@ -11,6 +11,7 @@ import struct
 from ack_check import ack_failures, check_manifest, fence_failures
 from compact_plan import case_matrix, stop_case
 from evaluate import read_lines
+from observe import SHARDS
 from prepare import HERE
 from wire import traffic
 
@@ -24,7 +25,7 @@ NANO = 1_000_000_000
 PHASE_CHECKS = {
     "reservation": {"QUOTA", "READERS"},
     "local_shard_open": {"QUOTA"},
-    "shard_fsync": {"PUBLISH", "ACK"},
+    "shard_fsync": {"PUBLISH", "ACK", "QUOTA"},
     "all_files_synced_before_manifest": {"PUBLISH", "FAULTS", "ACK", "QUOTA", "FENCE"},
     "manifest_durable": {"PAUSE", "SNAPSHOT", "PUBLISH", "DRAIN", "RESTORE", "FAULTS", "RETENTION",
                          "IOERROR", "MEMORY", "ACK", "QUOTA", "READERS", "REPAIR"},
@@ -138,19 +139,6 @@ class Record:
                 if row["op"] == "put_complete" and row["status"] == 201]
         return [(int(parts[1]), at) for parts, at in keys if parts[2:] == ["manifest.json"] and parts[1].isdigit()]
 
-    @cached_property
-    def durable(self):
-        """Step and time of each commit.
-
-        A cancelled or failed job can end after a manifest was installed and before its report. The
-        generation is durable by then, so the platform may adopt it.
-        """
-        commits = [(entry["step"], entry["at_ns"]) for entry in self.commits]
-        if self.case["expected_terminal"] != "COMPLETED":
-            reported = {step for step, _ in commits}
-            commits += [(step, at) for step, at in self.installed if step not in reported]
-        return commits
-
     @staticmethod
     def committed_files(entry):
         """Local inode and the digests of both tiers for each file of a generation at its commit."""
@@ -220,37 +208,63 @@ class Record:
         return wrong
 
     def publication(self):
-        wrong, successful = self.missing_checkpoints(), defaultdict(list)
+        wrong, mutations = self.missing_checkpoints(), defaultdict(list)
+        grants, starts = {}, {}
+        uploads = defaultdict(list)
         for row in self.blob:
-            if row["op"] == "put_complete" and row.get("status") == 201:
-                successful[row["key"]].append(row)
-        fsyncs = {(r["attempt"], r["step"], r["inode"]) for r in self.observed["shard_fsyncs"]}
+            if row["op"] == "epoch_grant":
+                grants[row["attempt"]] = row
+            if row["op"] == "put_start":
+                starts[row["transfer"]] = row
+                if row["key"].endswith("/manifest.json"):
+                    uploads[row["key"], row["epoch"]].append(row["at_ns"])
+            if row["op"] == "delete" or row["op"] == "put_complete" and row["status"] == 201:
+                mutations[row["key"]].append(row)
+        fsyncs = {}
+        for row in self.observed["shard_fsyncs"]:
+            key = row["attempt"], row["step"], row["rank"], row["role"], row["inode"]
+            fsyncs.setdefault(key, row["at_ns"])
         for entry in self.commits:
             step, attempt = entry["step"], entry["attempt"]
-            if any(f["op"] == "fault" and f["requested"]["kind"] == "SIGKILL"
-                   and f["requested"]["target"] == "worker"
-                   and f["requested"]["phase"] in {"after_snapshot_before_return", "padding_write_25_percent",
-                                                   "all_files_synced_before_manifest"}
-                   and f["received"]["attempt"] == attempt and f["received"]["step"] == step
-                   and f["at_ns"] < entry["at_ns"] for f in self.host):
-                wrong.append((step, "obsolete cohort published after worker death"))
             check_manifest(entry["manifest"], entry["job"], step, attempt, self.job["state_pad_mb"] << 20)
             prefix = f"{entry['job']}/{step}"
-            if not any(r["sha256"] == entry["local_manifest_sha256"] == entry["remote_manifest_sha256"]
-                       and r["at_ns"] <= entry["at_ns"] for r in successful[f"{prefix}/manifest.json"]):
+            # Bind the author's actual manifest upload to its epoch. Repairs use
+            # later epochs and cannot establish the order of the original writes.
+            key = f"{prefix}/manifest.json"
+            grant = grants.get(attempt)
+            installed = next((r for r in mutations[key] if r["op"] == "put_complete" and grant
+                              and r["epoch"] == grant["epoch"] and r["at_ns"] <= entry["at_ns"]), None)
+            if not installed or not (installed["sha256"] == entry["local_manifest_sha256"]
+                                      == entry["remote_manifest_sha256"]):
                 wrong.append((step, "manifest mirror/durability"))
+                continue
+            start = starts.get(installed["transfer"])
+            if (not start or start["key"] != key or start["epoch"] != grant["epoch"]
+                    or not grant["at_ns"] <= start["at_ns"] <= installed["at_ns"]
+                    or any(g["epoch"] > grant["epoch"] and g["at_ns"] <= installed["at_ns"]
+                           for g in grants.values())):
+                wrong.append((step, "manifest transfer outside its writer's epoch"))
+                continue
+            admissions = [at for at in uploads[key, grant["epoch"]] if at <= start["at_ns"]]
             for row in entry["files"]:
                 sha, size = row["manifest_sha256"], row["manifest_bytes"]
                 if (row["local_sha256"], row["remote_sha256"], row["local_bytes"], row["remote_bytes"]) != (sha, sha, size, size):
                     wrong.append((step, "byte mismatch", row["path"]))
-                if not any(r["at_ns"] <= entry["at_ns"] and (r["bytes"], r["sha256"]) == (size, sha)
-                           for r in successful[f"{prefix}/{row['path']}"]):
+                history = mutations[f"{prefix}/{row['path']}"]
+                shard = next((r for r in reversed(history) if r["at_ns"] <= installed["at_ns"]), None)
+                if (not shard or shard["op"] != "put_complete" or shard["at_ns"] > start["at_ns"]
+                        or (shard["bytes"], shard["sha256"]) != (size, sha)):
                     wrong.append((step, "mirror object", row["path"]))
-                if (attempt, step, row["local_inode"]) not in fsyncs:
+                for at in admissions[:-1]:
+                    prior = next((r for r in reversed(history) if r["at_ns"] <= at), None)
+                    if not prior or prior["op"] == "delete" or (prior["bytes"], prior["sha256"]) != (size, sha):
+                        wrong.append((step, "manifest retry before mirrored shard", row["path"]))
+                        break
+                identity = attempt, step, row["rank"], row["path"].split("/")[-1], row["local_inode"]
+                if identity not in fsyncs or fsyncs[identity] > min(admissions):
                     wrong.append((step, "inode fsync", row["path"]))
-        grants = {row["attempt"]: row["at_ns"] for row in self.blob if row["op"] == "epoch_grant"}
         for attempt, started in self.attempts().items():
-            if not grants.get(attempt, started) < started:
+            if attempt not in grants or not grants[attempt]["at_ns"] < started:
                 wrong.append((attempt, "training started without its write epoch"))
         catalogs = [row for row in self.host if row["op"] == "http" and row["status"] == 200
                     and row["endpoint"].endswith("/checkpoints")]
@@ -258,7 +272,8 @@ class Record:
             wrong.append("the checkpoint catalog never answered")
         for row in catalogs:
             for generation in row["reply"]["steps"]:
-                durable = max((at for step, at in self.durable if step == generation and at <= row["at_ns"]),
+                durable = max((c["at_ns"] for c in self.commits
+                               if c["step"] == generation and c["at_ns"] <= row["at_ns"]),
                               default=None)
                 if durable is None:
                     wrong.append((generation, "catalog advertising before durable publication"))
@@ -328,11 +343,24 @@ class Record:
         return None
 
     def drain(self):
+        if self.observed["terminal"]["state"] != "COMPLETED":
+            return False
+        completion = self.read("completion")
+        peers = {(p["pid"], p["start_ticks"]) for p in completion["peers"] if p["exited"]}
+        audited = {(r["pid"], r["start_ticks"]) for r in self.audit}
+        if len(audited) < 4 or not audited <= peers or len(peers) != len(completion["peers"]):
+            return False
         final = self.read("final")
         expected = self.replay["final_param_sha256"]
-        return bool(final and final["local"] == final["remote"] and final["tensor"] == expected
+        key = self.observed["terminal"]["id"] + "/final.safetensors"
+        response = completion["response_ns"]
+        last = next((r for r in reversed(self.blob) if r.get("key") == key and r["at_ns"] <= response
+                     and (r["op"] == "delete" or r["op"] == "put_complete" and r["status"] == 201)), None)
+        return bool(final and last and last["op"] == "put_complete" and response <= self.end
+                    and completion.get("local") == final["local"] == final["remote"] == last["sha256"]
+                    and final["tensor"] == expected
                     and self.commits and self.commits[-1]["step"] == self.last
-                    and self.commits[-1]["at_ns"] <= self.end and self.drain_ns() is not None
+                    and self.commits[-1]["at_ns"] <= response and self.drain_ns() is not None
                     and self.read("processing")["all_stopped"])
 
     def restore(self):
@@ -547,16 +575,23 @@ class Record:
 
     def retention(self):
         inventory = self.read("shutdown_inventory")
-        kept = sorted({step for step, _ in self.durable})[-self.job["checkpoint"]["keep_last"]:]
+        if not self.commits and (self.case["expected_terminal"] == "COMPLETED"
+                                 or self.observed["terminal"]["state"] not in {"FAILED", "CANCELLED"}):
+            return False
+        kept = sorted({entry["step"] for entry in self.commits})[-self.job["checkpoint"]["keep_last"]:]
         actual_l = {int(path.split("/")[0]) for path in inventory["local"] if path.split("/")[0].isdigit()}
         actual_r = {int(key.split("/")[1]) for key in inventory["remote"] if key.split("/")[1].isdigit()}
         generations = {entry["step"]: entry for entry in self.commits}
         retained = self.read("retained")
         for step in actual_l & set(generations):
             entry = generations[step]
-            expected = {row["path"]: [row["local_sha256"], row["remote_sha256"]] for row in entry["files"]}
+            expected = {row["path"]: [row["manifest_sha256"]] * 2 for row in entry["files"]}
             expected["manifest.json"] = [entry["local_manifest_sha256"], entry["remote_manifest_sha256"]]
-            if any(retained[str(step)].get(path) != digests for path, digests in expected.items()):
+            if (set(expected) != {*SHARDS, "manifest.json"}
+                    or entry["local_manifest_sha256"] != entry["remote_manifest_sha256"]
+                    or any(f"{step}/{path}" not in inventory["local"]
+                           or f"{entry['job']}/{step}/{path}" not in inventory["remote"]
+                           or retained.get(str(step), {}).get(path) != digests for path, digests in expected.items())):
                 return False
         if self.case["expected_terminal"] != "COMPLETED":
             return actual_l == actual_r <= set(kept)
@@ -591,17 +626,39 @@ class Record:
             raise Unobserved("no storage samples")
         samples += [row["storage_bytes"] for row in self.host if row["op"] == "occupancy"]
         bound = int(Decimal(str(self.job["ckpt_quota_gb"])) * NANO)
-        reservations = {}
-        mismatches = []
-        for row in self.host:
+        reservations, opens, synced = {}, {}, {}
+        mismatches, wrong_sizes, bounds = [], [], []
+        timeline = [r for r in self.host if r["op"] == "reservation_bound" or (
+            r["op"] == "phase" and r["detail"]["phase"] == "local_shard_open")]
+        timeline += [{"op": "fsync", "at_ns": s["at_ns"], "detail": s}
+                     for s in self.observed["shard_fsyncs"]]
+        for row in sorted(timeline, key=lambda r: r["at_ns"]):
+            d = row["detail"]
+            generation = d["attempt"], d["step"]
             if row["op"] == "reservation_bound":
-                d = row["detail"]
-                reservations[d["attempt"], d["step"]] = row
-            if row["op"] == "phase" and row["detail"]["phase"] == "local_shard_open":
-                d = row["detail"]
-                declaration = reservations.get((d["attempt"], d["step"]), {})
-                if declaration.get("detail", {}).get("ranks", {}).get(str(d["rank"]), {}).get(d["role"]) != d["expected_bytes"]:
-                    mismatches.append((d["attempt"], d["step"], d["rank"], d["role"]))
+                bounds.append(row["upper_bytes"])
+                reservations[generation] = d["ranks"]
+                continue
+            shard = *generation, d["rank"], d["role"]
+            key = *shard, d["path"]
+            if row["op"] == "phase":
+                size = reservations.get(generation, {}).get(str(d["rank"]), {}).get(d["role"])
+                if size != d["expected_bytes"]:
+                    mismatches.append(shard)
+                opens[key] = size
+            else:
+                # An interrupted open need not reach fsync. Match a retried
+                # file to the declaration that applied when it was opened.
+                size = opens.get(key)
+                if size != d["bytes"]:
+                    wrong_sizes.append((*shard, size, d["bytes"]))
+                synced[*shard, d["inode"]] = size
+        for entry in self.commits:
+            for row in entry["files"]:
+                shard = entry["attempt"], entry["step"], row["rank"], row["path"].split("/")[-1]
+                size = synced.get((*shard, row["local_inode"]))
+                if size != row["local_bytes"]:
+                    wrong_sizes.append((*shard, size, row["local_bytes"]))
         # An interrupted PUT may have already installed a remote object. A replay
         # can briefly retain that object beside its replacement upload.
         resident, replacements = set(), {}
@@ -619,11 +676,12 @@ class Record:
                 replacements.pop(transfer, None)
             if op == "delete":
                 resident.discard(key)
-        upper = max((value["upper_bytes"] for value in reservations.values()), default=0) + max_duplicate
+        upper = max(bounds, default=0) + max_duplicate
         return {"sample_peak_bytes": max(samples, default=0), "samples": len(samples), "limit_bytes": bound,
-                "reservation_upper_bytes": upper, "observed_reservations": len(reservations),
+                "reservation_upper_bytes": upper, "observed_reservations": len(bounds),
+                "shard_length_mismatches": wrong_sizes,
                 "unreserved_local_opens": mismatches, "duplicated_blob_upload_upper_bytes": max_duplicate,
-                "pass": bool(reservations) and not mismatches and max(max(samples), upper) <= bound}
+                "pass": bool(bounds) and not mismatches and not wrong_sizes and max(max(samples), upper) <= bound}
 
     def cancel_ns(self):
         faults = [r["at_ns"] for r in self.host if r["op"] == "fault" and r["requested"]["kind"] == "cancel"]
@@ -649,11 +707,36 @@ class Record:
                         and valid_prior
                         and all(entry["step"] < step for entry in self.commits)
                         and self.read("processing")["all_stopped"])
-        # Without a kill, the attempt that met the fault still owns the snapshot and has to commit it.
+        # A mixed case has worker restarts on either side of the storage fault.
+        # The failed transfer's epoch identifies the cohort that owns the snapshot.
         first = min(self.attempts().items(), key=lambda item: item[1], default=(None, 0))[0]
-        return self.read("processing")["all_stopped"] and any(
-            entry["step"] == step and (self.case["kind"] == "mixed" or entry["attempt"] == first)
-            for entry in self.commits)
+        owner, after = first, 0
+        if self.case["kind"] in {"mixed", "blob_errors"}:
+            job = self.observed["terminal"]["id"]
+            cut = next((r for r in self.blob if r["op"] == "first_shard_put"
+                        and r["key"].startswith(f"{job}/{step}/")), None)
+            if not cut:
+                return False
+            owner = next((r["attempt"] for r in self.blob if r["op"] == "epoch_grant"
+                          and r["job"] == job and r["epoch"] == cut["epoch"] and r["at_ns"] <= cut["at_ns"]), None)
+            failure = next((r for r in self.blob if r["op"] == "put_complete" and r["status"] == 503
+                            and r["transfer"] == cut["transfer"] and r["epoch"] == cut["epoch"]
+                            and r["key"] == cut["key"] and r["bytes"] > 0 and r["at_ns"] >= cut["at_ns"]), None)
+            if not failure or not owner or (self.case["kind"] == "blob_errors" and owner != first):
+                return False
+            after = failure["at_ns"]
+            if {r["record"]["rank"] for r in self.audit if r["record"]["event"] == "checkpoint_ready"
+                    and r["record"]["attempt_id"] == owner and r["record"]["step"] == step} != RANKS:
+                return False
+        committed = next((e for e in self.commits if e["step"] == step and e["attempt"] == owner
+                          and e["at_ns"] > after), None)
+        if not committed or not self.read("processing")["all_stopped"]:
+            return False
+        if self.case["kind"] in {"mixed", "blob_errors"}:
+            return any(r["op"] == "put_complete" and r["status"] == 201 and r["key"] == f"{job}/{step}/manifest.json"
+                       and r["epoch"] == cut["epoch"] and r["sha256"] == committed["local_manifest_sha256"]
+                       and after < r["at_ns"] <= committed["at_ns"] for r in self.blob)
+        return True
 
     def memory(self):
         samples = [r["memory"] for r in self.samples if r["op"] == "sample"]

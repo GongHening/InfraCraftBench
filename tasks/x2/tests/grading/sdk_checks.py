@@ -17,9 +17,10 @@ import struct
 import subprocess
 import threading
 import time
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 import scriptserver as ss
-from common import Incomplete, Violation, need, require
+from common import Incomplete, Violation, need, require, strict_json
 from world import workload
 
 LANGS = ("python", "typescript", "go")
@@ -108,6 +109,50 @@ def config(server, seed, **extra):
     return value
 
 
+def check_wire(lang, name, args, attempts):
+    """Validate each operation against sdk.md and api.md, including the first attempt."""
+    methods = {"ingest":"PUT", "get":"GET", "delete":"DELETE", "usage":"GET",
+               "retrieve":"POST", "answer":"POST"}
+    label = f"{lang} {name}"
+    if name not in methods:
+        require(not attempts, f"{label}: local operation sent an HTTP request")
+        return
+    require(attempts, f"{label}: no HTTP request")
+    path, params, expected, defaults = "/v1/" + name, [], None, {}
+    if name in ("ingest", "get", "delete"):
+        path = f"/v1/collections/{args['collection']}/documents/{args['doc_id']}"
+        if name == "ingest":
+            expected = {"text":args["text"], "labels":args.get("labels", {})}
+            defaults = {"labels":{}}
+    elif name == "usage":
+        params = [(key, str(args[key])) for key in ("from", "to")]
+    else:
+        expected = {k:v for k,v in args.items() if k not in ("request_id", "idempotency_key")}
+        defaults = {"filter":{}}
+        if name == "answer":
+            defaults.update(stream=False, temperature=0, top_p=1, seed="0")
+    for attempt in attempts:
+        target = urlsplit(attempt["path"])
+        require(attempt["method"] == methods[name] and unquote(target.path) == path and not target.fragment
+                and sorted(parse_qsl(target.query, keep_blank_values=True)) == params,
+                f"{label}: wrong method, resource or query parameters")
+        if expected is None:
+            require(not attempt["body"], f"{label}: unexpected request body")
+        else:
+            try:
+                actual = strict_json(attempt["body"])
+            except ValueError:
+                raise Violation(f"{label}: invalid JSON request") from None
+            require(isinstance(actual, dict) and {**defaults, **actual} == {**defaults, **expected}
+                    and all(type(actual[k]) is int for k in ("k", "max_tokens") if k in actual)
+                    and all(type(actual[k]) in (int, float) for k in ("temperature", "top_p") if k in actual)
+                    and type(actual.get("stream", False)) is bool, f"{label}: request body differs from arguments")
+        for key, header in (("request_id", "x-quarry-request-id"), ("idempotency_key", "idempotency-key")):
+            if key in args:
+                require(attempt["headers"].get(header) == args[key], f"{label}: caller's {key} changed")
+        require(attempt["body"] == attempts[0]["body"], f"{label}: body changed on retry")
+
+
 def run(rt, server, lang, script, conf, ops):
     t = Testee(testees(rt)[lang], rt.child_env)
     try:
@@ -117,11 +162,13 @@ def run(rt, server, lang, script, conf, ops):
         require(t.call({"cmd": "connect", "config": conf}).get("result") == "ok", "%s: connect failed" % lang)
         results = []
         for i, (name, args) in enumerate(ops):
+            offset = len(server.log)
             started = time.monotonic()
             reply = t.call({"cmd": "op", "id": i, "op": name, "args": args})
             reply["_elapsed_ms"] = (time.monotonic() - started) * 1000
             require(reply.get("id") == i, "%s: reply id mismatch" % lang)
             require(reply.get("result") != "error" or reply.get("kind") != "not_implemented", "%s SDK: %s is not implemented" % (lang, name))
+            check_wire(lang, name, args, server.log[offset:])
             results.append(reply)
         t.call({"cmd": "close"})
         return results, list(server.log)
@@ -186,7 +233,7 @@ def conformance(rt, seed):
             outcome = []
             # 1. definite retryable error with Retry-After-Ms, then success
             res, log = run(rt, server, lang, [ss.error(503, "SHARD_UNAVAILABLE", True, True, 120), ss.reply(200, RETRIEVE_OK)],
-                           config(server, seed), [("retrieve", {"query": "hello", "k": 3})])
+                           config(server, seed), [("retrieve", {"query": "hello", "k": 3, "filter": {"collections":["kb"], "doc_id_prefix":"d-"}})])
             require(res[0].get("result") == "ok" and res[0].get("attempts") == 2, "%s: definite 503 not retried to success" % lang)
             _check_retries(lang, "retry-definite", log, [wait_ms(1, u[0], 120, 40, 400)])
             deadline = int(log[0]["headers"].get("x-quarry-deadline-ms", "0"))
@@ -195,7 +242,7 @@ def conformance(rt, seed):
             outcome.append(public(res[0]))
             # 2. connection reset before any response, then success (ambiguous, keyed)
             res, log = run(rt, server, lang, [ss.reset(), ss.reply(201, INGEST_OK)], config(server, seed),
-                           [("ingest", {"collection": "kb", "doc_id": "d-01-000001", "text": "hello world", "labels": {}})])
+                           [("ingest", {"collection": "kb", "doc_id": "d-01-000001", "text": "hello world", "labels": {"lang":"en"}})])
             require(res[0].get("result") == "ok" and res[0].get("attempts") == 2, "%s: reset not retried" % lang)
             _check_retries(lang, "retry-transport", log, [wait_ms(1, u[0], 0, 40, 400)])
             outcome.append(public(res[0]))
@@ -206,7 +253,9 @@ def conformance(rt, seed):
             require(res[0].get("result") == "ok" and len(log) == 2, "%s: 502 not retried" % lang)
             outcome.append(public(res[0]))
             # 4-5. final errors are not retried
-            for script, op, kind in (([ss.error(500, "INTERNAL", False, False)], ("answer", {"question": "q", "stream": False}), "internal"),
+            for script, op, kind in (([ss.error(500, "INTERNAL", False, False)], ("answer", {"question": "q", "stream": False, "template":"rag-v2", "k":2,
+                                                     "filter":{"labels":{"tier":["silver","bronze"]}},
+                                                     "max_tokens":7, "temperature":.75, "seed":"-9007199254740993"}), "internal"),
                                      ([ss.error(409, "QUOTA_EXCEEDED", True, False)],
                                       ("ingest", {"collection": "kb", "doc_id": "d-2", "text": "x", "labels": {}}), "quota_exceeded")):
                 res, log = run(rt, server, lang, script, config(server, seed), [op])

@@ -7,7 +7,9 @@ Every process serves HTTP/1.1 on its inventory `http_port`:
   otherwise `503` with `{"ready": false}`.
 * `GET /status` -> `200` JSON. `latkv` processes report at least
   `{"shard": S, "replica": R, "role": "leader"|"follower"|"candidate", "term": T}`.
-  The evaluator uses `/status` only to aim faults; it never trusts it as evidence.
+  The evaluator uses `/status` to select fault targets and, in §6.10, to time
+  the first `leader` report from another replica of the selected shard. It checks
+  data safety and client progress separately through workload observations.
 * `GET /metrics` -> Prometheus text format 0.0.4.
 
 ## Required metric families

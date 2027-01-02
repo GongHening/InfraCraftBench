@@ -12,13 +12,12 @@ import math
 import os
 from pathlib import Path
 import threading
-from queue import SimpleQueue
 import traceback
 
 from paced_client import RESPONSE_LIMIT_S, Clock, attach_oracle, b64, chat
 from cluster import Cluster, http, install_shutdown_handlers
 from deadline import pin_cpu
-from devices import collect, drawn_seeds, elapsed, stats
+from devices import collect, drawn_seeds, elapsed, stats, wait_for_sequence
 from faults import Faults
 import evidence
 from cbtools.runtime import InfraError
@@ -310,8 +309,12 @@ class Capture:
             if i == 1:
                 self.config("concurrent", "PUT", body)
 
-    def usage(self):
+    def usage(self, selftest=None):
         start = math.floor(self.clock.epoch_ms / 1000)
+        if selftest is not None:
+            # The first graded phase follows a 30 s quiescent point. Use a whole-second
+            # boundary inside it for both the millisecond listing and the tenant reports.
+            start = math.floor((self.clock.epoch_ms + selftest["end_ms"]) / 1000) + 1
         end = math.floor((self.clock.epoch_ms + self.clock.now()) / 1000) + 1
         query_bounds = f"?from={start*1000}&to={end*1000}"
         row = query(self.clock, self.ep["admin"][0], "/admin/v1/usage/records"+query_bounds, token=self.admin)
@@ -335,17 +338,11 @@ class Capture:
                 if call["kind"] == "existing":
                     due = max(start, clock.now())
                     limit = max(EXISTING_SHORT_LIMIT_S, min(RESPONSE_LIMIT_S, (budget_ends - due) / 1000))
-                    sent = SimpleQueue()
-                    primary = pool.submit(chat, clock, address, call, token, due, on_sent=sent.put,
-                                          contacts=self.contacts, limit_s=limit)
+                    primary = pool.submit(chat, clock, address, call, token, due, contacts=self.contacts, limit_s=limit)
                     jobs.append(primary)
-                    if call["case"] == "duplicate-id":
+                    if call["case"] == "duplicate-id" and wait_for_sequence(clock, self.cluster.devices, call["id"], primary):
                         duplicate = dict(call, id=call["id"]+"#dup", kind="existing-dup")
-                        while sent.empty() and not primary.done():
-                            clock.wait(clock.now()+1)
-                        # The primary can fail before it is sent. The duplicate is then sent all the same.
-                        first = primary.result()["sent_ms"] if sent.empty() else sent.get()
-                        secondary = pool.submit(chat, clock, address, duplicate, token, first+500,
+                        secondary = pool.submit(chat, clock, address, duplicate, token, clock.now(),
                                                 contacts=self.contacts, limit_s=limit)
                         jobs.append(secondary)
                         secondary.result()
@@ -473,7 +470,7 @@ def observe_plan(args, config, cluster, clock, schedule, deployment, run, stage)
         with stage("calls"):
             run_plan(args, config, capture, faults, schedule, deployment)
         with stage("usage"):
-            run["usage"] = capture.usage()
+            run["usage"] = capture.usage(deployment["selftest"])
     finally:
         with stage("config_ops"):
             capture.close()

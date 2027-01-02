@@ -11,6 +11,7 @@ import time
 
 from native_grader.context import InfraError
 from native_coverage import ObserveNativeChecks
+from cbtools.runtime.containers import DEPLOY_COMMAND
 from native_grader.run import DeployFailed, Grader, log
 from cluster import StorageCluster, ROOT, LABEL
 KIT = Path(os.environ["CB_F1_KIT"])
@@ -164,7 +165,7 @@ class SingleHostGrader(ObserveNativeChecks, Grader):
                 return container(name, "builder", "--network", "none", "--user", "1000:1000", "--cpus", "4",
                                  "--memory", "4g", "--pids-limit", "1024", "--tmpfs", "/tmp:rw,exec,size=1024m",
                                  "-v", f"{self.app}:/opt/app", "-w", "/opt/app", "-e", "HOME=/tmp/home",
-                                 BUILD, "bash", "-c", 'mkdir -p "$HOME" && exec bash ./deploy.sh build')
+                                 BUILD, *DEPLOY_COMMAND, "build")
             except subprocess.SubprocessError as exc:
                 if last:
                     raise InfraError(f"cannot start the build container: {exc}") from exc

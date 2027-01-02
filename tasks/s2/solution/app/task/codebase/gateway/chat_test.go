@@ -81,8 +81,8 @@ func serve(t *testing.T, e *engine) (*Server, string) {
 }
 
 type answer struct {
-	status                          int
-	definite, stream, release, body string
+	status                                      int
+	definite, stream, release, body, retryAfter string
 }
 
 func post(t *testing.T, url, tenant, key, body string, timeout time.Duration, headers ...string) answer {
@@ -107,7 +107,8 @@ func post(t *testing.T, url, tenant, key, body string, timeout time.Duration, he
 	if err != nil {
 		t.Error(err)
 	}
-	return answer{response.StatusCode, response.Header.Get("X-IDD-Definite"), response.Header.Get("X-IDD-Stream-Id"), response.Header.Get("X-IDD-Release"), string(raw)}
+	return answer{response.StatusCode, response.Header.Get("X-IDD-Definite"), response.Header.Get("X-IDD-Stream-Id"),
+		response.Header.Get("X-IDD-Release"), string(raw), response.Header.Get("Retry-After")}
 }
 
 func TestCallsWithOneKeyRunOnce(t *testing.T) {
@@ -228,5 +229,71 @@ func TestQuotaCountsNewUnits(t *testing.T) {
 	}
 	if second := post(t, url, "one", "b", body, 5*time.Second); second.status != 429 || second.definite != "true" {
 		t.Errorf("second unit: %+v", second)
+	}
+}
+
+// Restart the gateway on its own volume. Keep the same backend so executions remain observable.
+func reopen(t *testing.T, old *Server) (*Server, string) {
+	t.Helper()
+	s, err := newServer(old.cfg, old.data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, r := range s.replicas {
+		r.URL = old.replicas[i].URL
+		r.lease, r.pid, r.resident = time.Now().Add(time.Minute), "20", releaseV1
+	}
+	front := httptest.NewServer(s.handler())
+	t.Cleanup(front.Close)
+	return s, front.URL
+}
+
+func TestLegacyKeyKeepsItsFirstAdmission(t *testing.T) {
+	e := &engine{}
+	s, _ := serve(t, e)
+	// Only the last second of the legacy unit remains.
+	first := time.Now().Add(time.Second - unitPeriod)
+	stamps := []map[string]any{{"tenant": "one", "key": "old", "admitted_ms": first.UnixMilli()}}
+	if err := atomicFile(filepath.Join(s.data, "legacy-admissions.json"), stamps); err != nil {
+		t.Fatal(err)
+	}
+	_, url := reopen(t, s)
+	for i := 0; i < 2; i++ {
+		a := post(t, url, "one", "old", body, 5*time.Second)
+		var result struct{ Created int64 }
+		if a.status != 200 || json.Unmarshal([]byte(a.body), &result) != nil || result.Created != first.Unix() {
+			t.Errorf("inherited admission %d: %+v", first.Unix(), a)
+		}
+	}
+	if e.executions.Load() != 1 {
+		t.Fatal("legacy unit must execute once before it can replay")
+	}
+	time.Sleep(time.Until(first.Add(unitPeriod)))
+	a := post(t, url, "one", "old", body, 5*time.Second)
+	if a.status != 200 || e.executions.Load() != 2 {
+		t.Errorf("new hour did not start a new unit: %+v, executions %d", a, e.executions.Load())
+	}
+}
+
+func TestMinuteSurvivesGatewayRestart(t *testing.T) {
+	e := &engine{}
+	s, url := serve(t, e)
+	if left := 60 - time.Now().Unix()%60; left < 3 {
+		time.Sleep(time.Duration(left) * time.Second)
+	}
+	first := post(t, url, "one", "a", body, 5*time.Second)
+	_, url = reopen(t, s)
+	if replay := post(t, url, "one", "a", body, 5*time.Second); first.status != 200 || replay != first {
+		t.Errorf("stored unit was not replayed: %+v", replay)
+	}
+	before := time.Now().Unix()
+	other := post(t, url, "one", "b", body, 5*time.Second)
+	after := time.Now().Unix()
+	wait, err := strconv.ParseInt(other.retryAfter, 10, 64)
+	if other.status != 429 || other.definite != "true" || err != nil || wait < 60-after%60 || wait > 60-before%60 {
+		t.Errorf("second admission after restart: %+v", other)
+	}
+	if e.executions.Load() != 1 {
+		t.Errorf("got %d executions, want 1", e.executions.Load())
 	}
 }

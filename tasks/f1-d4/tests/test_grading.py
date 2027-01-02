@@ -1,5 +1,6 @@
 """Offline regression tests. Run with infrastructure/ on PYTHONPATH."""
 from contextlib import suppress
+import hashlib
 import io
 import json
 import os
@@ -9,6 +10,7 @@ import random
 import socket
 import threading
 from threading import Barrier, Event
+import subprocess
 import sys
 import tempfile
 import time
@@ -29,6 +31,11 @@ with patch.object(sys, "path", [str(HERE), str(HERE / "package/tests/suites"), *
         patch.dict(os.environ, CB_F1_D4_NETWORK="offline", CB_SINGLE_HOST_RUN="test",
                    CB_F1_D4_RECEIPT=os.devnull):
     import _d4_helpers
+    import _d4_idload_load
+    import _d4_named_load
+    import b2_faults
+    import b_operations
+    import d4_ops
     import _d4_record
     import _space_error
     import b_faults
@@ -88,11 +95,13 @@ class CrashTests(unittest.TestCase):
             return {}
 
         self.cluster.fs.side_effect = volume
-        self.ctx._sigkill_all = lambda: order.append("kill") or 100
+        self.cluster.agent.return_value = [self.service]
+        self.cluster.signal.side_effect = lambda *a, **kw: order.append("kill")
         self.ctx._wait_dead = lambda t: order.append("reaped")
         cut = self.ctx.power_loss(blocked_node="n2")
         self.assertEqual(order, ["kill", "/unblock", "/crash", "reaped", "/crash"])
         self.assertTrue(cut["released_gate"]["hit"])
+        self.assertGreater(cut["signal_ns"], 0)
 
     def test_unknown_or_live_service_is_not_confirmed(self):
         self.cluster.signal.side_effect = SignalTargetGone()
@@ -548,7 +557,9 @@ class SuiteTests(unittest.TestCase):
                    "seed": ctx.seed, "window_s": 1, "warmup_s": 0, "connections": 64, "load_phase_s": 3,
                    "loader_ok": True, "broken_connections": 0, "measured": 2000, "rate": 2000,
                    "thresholds_ms": {"GET": 15, "PUT": 15}, "put_witness_key": "k000000000000001",
-                   "put_witness_version": 7}
+                   "put_witness_version": 7, "key_errors": 0,
+                   "verified_keys": [{"key": "k000000000000001", "version": 7,
+                                      "sha256": hashlib.sha256(b"x" * 1024).hexdigest()}]}
         with tempfile.TemporaryDirectory() as directory, patch.object(d4_slo, "Ledger") as ledger, \
                 patch.object(d4_slo, "LeaderObserver") as observer, patch.object(d4_slo, "Client") as client, \
                 patch.object(d4_slo, "initial", return_value=("a", ["a", "b", "c"])):
@@ -561,7 +572,12 @@ class SuiteTests(unittest.TestCase):
             self.assertFalse(ctx.notes["absolute_slo"]["PUT"]["pass"])
             self.assertEqual(ctx.notes["performance_metrics"], {"b_get_p99_ns": 15000001, "b_put_p99_ns": 15000001})
             self.assertEqual(ctx.notes["performance_workload"]["scheduled"], {"PUT": 1000, "GET": 1000})
-            self.assertEqual(get.call_count, 17)
+            self.assertGreaterEqual(get.call_count, 17)
+            get.return_value = Reply(Version=7, Value=b"y" * 1024)
+            self.fails("value or version", d4_slo.verify_workload, ctx, summary, "a")
+            get.return_value = Reply(Version=7, Value=b"x" * 1024)
+            self.fails("per-key", d4_slo.verify_workload, ctx, {**summary, "key_errors": 1}, "a")
+            self.fails("per-key", d4_slo.verify_workload, ctx, {**summary, "verified_keys": []}, "a")
             ledger.return_value.verify.assert_called_once()
             get.return_value = Reply(Version=6, Value=b"x" * 1024)
             self.fails("write lost", d4_slo.verify_workload, ctx, summary, "a")
@@ -778,20 +794,39 @@ class SuiteTests(unittest.TestCase):
             writes = 0
             key = staticmethod(lambda i: b"k%d" % i)
             put = dump = verify = lambda *a, **k: None
-        armed = []
-        server = Server(admin=lambda *a, **k: (200, {}, {}))
+        armed, gate = [], {}
+        released = Event()
+        server = Server(bound_node=lambda: "n1")
 
-        def fs(method, path, body=None):
-            if path == "/arm":
-                armed.append((body["when"], body["op"]))
-            return {"armed_hit": True}
-        server.fs = fs
+        def fs(node, method, path, body=None):
+            self.assertEqual((node, path), ("n1", "/block"))
+            if method == "POST":
+                released.clear()
+                armed.append((body["when"], body["ops"][0]))
+                gate.update(active=True, op=body["ops"][0], hit=False)
+            return gate.copy()
+
+        def admin(method, path, **kw):
+            self.assertEqual((method, path, kw["node"], kw["follow"]), ("POST", "/snapshot", "n1", 0))
+            gate.update(hit=True, t_ns=time.monotonic_ns())
+            self.assertTrue(released.wait(5))
+            return 0, {}, {}
+
+        def cut(torn, blocked_node):
+            self.assertEqual((torn, blocked_node, gate["hit"]), (True, "n1", True))
+            signal_ns = time.monotonic_ns()
+            gate["active"] = False
+            released.set()
+            return {"released_gate": gate.copy(), "signal_ns": signal_ns}
+
+        server.cluster.fs, server.admin, server.power_loss = fs, admin, cut
         server.connect = lambda **_: MagicMock()
         with patch.multiple(b_faults, seeded_ledger=lambda *a, **k: Ledger(), crash=Mock(), recover=Mock(),
-                            save=Mock(), server_kw=lambda ctx: {}, snapshot=Mock(), _verify_pending=Mock(),
+                            save=Mock(), evidence=Mock(), snapshot=Mock(), _verify_pending=Mock(),
                             _attempt=lambda *a: {"status": "OK"}, allowed_after=Mock()):
             b_faults.crash_during_snapshot(server)
-        self.assertEqual(armed, [("before", "fsync"), ("after", "fsync"), ("before", "rename")])
+        self.assertEqual(armed, [("before", "write"), ("after", "fsync"), ("before", "rename")])
+        self.assertEqual(server.notes["snapshot_cuts_observed"], 3)
 
     def probe(self, answer, delay=0, heal_first=False):
         """One round of direct probes against an isolated member that gives this answer after this delay."""
@@ -1051,6 +1086,245 @@ class ContractTests(unittest.TestCase):
             module, function = check["entry"].split(":")
             if module in local:
                 self.assertTrue(callable(getattr(local[module], function, None)), check["entry"])
+
+
+class ContractRegressionTests(unittest.TestCase):
+    def test_deployment_honors_executable_interpreter(self):
+        for mode, source in [
+                (0o755, "#!/usr/bin/env python3\nimport sys\nprint(sys.argv[1])\n"),
+                (0o755, '#!/bin/bash\necho "$1"\n'),
+                (0o644, 'echo "$1"\n')]:
+            with self.subTest(mode=mode, source=source), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                submission = root / "submission"
+                submission.mkdir()
+                script = submission / "deploy.sh"
+                script.write_text(source)
+                script.chmod(mode)
+                grader = run.Grader.__new__(run.Grader)
+                grader.app, grader.out, grader.backend = root / "app", root, "namespace"
+                execute = subprocess.run
+
+                def container(args, **kw):
+                    if args[1] == "image":
+                        return SimpleNamespace(stdout="fixture")
+                    return execute(args[args.index(run.BUILD_IMAGE) + 1:], cwd=grader.app,
+                                   env={**os.environ, "HOME": temp}, **kw)
+
+                with patch.object(run.subprocess, "run", side_effect=container), patch.object(run.os, "chown"):
+                    built = run.docker_build(submission, root)
+                self.assertEqual(built["exit"], 0, (root / "build.log").read_text())
+                self.assertEqual((root / "build.log").read_text().strip(), "build")
+                for action in ("up", "status", "down"):
+                    result = grader.deployer([action], 5)
+                    self.assertEqual((result.returncode, result.stdout.strip()), (0, action.encode()))
+
+    def test_rolling_history_outlives_three_slow_catchups(self):
+        now = [0]
+        events = []
+        proc = Mock()
+        ctx = Server(cal={}, test={"timeout_s": 600}, check_history=Mock(), history_events=lambda _: events)
+        ctx.wait_history = lambda *a, **k: {"counts": {}, "base_monotonic_ns": 0, "stopped_by": "stdin"}
+        ctx.wait_until = lambda *a, **k: True
+
+        def start(name, duration_s, **options):
+            proc.poll.side_effect = lambda: 0 if now[0] >= duration_s else None
+            return proc
+
+        def fault(kind, *args):
+            if kind == "node_down":
+                for i in range(40):
+                    at = now[0] * 10**9 + 2 * i
+                    events.append(dict(process=0, type="invoke", f="put", time=at))
+                    events.append(dict(process=0, type="ok", f="put", time=at + 1, value={"status": "OK"}))
+            return {"t_mono_ns": now[0] * 10**9}
+
+        ctx.cluster_history, ctx.fault = start, fault
+        with patch.multiple(d4_ops, initial=Mock(return_value=("a", ["a", "b", "c"])), Ledger=Mock(),
+                            Client=MagicMock(), SessionFixture=Mock(), hold_until=lambda t: now.__setitem__(0, int(t)),
+                            availability=lambda *a, **k: now.__setitem__(0, now[0] + 33)), \
+                patch.object(d4_ops.time, "monotonic_ns", lambda: now[0] * 10**9):
+            d4_ops.rolling_restart(ctx)
+        self.assertEqual(now[0], 120)
+        self.assertEqual(ctx.notes["rolling_session_writes"], 120)
+        proc.stdin.close.assert_called_once()
+
+    def test_history_rejects_expiry_during_serial_session(self):
+        events = [dict(process=0, type="invoke", f="put", time=0),
+                  dict(process=0, type="ok", f="put", time=1, value={"status": "OK"})]
+        summary = {"counts": {"info": 1}}
+        ctx = Server(wait_history=lambda *a, **k: summary, history_events=lambda _: events, check_history=Mock())
+        _d4_helpers.finish_history(ctx, Mock(), "session")
+        summary["counts"]["unexpected:SESSION_EXPIRED"] = 1
+        with self.assertRaisesRegex(TestFailure, "SESSION_EXPIRED"):
+            _d4_helpers.finish_history(ctx, Mock(), "session")
+        named = SimpleNamespace(ctx=ctx, summary={"statuses": {}, "bad_hints": 0, "protocol_errors": 0,
+                                                  "protocol_error_samples": []})
+        _d4_idload_load.IdloadLoad._check_contract(named)
+        named.summary["statuses"]["SESSION_EXPIRED"] = 1
+        with self.assertRaisesRegex(TestFailure, "SESSION_EXPIRED"):
+            _d4_idload_load.IdloadLoad._check_contract(named)
+
+    def test_history_tracks_the_whole_value(self):
+        value = b"abcdefgh" + b"x" * 1016
+        history = _d4_record.History(Server(), "fixture")
+        history.begin("PUT", b"k", {"Value": value})
+        history.end(2, "GET", b"k", Reply(Value=value, Version=1))
+        history.end(3, "GET", b"k", Reply(Value=value[:-1] + b"y", Version=1))
+        given, correct, corrupt = [e["value"]["v"] for e in history.events]
+        self.assertEqual(given, correct)
+        self.assertNotEqual(correct, corrupt)
+        self.assertEqual(given, int.from_bytes(hashlib.sha256(value).digest()[:8], "big"))
+
+    def test_named_load_projects_preloaded_body_into_history(self):
+        with tempfile.TemporaryDirectory() as temp:
+            ctx = Server(out=Path(temp), cal={}, check_history=Mock())
+            client = MagicMock(last={})
+            client.__enter__.return_value = client
+            client.put.side_effect = ctx.connect().put
+            client.call.side_effect = lambda op, fields: ctx.connect().get(fields["Key"])
+            with patch.multiple(_d4_named_load, Client=Mock(return_value=client), CONNECTIONS=1, KEYS=3):
+                load = _d4_named_load.NamedLoad(ctx, "n1")
+                load.preload()
+                load.touched = {1}
+                load.rows.append({"op": "PUT", "status": "OK"})
+                load.check()
+            key = _d4_named_load.key_bytes(1)
+            marker = int.from_bytes(hashlib.sha256(ctx.rows[key][1]).digest()[:8], "big")
+            self.assertEqual([e["value"]["v"] for e in load.history.events if "v" in e["value"]],
+                             [marker, marker])
+            self.assertEqual({e["key"] for e in load.history.events}, {key.decode()})
+
+    def test_memory_sample_includes_unconnected_replicas(self):
+        nodes = [SimpleNamespace(name=name) for name in ("n1", "n2", "n3", "n4", "n5")]
+        cap = 1 << 30
+        rss = {n.name: cap + (512 << 20) for n in nodes}
+        rss["n2"] += 65 * (16 << 20)
+        ctx = Server(cal={"capacity_bytes": cap}, cluster=SimpleNamespace(
+            nodes=nodes, procstat=lambda node: {"total_rss_bytes": rss[node.name]}))
+        ctx.params["observability"] = {"metric_prefix": "test"}
+        ctx.bound_node = lambda: "n2"
+        ctx.procstat = lambda: {"total_rss_bytes": rss["n2"]}
+
+        def measure():
+            load, wire = Mock(), MagicMock()
+            load.proc.poll.side_effect = [None, None, 0]
+            wire.__enter__.return_value.stats.return_value = Reply(CapacityBytes=cap)
+            with patch.multiple(b2_faults, Wire=Mock(return_value=wire), LoadJob=Mock(return_value=load),
+                                fill=Mock(), run_args=Mock(), service_snapshot=Mock(), wait_to=Mock(),
+                                judge_load=Mock(), unchanged_services=Mock(), poll=Mock(return_value=True)):
+                b2_faults.memory_under_load(ctx)
+
+        measure()
+        rss["n3"] += 1
+        with self.assertRaisesRegex(TestFailure, "n3"):
+            measure()
+        for samples in ctx.notes["memory_samples"]:
+            self.assertEqual({s["node"]: s["connections"] for s in samples},
+                             {"n1": 0, "n2": 65, "n3": 0, "n4": 0, "n5": 0})
+
+    def test_recreated_key_after_tombstone_retention(self):
+        def run_case(age, version):
+            def restart(ctx):
+                clock[0] = age
+                ctx.rows[ctx.key("snap/000")] = (version - 1, None)
+                ctx.rows.pop(ctx.key("snap/short"), None)
+            clock = [0.0]
+            with patch.object(crash, "_snapshot_200", return_value=(200, {})), \
+                    patch.object(crash.time, "monotonic", lambda: clock[0]):
+                crash.snapshot_restart(Server(on_restart=restart))
+        run_case(59.9, 3)
+        run_case(60, 1)
+        run_case(65, 3)
+        for age, version in ((59.9, 1), (60, 2), (65, 4)):
+            with self.subTest(age=age, version=version), self.assertRaisesRegex(TestFailure, "tombstone"):
+                run_case(age, version)
+
+    def test_ready_limit_includes_the_complete_response(self):
+        for elapsed_ms, ok in [(199, True), (200, True), (201, False), (250, False)]:
+            with self.subTest(ms=elapsed_ms), patch.object(b_operations, "http_node", return_value=(200, b"", {})), \
+                    patch.object(b_operations.time, "monotonic_ns", side_effect=[0, elapsed_ms * 1_000_000]):
+                self.assertEqual(b_operations._ready_sample(Server(), "n1")["ready"], ok)
+
+    def test_recovery_uses_each_process_start_before_leader_lookup(self):
+        def recover(delays, dissent=False):
+            nodes = [SimpleNamespace(name=name) for name in ("n1", "n2", "n3")]
+            now = [100.0]
+            starts = {"n1": 102.0, "n2": 102.1, "n3": 102.2}
+            elections = []
+            clock = Mock(monotonic=lambda: now[0], monotonic_ns=lambda: round(now[0] * 1e9),
+                         time=lambda: now[0] + 1000,
+                         sleep=lambda s: now.__setitem__(0, now[0] + s))
+            original = True
+
+            def services():
+                return [(n, dict(name="kv", state="running", pid=1 if original else 2, restarts=int(not original),
+                                 started_at_ms=1 if original else round((1000 + starts[n.name]) * 1000)))
+                        for n in nodes]
+
+            def restart(**kw):
+                nonlocal original
+                original = False
+                now[0] = 102.3
+
+            def readiness(ctx, node, service, path, timeout):
+                self.assertEqual((service, path, timeout), ("admin", "/readyz", 0.2))
+                return (200 if now[0] >= starts[node] + delays[node] else 503), b"", {}
+
+            def elect(*args, **kw):
+                elections.append(now[0])
+                now[0] = max(now[0], 133.0)
+                return {name: {"leader": "n3" if dissent and name == "n3" else "n1"} for name in starts}
+
+            with tempfile.TemporaryDirectory() as temp:
+                ctx = Server(out=Path(temp), rebind="leader", cal={}, services=services, restart=restart,
+                             bound_node=elect, leader=elect, node_names=lambda: list(starts),
+                             http=lambda *a, **kw: (200, b""))
+                conn = MagicMock()
+                conn.__enter__.return_value = conn
+                conn.stats.return_value = Reply(UsedBytes=1024 << 20, LiveKeys=1024)
+                conn.get.return_value = Reply(Version=2, Value=b"x")
+                ctx.connect = Mock(return_value=conn)
+                job = Mock()
+                job.result.return_value = {}
+                with patch.multiple(b_operations, time=clock, _fill_gib=Mock(), crash=Mock(), until=Mock(),
+                                    Job=Mock(return_value=job), recovery_value=Mock(return_value=b"x"),
+                                    http_node=readiness, views=elect):
+                    b_operations.recover_one_gib(ctx)
+                self.assertEqual(conn.get.call_count, 1024)
+                self.assertTrue(elections and elections[0] >= 131.2)
+                self.assertLess(elections[0], 132.0)
+        delays = {"n1": 29, "n2": 29, "n3": 29}
+        recover(delays)
+        with self.assertRaisesRegex(TestFailure, "n2"):
+            recover({**delays, "n2": 31})
+        with self.assertRaisesRegex(TestFailure, "REP-004"):
+            recover(delays, dissent=True)
+
+    def test_snapshot_overlap_orders_held_operation_and_puts(self):
+        for op in ("write", "fsync", "rename"):
+            gate = dict(active=True, hit=True, op=op, t_ns=20)
+            released = dict(gate, active=False)
+            request = dict(sent_ns=10, finished_ns=60, status=0)
+            self.assertTrue(b_faults._snapshot_overlap(op, gate, released, request, 30, 40))
+            for observation in (dict(request, sent_ns=21), dict(request, finished_ns=39),
+                                dict(request, status=200), dict(request, status=409)):
+                self.assertFalse(b_faults._snapshot_overlap(op, gate, released, observation, 30, 40))
+            self.assertFalse(b_faults._snapshot_overlap(op, gate, released, request, 19, 40))
+            self.assertFalse(b_faults._snapshot_overlap(op, gate, released, request, 30, None))
+            self.assertFalse(b_faults._snapshot_overlap(op, gate, dict(released, t_ns=21), request, 30, 40))
+            self.assertFalse(b_faults._snapshot_overlap(op, dict(gate, hit=False), released, request, 30, 40))
+
+    def test_snapshot_cut_requires_an_inflight_observed_gate(self):
+        ctx = Server(seed=42, out=Path("."), bound_node=lambda: "n1", rebind="leader")
+        ledger = Mock(writes=0)
+        ledger.key.side_effect = lambda i: str(i).encode()
+        with patch.multiple(b_faults, seeded_ledger=Mock(return_value=ledger), snapshot=Mock(), blob=Mock(),
+                            _cut_snapshot=Mock(return_value=(0, False))):
+            with self.assertRaises((Inconclusive, InfraError)):
+                b_faults.crash_during_snapshot(ctx)
+            b_faults._cut_snapshot.side_effect = [(0, True), (1, False), (0, False)]
+            b_faults.crash_during_snapshot(ctx)
 
 
 if __name__ == "__main__":

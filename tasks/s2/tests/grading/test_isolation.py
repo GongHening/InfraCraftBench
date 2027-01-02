@@ -48,7 +48,7 @@ def empty_run(**gaps):
                    dict(device=f'n{i}', generated_start=0, generated_end=0, opened_start=0, opened_end=0, log_dropped=0)
                    for i in range(1, 6)])
     run['channel_seals'] = {}
-    for name in ('wire', 'sequences', 'faults', 'usage_queries', 'ledger_snapshots', 'calls'):
+    for name in evidence.CHANNELS:
         run[name] = []
         run['channel_seals'][name] = dict(records=0, dropped=0, sha256=hashlib.sha256(b'[]').hexdigest())
     return run
@@ -187,6 +187,9 @@ class RoundTripTest(unittest.TestCase):
                             selftest_exit_code=0, selftest_xml='<a><testcase/></a>', status_output='{"ready": true, "services": [1]}',
                             running_after_down=[]))
         (self.out / 'incident-calls.jsonl').touch()
+        (self.out / 'settlement-wire.jsonl').write_text(json.dumps(dict(
+            method='POST', path='/internal/usage', request_body='{"tenant":"a","key":"b"}',
+            sent_ms=3, ended_ms=7, status=0, refused=True)) + '\n')
         (self.out / 'incident-wire.jsonl').write_text(json.dumps(dict(
             id='w', logical_id='', parent=None, layer='sdk', node='gw', tag=None, method='GET', path='/', sent_ms=1, ended_ms=2,
             headers={}, request_body='', status=200, response_headers={}, body_b64='', chunks=[])) + '\n')
@@ -198,9 +201,11 @@ class RoundTripTest(unittest.TestCase):
         facility.write(self.out / 'legacy-ledger.json', [dict(
             tenant='legacy-python', key='job-0', request_id='r', model='sim-7b-v1', admitted_ms=1, prompt_tokens=2, completion_tokens=3)])
         phases['engine-continuation']['collection_error'] = 'TimeoutError: x'
-        wire = dict(records=1, dropped=1, errors=[dict(at_ms=600000.5, detail='lost')])
+        wire = dict(records=2, dropped=1, errors=[dict(at_ms=600000.5, detail='lost')])
         run = topology.from_capture(platform, self.out, SEED, PLAN, 10**9, 0, 700000, 0.1, 1.0, 600000, [], [], wire, devices,
                                     phases, {}, {'incident': 'RuntimeError: y'})
+        self.assertTrue(run['settlement_attempts'][0]['refused'])
+        self.assertEqual(run['channel_seals']['settlement_attempts']['records'], 1)
         records = self.judge(topology.payload('a' * 64, [run]))
         self.assertEqual(records['S2-RES-001'], ('INCONCLUSIVE', 'not observed: engine-continuation: TimeoutError: x'))
         self.assertIn('expired-backlog: lost', records['S2-DL-001'][1])
@@ -462,6 +467,8 @@ class AdapterTest(unittest.TestCase):
                     client.__exit__()
         self.assertEqual({name: row['sdk_result']['result'] for name, row in results.items()},
                          {'first': 'ok', 'lost': 'no_result', 'after': 'no_result'})
+        self.assertTrue(results['lost']['submitted'])
+        self.assertFalse(results['after']['submitted'])
         self.assertEqual(len(failures), 1)
         for row in results.values():
             self.assertLessEqual(row['submitted_ns'], row['received_ns'])

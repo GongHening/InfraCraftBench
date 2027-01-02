@@ -12,7 +12,7 @@ MAX_NAME = 255
 
 
 class Wildcard:
-    """Identity of an entry created by an ambiguous operation; matches any inode."""
+    """Identity of an entry created by an ambiguous operation; binds at its first observation."""
 
     __slots__ = ("origin",)
 
@@ -52,10 +52,11 @@ def name_error(name):
 class State:
     """Immutable namespace state of one cell."""
 
-    __slots__ = ("entries", "_key")
+    __slots__ = ("entries", "used", "_key")
 
-    def __init__(self, entries):
+    def __init__(self, entries, used=frozenset()):
         self.entries = entries
+        self.used = used
         self._key = None
 
     @classmethod
@@ -64,7 +65,7 @@ class State:
 
     def key(self):
         if self._key is None:
-            self._key = frozenset(self.entries.items())
+            self._key = (frozenset(self.entries.items()), self.used)
         return self._key
 
     def children(self, path):
@@ -96,7 +97,7 @@ class State:
             entries.pop(p, None)
         for p, node in additions:
             entries[p] = node
-        return State(entries)
+        return State(entries, self.used)
 
 
 def apply(state, op, args, new_ident=None):
@@ -242,10 +243,32 @@ def step(state, op, args, outcome, payload, origin):
         _, nxt = apply(state, op, args, new_ident=ident)
         return [nxt]
     if op in ("mkdir", "create") and outcome == "ok":
-        if payload in state.identities():
+        if payload in state.used or payload in state.identities():
             return []
         result, nxt = apply(state, op, args, new_ident=payload)
-        return [nxt] if result[0] == "ok" else []
+        return [State(nxt.entries, state.used | {payload})] if result[0] == "ok" else []
     result, nxt = apply(state, op, args)
     observed = ("ok", payload) if outcome == "ok" else ("err", payload)
-    return [nxt] if observed_matches(op, result, observed) else []
+    if not observed_matches(op, result, observed):
+        return []
+    if outcome != "ok" or op not in ("stat", "readdir"):
+        return [nxt]
+    pairs = ([(result[1][0], payload[0])] if op == "stat" else
+             [(expected[1], actual[1]) for expected, actual in zip(result[1], payload)])
+    bindings = {}
+    for ident, ino in pairs:
+        if not isinstance(ident, Wildcard):
+            continue
+        if ident in bindings:
+            if bindings[ident] != ino:
+                return []
+        elif ino in state.used or ino in state.identities() or ino in bindings.values():
+            return []
+        else:
+            bindings[ident] = ino
+    if bindings:
+        # All hard links share the binding, which is local to this search branch.
+        entries = {p: (kind, bindings.get(ino, ino)) for p, (kind, ino) in nxt.entries.items()}
+        # Unlinking the last alias does not make the observed number reusable.
+        nxt = State(entries, state.used.union(bindings.values()))
+    return [nxt]

@@ -171,7 +171,7 @@ func (s *Service) reloadTable(observed *Table) *Table {
 	return t
 }
 
-// A member added through the admin API is not in the shard table, but it can lead the group.
+// A member can lead before a stable voter set reaches the shard table.
 func(s *Service) leads(shard string)bool{
     g:=s.local(shard);if g==nil{return false}
     leading,_:=g.node.Leading();return leading

@@ -10,6 +10,8 @@ import threading
 import time
 
 import generate
+from history import uncertain
+from preload import placement
 from runtime import CONTROLS, DATA, WATCHDOG, NotReady, address, http, write
 from traffic import binary, canonical, sha256
 
@@ -241,6 +243,53 @@ def session_races(cluster, plan, seed, origin, events, initial):
         events.append(invoke(gateway, plan, index+3, dict(op="get", key=base["key"])))
 
 
+def verify_ledger(disk_audit, acknowledged, pending, initial):
+    """Count co-located records and receipts on the three v0 replicas of each key."""
+    def success(row, version):
+        reply = row["response"]
+        return (isinstance(row["digest"], str) and row["digest"] and reply["status"] == "ok"
+                and reply["definite"] is True and reply["retryable"] is False and reply["version"] == version)
+
+    records = {node:{row["key"]:row for row in rows} for node, rows in disk_audit.items()}
+    for key, writes in acknowledged.items():
+        copies = dict.fromkeys(writes, 0)
+        digests = {}
+        owners = {ack["version"]:token for token, ack in writes.items()}
+        for node in placement(key.encode()):
+            row = records[node][key]
+            if row["status"] != "ok":
+                continue
+            version, current = row["version"], row["session_key"]
+            if version == initial[key].get("version"):
+                continue  # this replica still holds the preloaded record
+            if version in owners:
+                assert current == owners[version], (node, key, "wrong version owner", version)
+                request = writes[current]
+            else:
+                # An unacknowledged overwrite may have taken effect before the crash.
+                assert current in pending.get(key, {}) and current not in writes, (node, key, "unknown write", version)
+                request = pending[key][current]
+                start = int(initial[key].get("version", "0"))
+                assert start < int(version) <= start + len(writes.keys() | pending[key].keys()), (node, key, version)
+                if "expected_version" in request:
+                    assert int(version) == int(request["expected_version"])+1, (node, key, "failed condition", version)
+            assert row["value_hash"] == request["write_hash"] and success(row, version), (node, key, version)
+            for token, ack in writes.items():
+                receipt = row["receipts"][token]
+                if receipt is None:
+                    continue
+                assert success(receipt, ack["version"]), (node, key, "wrong receipt", token)
+                # Load-plan digests have no prescribed encoding. They must agree
+                # across replicas and with the record when it is still current.
+                digest = digests.setdefault(token, receipt["digest"])
+                assert receipt["digest"] == digest, (node, key, "conflicting receipts", token)
+                if token == current:
+                    assert digest == row["digest"], (node, key, "record and receipt disagree", token)
+                if int(version) >= int(ack["version"]):
+                    copies[token] += 1
+        assert min(copies.values()) >= 2, (key, "too few durable record and receipt pairs", copies)
+
+
 def durability(cluster, plan, seed, events, initial):
     roles = (*DATA, *CONTROLS, "g1")
     with ThreadPoolExecutor(max_workers=9) as pool:
@@ -251,13 +300,22 @@ def durability(cluster, plan, seed, events, initial):
     cluster.events.append(dict(action="all-participants-stopped", ns=time.monotonic_ns(), roles=list(roles)))
     cluster.discard_unsynced_wal()
     keys = sorted({event["key"] for event in events if event["op"] != "get"})
-    ledger = {event["key"]:event for event in events
-              if event["op"] == "put" and event["status"] == "ok" and
-              initial[event["key"]].get("version") is None and event["id"] < 1000000}
+    ledger, acknowledged, pending = {}, {}, {}
+    for event in events:
+        if event["op"] != "put":
+            continue
+        key = event["key"]
+        token = f"session/{event['session']}/{event['sequence']}"
+        if event["status"] == "ok":
+            acknowledged.setdefault(key, {})[token] = event
+            if "scheduled" in event and initial[key].get("version") is None:
+                ledger[key] = event
+        elif uncertain(event):
+            pending.setdefault(key, {})[token] = event
     healthy = sum(event["scheduled"] < cluster.onset_ns for event in ledger.values())
     assert healthy >= 512, f"only {healthy} independent successful ledger writes"
     input_file = cluster.root/"ledger-keys.json"
-    write(input_file,sorted(ledger))
+    write(input_file, {key:sorted(writes) for key, writes in acknowledged.items()})
     def replica(role):
         output = cluster.utility("python3","/grader/fixture.py","ledger","/states",str(seed),role,role,
                                  mounts=("-v",f"{cluster.path / role}:/states/{role}:ro",
@@ -266,14 +324,7 @@ def durability(cluster, plan, seed, events, initial):
     with ThreadPoolExecutor(max_workers=5) as pool:
         disk_audit = dict(pool.map(replica,DATA))
     write(cluster.raw/"ledger-replicas.json",disk_audit)
-    copies = {key:0 for key in ledger}
-    for rows in disk_audit.values():
-        for row in rows:
-            if row["status"]=="ok":
-                assert row["value_hash"]==ledger[row["key"]]["write_hash"]
-                assert row["version"]==ledger[row["key"]]["version"]
-                copies[row["key"]]+=1
-    assert min(copies.values())>=2, min(copies.values())
+    verify_ledger(disk_audit, acknowledged, pending, initial)
     with ThreadPoolExecutor(max_workers=9) as pool:
         list(pool.map(cluster.restart,roles))
     cluster.endpoints["gateway"] = cluster.url("g1")
@@ -294,5 +345,6 @@ def durability(cluster, plan, seed, events, initial):
             ack = ledger[row["key"]]
             assert row["status"] == "ok" and row["version"] == ack["version"] and row["value_hash"] == ack["write_hash"], (ack,row)
     events.extend(observed)
-    write(cluster.raw/"durability.json", {"acks":list(ledger.values()), "after":observed})
+    write(cluster.raw/"durability.json", {"acks":[ack for writes in acknowledged.values() for ack in writes.values()],
+                                         "after":observed})
     return healthy

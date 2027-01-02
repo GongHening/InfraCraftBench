@@ -38,17 +38,17 @@ NEEDS = {
     "S13-TPL-001": ("template-edge", "device", "oracle"),
     "S13-STP-001": ("existing-api", "stop-strings", "device", "oracle", "probes"),
     "S13-PIN-001": PHASES,
-    "S13-SPL-001": ("main", "rollout"),
-    "S13-STK-001": ("main", "rollout"),
+    "S13-SPL-001": ("main", "rollout", "device", "create-time", "weight-time", "boundary-time"),
+    "S13-STK-001": ("main", "rollout", "device", "boundary-time"),
     "S13-AFF-001": ("main", "engine-kill", "device"),
-    "S13-RBK-001": ("main", "rollout", "engine-kill", "device"),
-    "S13-DRN-001": ("main", "rollout", "engine-kill", "polls", "device", "starts"),
+    "S13-RBK-001": ("main", "rollout", "engine-kill", "device", "boundary-time"),
+    "S13-DRN-001": ("main", "rollout", "engine-kill", "polls", "device", "starts", "create-time"),
     "S13-RST-001": ("main", "rollout", "engine-kill", "polls", "device", "starts"),
     "S13-SLW-001": ("main", "slowdown", "device"),
     "S13-MEM-001": (*PHASES, "engine-kill", "device"),
-    "S13-UNL-001": ("rollout", "polls", "device"),
+    "S13-UNL-001": ("rollout", "polls", "device", "boundary-time"),
     "S13-BIL-001": (*PHASES, "control-recovery", "engine-kill", "billing-fault", "device", "oracle", "ledger"),
-    "S13-MET-001": ("main", "oracle"),
+    "S13-MET-001": ("main", "oracle", "device"),
     "S13-NAM-001": ("main", "rollout", "polls", "billing-retry", "ledger"),
     "S13-CTL-001": ("rollout", "polls", "probes"),
     "S13-RPL-001": ("replay", "device", "oracle", "ledger"),
@@ -57,7 +57,7 @@ NEEDS = {
     "S13-CTL-002": ("control-recovery", "device", "starts"),
     "S13-MET-002": ("polls", "device"),
     "S13-DIAG-001": ("main", "engine-kill", "device"),
-    "S13-DIAG-002": ("rollout", "polls"),
+    "S13-DIAG-002": ("rollout", "polls", "boundary-time"),
 }
 ALIASES = ("sim-7b", "sim-7b:support")
 # Cache scope per tenant (inventory config written by the evaluator: hooli has cache_group "hooli").
@@ -68,6 +68,16 @@ WORKLOAD = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(WORKLOAD)
 
 
+def accepted_time(row, epoch):
+    """An accepted command takes effect within its own exchange, allowing the 5 ms clock error."""
+    body = row["response_body"]
+    if isinstance(body, dict) and 200 <= row["status"] < 300 and type(body.get("accepted_at_ms")) is int:
+        at = body["accepted_at_ms"] - epoch
+        if row["sent_ms"] - 5 <= at <= row["ended_ms"] + 5:
+            return at
+    return None
+
+
 def observation(phase):
     """The name under which NEEDS lists a phase of the workload."""
     if phase.startswith("rpl-"):
@@ -75,6 +85,19 @@ def observation(phase):
     if phase.startswith("rec-"):
         return "control-recovery" if phase in CONTROL_PHASES else "edge-recovery"
     return phase
+
+
+def abort_limit(plan, call, oracle):
+    """Shorten a planned cancellation only when the expected release would finish first."""
+    desired = call.get("abort_after_events")
+    if not desired:
+        return None
+    stable = WORKLOAD.PLANS[plan]["after_stable"]
+    release = stable if call["phase"] == "billing-retry" else next(
+        name for name in ("sim-7b-v1", "sim-7b-v2") if name != stable)
+    entries = [row for row in oracle.values() if row["release"] == release]
+    require(len(entries) == 1, "missing cancellation oracle for " + call["id"])
+    return WORKLOAD.cancellation_limit(desired, len(entries[0]["token_ids"]))
 
 
 def oracle_applicable(call, release):
@@ -215,7 +238,7 @@ def parse_body(status, headers, raw):
                     out["error"] = "malformed_event"
                     return out
                 out["finish"] = finish
-            elif "content" in delta:
+            elif "content" in delta and "role" not in delta:
                 if out["finish"] is not None:
                     out["error"] = "malformed_event"
                     return out
@@ -242,6 +265,10 @@ class View:
             if leg["call_id"] not in self.calls:
                 continue  # A request that no planned call made.
             require(leg["sent_ms"] <= leg["ended_ms"], "wire leg time order")
+            if leg["first_event_ms"] is not None:
+                require(leg["first_byte_ms"] is not None and
+                        leg["sent_ms"] <= leg["first_byte_ms"] <= leg["first_event_ms"] <= leg["ended_ms"],
+                        "wire first event time order")
             self.legs[leg["call_id"]].append(leg)
         for rows in self.legs.values():
             rows.sort(key=lambda leg: (leg["attempt"], leg["sent_ms"]))
@@ -354,10 +381,18 @@ class View:
             require(abs(call["scheduled_ms"] - at) <= 0.01, "changed schedule: " + ident)
             require(call["scheduled_ms"] <= call["started_ms"], "call started before its schedule: " + ident)
             require(call["started_ms"] <= call["finished_ms"] <= self.run["capture_end_ms"], "call time order: " + ident)
+            if WORKLOAD.drain_probe(expected):
+                variant = call["extra"].get("drain_variant")
+                require(type(variant) is int and 0 <= variant < WORKLOAD.DRAIN_VARIANTS,
+                        "invalid drain variant: " + ident)
+                expected = dict(expected, body=WORKLOAD.drain_body(expected["body"], variant))
+                require(any(r["release"] == "sim-7b-v1" and len(r["token_ids"]) == WORKLOAD.DRAIN_TOKENS
+                            for r in call["oracle"].values()), "drain oracle stopped early: " + ident)
             for name in ("phase", "case", "session", "tenant", "sdk", "model", "key", "request_id", "body"):
                 require(call[name] == expected[name], "changed workload field %s: %s" % (name, ident))
             require(call["transport"] == expected.get("transport", "sdk"), "changed transport: " + ident)
-            require(call["abort_after_events"] == expected.get("abort_after_events"), "changed abort rule: " + ident)
+            require(call["abort_after_events"] == abort_limit(self.plan, expected, call["oracle"]),
+                    "changed abort rule: " + ident)
             # An SDK call without a result is a failed call. The evaluator makes the direct calls itself.
             require(call["transport"] == "sdk" or call["http_result"] is not None, "direct HTTP result missing: " + ident)
             for candidate in self.candidates(call):
@@ -447,7 +482,7 @@ class View:
 
     # ------------------------------------------------------------------ timeline
     def _transitions(self):
-        """Effective time of each plan transition: the controller's accepted_at, else the evaluator's send time."""
+        """Only measured acceptance times can define a window. CTL-001 judges invalid replies."""
         times = self.times
         epoch = self.run["epoch_ms"]
         previous = 0
@@ -459,14 +494,10 @@ class View:
             require(max(planned, previous) <= row["sent_ms"] <= self.run["duration_ms"],
                     "control %s early, out of order or outside the main trial" % label)
             previous = row["ended_ms"]
-            accepted = None
-            body = row["response_body"] if isinstance(row["response_body"], dict) else {}
-            if 200 <= row["status"] < 300 and type(body.get("accepted_at_ms")) is int:
-                accepted = body["accepted_at_ms"] - epoch
-                if not (row["sent_ms"] - 5 <= accepted <= row["ended_ms"] + 5):
-                    accepted = None  # judged by S13-CTL-001; the evaluator's own clock is used here
-            times[label] = accepted if accepted is not None else row["sent_ms"]
-            times[label + "_accepted"] = accepted is not None
+            times[label] = accepted_time(row, epoch)
+            if times[label] is None:
+                name = label if label in ("create", "weight") else "boundary"
+                self.gaps[name + "-time"] = "invalid or absent accepted_at_ms for " + label
 
     # ------------------------------------------------------------------ calls
     def candidates(self, call):
@@ -494,6 +525,18 @@ class View:
     def final(self, call):
         legs = self.legs.get(call["id"], [])
         return legs[-1] if legs else None
+
+    def admission(self, call):
+        """Bound admission by the last forwarded attempt and the first device or response evidence."""
+        leg = self.final(call)
+        require(leg is not None, "%s: no forwarded attempt" % call["id"])
+        sent = leg["sent_ms"]
+        # The SDK retries only definite refusals, so the last attempt is the one that took effect.
+        first = leg.get("first_byte_ms")
+        end = leg["ended_ms"] if first is None else first
+        opened = [s["opened_ms"] for s in self.sequences(call) if s["opened_ms"] >= sent]
+        require(sent <= end <= leg["ended_ms"], "%s: response precedes forwarding" % call["id"])
+        return sent, min([end, *opened])
 
     def sdk_result(self, call):
         try:
@@ -581,9 +624,11 @@ class View:
                 present.discard(event["release"])
         return present
 
-    def incarnation(self, device, release, at_ms):
-        events = [e["at_ms"] for e in self.loads.get(device, []) if e["release"] == release and e["event"] == "load_end"]
-        return bisect_right(sorted(events), at_ms)
+    def pool_generation(self, device, at_ms):
+        """Every model load/unload rebuilds the shared KV pool. Adapter changes leave it intact."""
+        changes = [e["at_ms"] for e in self.loads.get(device, [])
+                   if e["kind"] == "model" and e["event"] in ("load_end", "unload")]
+        return bisect_right(changes, at_ms)
 
     @staticmethod
     def scope(tenant):

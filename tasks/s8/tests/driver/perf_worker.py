@@ -54,8 +54,54 @@ class Paths:
         return op, [source, destination]
 
 
+class DirectoryReadbacks:
+    """Match existing mkdir and later readdir replies without adding load.
+
+    Created directories in this workload are never removed. These observations
+    are namespace diagnostics only. The public ABI has no shard selector.
+    """
+
+    def __init__(self, start):
+        self.start = start
+        self.pending = {}
+        self.created = {}
+        self.samples = []
+
+    def sent(self, rid, sent, op, frame):
+        if self.start is not None and sent >= self.start and op in ("mkdir", "readdir"):
+            self.pending[rid] = frame.split()[2]
+
+    def reply(self, rid, sent, completed, op, line, outcome):
+        path = self.pending.pop(rid, None)
+        if path is None or outcome != "ok":
+            return
+        if op == "mkdir":
+            fields = line.split()
+            if len(fields) == 3 and fields[2].isdigit():
+                parent, _, leaf = path.rpartition(b"/")
+                self.created[parent] = (sent, completed, leaf, fields[2])
+        elif path in self.created:
+            issued, acked, leaf, ino = self.created[path]
+            if sent < acked:
+                return
+            entries = line.split()[3:]
+            for i in range(0, len(entries) - 2, 3):
+                name, number, kind = entries[i:i + 3]
+                if name == leaf and kind == b"d" and number == ino:
+                    self.samples.append({"path": (path + b"/" + leaf).decode(), "ino": ino.decode(),
+                                         "mkdir_sent": issued, "mkdir_return": acked,
+                                         "listing_sent": sent, "listing_return": completed})
+                    del self.created[path]
+                    # The actual kill can trail the scheduled one by up to 3 s.
+                    # Once a sample covers even that case, stop parsing replies.
+                    if self.start is not None and issued >= self.start + 3:
+                        self.start = None
+                    break
+
+
 class Pipe:
-    def __init__(self, spec, index):
+    def __init__(self, spec, index, observe_from=None):
+        self.readbacks = DirectoryReadbacks(observe_from)
         self.index = index
         ident = f"perf-{index}"
         argv = ["setpriv", "--reuid=23005", "--regid=23005", "--clear-groups", "--no-new-privs",
@@ -97,6 +143,7 @@ class Pipe:
                 return
             self.unsent.popleft()
             self.pending[rid] = planned, sent, op
+            self.readbacks.sent(rid, sent, op, frame)
 
     def read(self, origin):
         try:
@@ -118,6 +165,7 @@ class Pipe:
                 raise RuntimeError(f"unmatched performance reply {line[:128]!r}")
             planned, sent, op = self.pending.pop(rid)
             outcome = "ok" if code == b"ok" else "timeout" if fields[2] == b"ETIMEDOUT" else "error"
+            self.readbacks.reply(rid, sent, completed, op, line, outcome)
             rows.append([planned, sent, completed, op, outcome])
         return rows
 
@@ -147,7 +195,7 @@ def run(settings):
     root.mkdir(exist_ok=True, mode=0o700)
     try:
         for index in settings["indexes"]:
-            pipe = Pipe(settings["spec"] + f";client=perf-{index}", index)
+            pipe = Pipe(settings["spec"] + f";client=perf-{index}", index, settings.get("observe_from"))
             pipes.append(pipe)
             selector.register(pipe.output, selectors.EVENT_READ, pipe)
         paths = {pipe.index: Paths(settings["base"], pipe.index) for pipe in pipes}
@@ -184,6 +232,7 @@ def run(settings):
                     receipt.write(json.dumps([planned, sent, finished, op, "timeout"], separators=(",", ":")) + "\n")
         (root / "scheduler.json").write_text(json.dumps({
             "scheduled": sequence, "unsent": sum(len(pipe.unsent) for pipe in pipes), "finished": finished,
+            "readbacks": [row for pipe in pipes for row in pipe.readbacks.samples],
             "kernel_pipe_capacity_bytes": [pipe.pipe_capacity for pipe in pipes],
             "pipe_resize_errno": [pipe.pipe_resize_errno for pipe in pipes],
         }) + "\n")

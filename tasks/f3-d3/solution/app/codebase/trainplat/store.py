@@ -268,6 +268,21 @@ class Store:
             self._emit(db, job_id, "checkpoint_corrupt", {"step": step, "path": path, "reason": "CHECKSUM_MISMATCH"},
                        attempt_id)
 
+    def report_damage(self, checkpoint, path: str) -> None:
+        """A controller read discovered damage to this recorded generation, possibly after training ended."""
+        job_id, step = checkpoint["job_id"], checkpoint["step"]
+        with self.tx() as db:
+            changed = db.execute("UPDATE checkpoints SET status='corrupt' WHERE job_id=? AND step=? "
+                                 "AND attempt_id=? AND status='valid'", (job_id, step, checkpoint["attempt_id"]))
+            if changed.rowcount:
+                self._emit(db, job_id, "checkpoint_corrupt", {"step": step, "path": path, "reason": "CHECKSUM_MISMATCH"},
+                           self.job(job_id)["attempt_id"])
+
+    def forget_damage(self, checkpoint) -> None:
+        with self.tx() as db:
+            db.execute("DELETE FROM checkpoints WHERE job_id=? AND step=? AND attempt_id=? AND status='corrupt'",
+                       (checkpoint["job_id"], checkpoint["step"], checkpoint["attempt_id"]))
+
     def record_removed(self, job_id: str, attempt_id: str, step: int) -> None:
         with self.owned(job_id, attempt_id) as db:
             db.execute("DELETE FROM checkpoints WHERE job_id=? AND step=?", (job_id, step))

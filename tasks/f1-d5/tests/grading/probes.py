@@ -187,10 +187,12 @@ class Probe:
             require(start <= deadline, f"{operation}: still running after the {timeout} s deadline")
             time.sleep(min(.05, max(0, deadline - end) / 1e9))
 
-    def admit(self,path,body=None,method='POST'):
+    def admit(self,path,body=None,method='POST', *, on_attempt=None):
         # The service's own operations can conflict or advance the table epoch; a 409 had no effect.
         end=time.monotonic()+10
         while True:
+            if on_attempt is not None:
+                on_attempt(time.monotonic_ns())
             code,result=http(self.e['control'][0],path,method,body)
             if code!=409 or time.monotonic()>=end:break
             time.sleep(.2)
@@ -351,7 +353,12 @@ class Probe:
         for shard in tables[0]['shards']:
             r=self.call('GET',{'Key':self.fixture_key(shard,b'placement')},addr=self.data_addr(shard['leader']))
             require(r.status=='NOT_FOUND',f"shard {shard['id']} is not served through its leader")
-        return {'epochs':epochs,'shards':len(tables[0]['shards'])}
+        from collections import Counter
+        leaders = [Counter(shard["leader"] for shard in table["shards"]) for table in tables]
+        if self.inv["config"]["initial_shards"] == 8:
+            require(set().union(*leaders) == {node["id"] for node in tables[0]["nodes"] if node["state"] == "active"},
+                    "initial leaders are not spread over the active nodes")
+        return {'epochs':epochs,'shards':len(tables[0]['shards']), 'leaders':[dict(row) for row in leaders]}
 
     def reshard(self, *, session_client=None, check_state=True):
         table = self.table()
@@ -375,10 +382,10 @@ class Probe:
             state = Transition(self, action, anchors, client + (16 if action == "split" else 32), leaders)
             return state, state.race(path, body)
 
-        def finish(change, *, target=None):
+        def finish(change, *, target=None, confirm_target=None):
             if change is not None:
                 state, observations = change
-                changes[state.action] = state.verify(*observations, target=target)
+                changes[state.action] = state.verify(*observations, target=target, confirm_target=confirm_target)
 
         sessions_started = time.monotonic_ns()
         for i,k in enumerate(keys):require(self.put(k,b'v'+bytes([i]),session=(client,i+1)).ok,'reshard setup')
@@ -392,6 +399,7 @@ class Probe:
         require(left["start_b64"] == shard["start_b64"] and left["end_b64"] == enc(split)
                 and right["start_b64"] == enc(split) and right["end_b64"] == shard["end_b64"],
                 "split did not produce both requested ranges")
+        check_children(table, shard, left, right)
         finish(splitting)
         if any(n['id']=='n5' and n['state']=='spare' for n in new['nodes']):self.mutate('/admin/v1/nodes',{'id':'n5'},timeout=45)
         new=self.table();child=next(s for s in new['shards'] if dec(s['start_b64'])==split)
@@ -411,8 +419,12 @@ class Probe:
             # A healthy old voter can hide damage confined to the newly copied replica.
             state, (_, histories) = moving
             state.before_transfer(histories)
-            transfer_leader(self, owner, target=to)
-            finish(moving, target=self.data_addr(to))
+            def confirm_target():
+                transfer_leader(self, owner, target=to)
+
+            confirm_target()
+            finish(moving, target=self.data_addr(to), confirm_target=confirm_target)
+            confirm_target()
         for _ in range(10000):
             r=self.call('SCAN',{'Start':lo,'End':hi or b'','Limit':3,'Cursor':cursor});require(r.ok,'cursor invalid after reshard');got+=r['Entries'];cursor=r['NextCursor']
             if not cursor:break
@@ -512,8 +524,26 @@ def check_initial_ranges(table,count):
     starts=sorted(dec(s['start_b64']) for s in table['shards'])
     require(len(starts)==count,'shard count differs from initial_shards')
     require([int.from_bytes(s[:8].ljust(8,b'\0'),'big') for s in starts]==[(i<<64)//count for i in range(count)],'initial ranges are not equally wide')
-    active={n['id'] for n in table['nodes'] if n['state'] in ('active','draining')}
+    active={n['id'] for n in table['nodes'] if n['state']=='active'}
     require(all(set(s['replicas'])<=active for s in table['shards']),'replica on an inactive node')
+
+    # The graded inventory fixes eight ranges and four initially active nodes.
+    if count == 8:
+        from collections import Counter
+        from itertools import combinations
+        require(len(active) == 4, "initial active node count")
+        placements = Counter(frozenset(s["replicas"]) for s in table["shards"])
+        expected = {frozenset(group): 2 for group in combinations(active, 3)}
+        require(placements == expected, "initial three-voter sets are not equally represented")
+
+
+def check_children(table, parent, left, right):
+    known = {row["id"] for row in table["shards"]}
+    ids = {left["id"], right["id"]}
+    require(len(ids) == 2 and ids.isdisjoint(known), "split children must have new IDs")
+    require(all(set(child["replicas"]) == set(parent["replicas"]) for child in (left, right)),
+            "split children did not inherit the parent voters")
+
 
 def check_node_samples(table,key,samples,endpoints,data_addr):
     shard=shard_of(table,key)

@@ -146,6 +146,7 @@ type conn struct {
 	nc      net.Conn
 	br      *bufio.Reader
 	bw      *bufio.Writer
+	pending []pendingMetric // volatile responses waiting for the socket
 	hello   bool
 	granted uint64
 	lsn     uint64    // LSN the response being built depends on
@@ -207,7 +208,7 @@ func (c *conn) run() {
 	if c.s.cfg.Cluster != nil || c.s.dur != nil {
 		c.out = newOutQueue(c) // its goroutine writes the responses, through a buffer of its own
 	} else {
-		c.bw = getWriter(c.nc)
+		c.bw = getWriter(c)
 	}
 	if c.s.draining.Load() {
 		c.nc.SetReadDeadline(time.Now())
@@ -242,16 +243,43 @@ func (c *conn) flush() {
 	}
 }
 
-// emit queues one response frame (and an optional value written after it) of a task whose responses do not wait for
-// a log: straight into the socket buffer, or, for the replicated task, to the connection's writer goroutine.
+type pendingMetric struct {
+	start                 time.Time
+	op, status, remaining int
+}
+
+// Write sits below the volatile connection's bufio.Writer. A write can
+// finish several responses and only part of another, even on error.
+func (c *conn) Write(p []byte) (int, error) {
+	n, err := c.nc.Write(p)
+	at, left, finished := time.Now(), n, 0
+	for i := range c.pending {
+		m := &c.pending[i]
+		if m.remaining > left {
+			m.remaining -= left
+			break
+		}
+		left -= m.remaining
+		c.s.cfg.Metrics.Response(m.op, m.status, at.Sub(m.start))
+		finished++
+	}
+	copy(c.pending, c.pending[finished:])
+	c.pending = c.pending[:len(c.pending)-finished]
+	return n, err
+}
+
+// emit queues one response frame and its optional trailing value.
 func (c *conn) emit(frame, extra []byte) {
 	if c.out != nil {
 		c.out.push(frame, extra)
 		return
 	}
-	c.bw.Write(frame)
-	if extra != nil {
-		c.bw.Write(extra)
+	_, err := c.bw.Write(frame)
+	if err == nil && extra != nil {
+		_, err = c.bw.Write(extra)
+	}
+	if err != nil {
+		c.pending = nil // the writer cannot complete any more responses
 	}
 }
 
@@ -259,6 +287,12 @@ func (c *conn) emit(frame, extra []byte) {
 // it observed is durable, so a crash can never undo something a client has seen, and the reader does not wait with
 // it; it is counted, with the time it has taken, when it leaves (observability.md: handed to the socket).
 func (c *conn) answer(op, st int, t0 time.Time, frame, extra []byte) {
+	if c.s.cfg.Cluster == nil && c.s.dur == nil {
+		// Register before either Write, which may flush or bypass the buffer.
+		c.pending = append(c.pending, pendingMetric{t0, op, st, len(frame) + len(extra)})
+		c.emit(frame, extra)
+		return
+	}
 	if c.s.dur == nil {
 		c.emit(frame, extra)
 		c.s.cfg.Metrics.Response(op, st, time.Since(t0))

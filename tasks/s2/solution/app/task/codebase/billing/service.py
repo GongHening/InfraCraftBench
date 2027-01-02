@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -25,6 +26,29 @@ class Ledger:
             db.execute("CREATE INDEX IF NOT EXISTS charges_unit ON charges(tenant,key,admitted_ms)")
             if db.execute("PRAGMA user_version").fetchone()[0] == 0:
                 self._merge_charges(db)
+        self._publish_admissions()
+
+    def _publish_admissions(self):
+        """Give the colocated gateway the original admission of each open legacy unit.
+
+        The gateway keeps this initial snapshot through billing outages and restarts.
+        Subsequent admissions are already recorded in the gateway's own unit files.
+        """
+        path = Path(self.path).parent / "gateway" / "legacy-admissions.json"
+        if path.exists():
+            return
+        path.parent.mkdir(exist_ok=True)
+        with self.connect() as db:
+            db.row_factory = sqlite3.Row
+            cutoff = time.time_ns() // 1_000_000 - UNIT_MS
+            rows = db.execute("SELECT tenant,key,admitted_ms FROM charges WHERE admitted_ms>?", (cutoff,))
+            admissions = [dict(row) for row in rows]
+        temporary = path.with_suffix(".tmp")
+        with temporary.open("w") as output:
+            json.dump(admissions, output)
+            output.flush()
+            os.fsync(output.fileno())
+        temporary.replace(path)
 
     @staticmethod
     def _merge_charges(db):

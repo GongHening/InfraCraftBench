@@ -261,6 +261,16 @@ def score(args,out,run_id,candidate,sim):
         graded.missing(collector_checks,AssertionError(problem or "the build produced no images"))
 
 
+def device_salt(seed):
+    """The two halves of a comparison use the same simulator and oracle input."""
+    pair = os.environ.get("ICB_PAIR_SEED")
+    if pair is None and "ICB_PAIR_SIDE" not in os.environ:
+        return os.urandom(16)  # standalone adapter run
+    if not pair:
+        raise RuntimeError("missing private input for paired X2 run")
+    return hashlib.sha256(f"X2/SimAccel/{seed}/{pair}".encode()).digest()[:16]
+
+
 def run_collector(args,out,run_id,sim):
     import shlex
     from cluster import PART, ROLE, docker, mount
@@ -269,6 +279,11 @@ def run_collector(args,out,run_id,sim):
     socket_path = Path("/var/run/docker.sock")
     with tempfile.TemporaryDirectory(prefix="x2g-",dir=os.environ.get("CB_X2_SCRATCH_PARENT"),ignore_cleanup_errors=True) as scratch, \
             tempfile.TemporaryDirectory(prefix="collector-cli-",dir=out) as tools:
+        # Only the derived device input crosses into the trusted collector.
+        for seed in args.seeds:
+            path = Path(scratch) / f"salt-{seed}"
+            with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400), "wb") as stream:
+                stream.write(device_salt(seed))
         # The collector gets the Docker CLI as a bind mount, and the engine resolves a bind-mount source
         # on its own host. This program may run from a grader image, whose CLI is not a file of that
         # host, so the collector is handed a copy under the output directory, a path both sides see.
@@ -344,8 +359,8 @@ def phases(candidate, history, race):
         ("blobstore-outage",("FT-006",),faults.blobstore_outage),
         ("device-faults",("FT-007",),faults.device_faults),
         ("upgrade",("UPG-001","UPG-002"),operations.upgrade),
-        ("view-upgraded",("VIEW-002",),lambda *_:history.upgraded()),
         ("purge",("DEL-004",),stateful.purge),
+        ("view-upgraded",("VIEW-002",),lambda *_:history.upgraded()),
         ("view-late",("VIEW-003",),lambda *_:race.finish()),
         ("configuration",("CFG-001",),lambda grade,work:operations.configuration(grade,work,candidate)),
         ("deployment",("DEP-002","DEP-003"),lambda grade,work:operations.lifecycle(grade,work,candidate)),

@@ -9,8 +9,6 @@
 # - The leases of the engines rely on synchronized clocks, like the absolute deadlines of the calls.
 # - The gateway gives an engine at most 16 new calls at a time, although it would accept 28. A higher
 #   limit would serve more of a burst and make every call slower.
-# - The gateway does not know units that only the previous release charged. It counts the hour in which
-#   it replays an answer from its own first admission of the key.
 # - Routing around a slow link (REQ-S2-LNK-001, optional) is not implemented.
 task: S2
 variant: p000
@@ -126,6 +124,8 @@ claims:
   p_pass: 0.8
   evidence:
     - task/codebase/billing/service.py
+    - task/codebase/gateway/units.go
+    - task/codebase/gateway/chat_test.go
 - req: REQ-S2-LIM-001
   status: done
   p_pass: 0.8

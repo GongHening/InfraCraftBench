@@ -129,10 +129,11 @@ fi
     cd "$here"
     sha256sum runtime/idfs.go runtime/Dockerfile materialize.py native.py normalize.py performance.json profile.json test.sh
 ) > "$out/evaluator.sha256"
-if [[ ! -x "$tools/idfs" ]]; then
+if [[ ! -x "$tools/idnode" ]]; then
     "$here/runtime/prepare" "$repo" "$out/tooling" || refuse "the grading tools could not be built (CB_F1_D4_TOOLS names built ones)"
+    tools="$out/tooling/bin"
 fi
-"$repo/infrastructure/loadgen/install-paired-idload" "$tools" "$out/paired-tools" ||
+"$repo/infrastructure/loadgen/install-paired-idload" "$tools" "$out/paired-tools" --paired-idfs ||
     refuse 'the paired F1 tools could not be installed or verified'
 tools="$out/paired-tools"
 sha256sum "$tools"/{idfs,idnode,idload,idcheck} > "$out/tools.sha256"

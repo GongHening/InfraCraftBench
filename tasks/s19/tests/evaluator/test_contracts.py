@@ -197,11 +197,12 @@ class PublicInterface(Contract):
                 cancel = {"op": "cancel", "at_ns": NS, **answer(200, {"state": "CANCELLED"}), "started_ns": 0}
                 e = Mock(root=root)
                 e.runtime.return_value = {"selftest": {"exit_code": 0, "junit": "junit.xml"}}
-                e.case.return_value = {"id": "cancel", "operations": [{**cancel, "at_ns": NS}] * 2}
-                e.terminal.return_value = ("CANCELLED", 2 * NS)
-                e.stage_processes.return_value = [{"pid": 1, "start_ns": 0, "end_ns": data["end"]}]
+                e.case.return_value = {"id": "cancel", "operations": [{**cancel, "at_ns": NS}] * 2, "status_history": []}
+                e.terminal.return_value = ("CANCELLED", 7 * NS // 2)
+                e.stage_processes.return_value = [{"pid": 1, "created_ns": 0, "start_ns": 0, "end_ns": data["end"]}]
                 with patch.object(checks_core, "status_claims"):
-                    return regression(e, SEED)
+                    regression(e, SEED)
+                e.measure.assert_called_once_with("cancel_s", 3 * NS)
 
             self.violates(check, "end", value=6 * NS, message="after the cancel response")
             self.violates(check, "xml", value='<testsuite><testcase name="b"><skipped/></testcase></testsuite>',
@@ -252,7 +253,8 @@ class Recovery(Contract):
                 self.hangs(self.data)
 
     def controller(self, data):
-        case = {"id": "controller", "operations": [{"op": "controller_start", "ready": True, "settled_ns": 10 * NS}],
+        case = {"id": "controller", "operations": [{"op": "controller_start", "ready": True,
+                                                   "at_ns": 9 * NS, "settled_ns": 10 * NS}],
                 "events_before_controller_kill": [1], "events_after_controller_restart": [1, 2],
                 "status_history": [{**answer(200, {"state": "SUCCEEDED"}), "at_ns": 11 * NS}],
                 "checkpoint_views": [{**answer(200, {"checkpoints": [{"step": 11}]}), "at_ns": 12 * NS}]}
@@ -263,6 +265,9 @@ class Recovery(Contract):
         e.events_of = Mock(return_value=[{"node": f"worker-{s}", "pid": s, "next_step": data["next"][s]} for s in STAGES
                                          if data["next"][s]])
         e.commits = Mock(return_value={11: {"rename_ns": 2 * NS}})
+        e.completed_steps = Mock(return_value={("a", 11): 6 * NS})
+        e.audit = Mock(return_value=[{"at_ns": 6 * NS, "event": "step_end"}])
+        e.jsonl = Mock(return_value=[])
         e.final_events = Mock(return_value=[1, 2, 3])
         return controller_restart(e, 0)
 

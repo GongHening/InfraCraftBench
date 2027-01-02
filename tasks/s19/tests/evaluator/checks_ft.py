@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 
-from evidence import NS, Failure, Missing, incident_free, need, require
+from evidence import NS, PAYLOAD_MIN_BYTES, Failure, Missing, incident_free, need, require
 from plan import HEALTHY_KINDS
 
 KILL_KINDS = ("local", "kill", "ckptrace", "corrupt")
@@ -88,7 +88,7 @@ def fenced_transitions(e, case):
     # The last attempt can end without a fence. No attempt is fenced twice, not even by a cancellation.
     for attempt_id in dict.fromkeys([*(old["attempt_id"] for old in attempts[:-1]), *fenced]):
         require(fenced[attempt_id] == 1, f"{case['id']}: {fenced[attempt_id]} attempt_fenced events for {attempt_id}")
-    commits = e.commits(case)
+    commits = e.publications(case)
     for old, new in zip(attempts, attempts[1:]):
         alive = [p["pid"] for p in old["processes"] if p.get("end_ns") is None or p["end_ns"] > new["start_ns"]]
         require(not alive, f"{case['id']}: {old['attempt_id']} pids {alive} alive when {new['attempt_id']} started")
@@ -97,7 +97,7 @@ def fenced_transitions(e, case):
                 and str(row.get("target") or row.get("path", "")).startswith(e.job_root(case) + "manifests/")
                 and row["at_ns"] >= new["start_ns"]]
         require(not late, f"{case['id']}: fenced attempt {old['attempt_id']} changed manifests after fencing")
-        stale = [s for s, c in commits.items() if c.get("writer_attempt_id") == old["attempt_id"]
+        stale = [c["step"] for c in commits if c.get("writer_attempt_id") == old["attempt_id"]
                  and c["rename_ns"] >= new["start_ns"]]
         require(not stale, f"{case['id']}: fenced attempt published checkpoints {stale}")
     return len(attempts) - 1
@@ -106,12 +106,12 @@ def fenced_transitions(e, case):
 def newest_restored(e, case):
     """All stages of every later attempt restored the newest manifest that was valid when the attempt started."""
     damage = [f for f in need(case, "faults") if f.get("kind") in ("byte_flip", "truncation")]
-    commits = e.commits(case)
+    commits = e.publications(case)
     restored = 0
     for attempt in e.attempts(case)[1:]:
         launch = attempt["start_ns"]
-        bad = {f["checkpoint_step"] for f in damage if f["at_ns"] <= launch}
-        valid = [step for step, c in commits.items() if c["rename_ns"] <= launch and step not in bad]
+        valid = [c["step"] for c in commits if c["rename_ns"] <= launch and not any(
+            c["step"] == f["checkpoint_step"] and c["rename_ns"] <= f["at_ns"] <= launch for f in damage)]
         expected = max(valid) if valid else None
         rows = e.restores(case, attempt["attempt_id"])
         progressed = any(owner == attempt["attempt_id"] for owner, _ in e.completed_steps(case))
@@ -206,6 +206,27 @@ def crash_detection(e, seed):
     return "each killed stage produced exactly one correctly attributed worker_failed"
 
 
+def _stalled_retry(e, case, attempt, release, link):
+    """A retry can be fenced inside initialization or its first transfer."""
+    owner = attempt["attempt_id"]
+    ended = attempt["end_ns"] is not None and attempt["end_ns"] <= release
+    fenced = any(row["event"].get("attempt_id") == owner and row["first_seen_ns"] <= release
+                 for row in e.observed_events(case, "attempt_fenced"))
+    if not (ended or fenced):
+        return False
+    initializing = set()
+    for row in e.jsonl(case, "hooks_path"):
+        if row.get("attempt_id") != owner or row["clock_ns"] >= release or row["stage"] not in link:
+            continue
+        if row["kind"] == "group_begin":
+            initializing.add(row["stage"])
+        elif row["kind"] == "group":
+            initializing.discard(row["stage"])
+        elif row["kind"] in ("send", "recv_begin") and row.get("peer") in link and row["peer"] != row["stage"]:
+            return True
+    return bool(initializing)
+
+
 def hang_detection(e, seed):
     case = e.case(f"stop-{seed}")
     fault = e.faults(case, "SIGSTOP")[0]
@@ -226,22 +247,25 @@ def hang_detection(e, seed):
     link = sorted(need(fault, "link"))
     release = need(fault, "release_ns")
     hangs = [(o, *_details(o)) for o in e.observed_events(case, "hang_detected")]
-    for attempt in e.attempts(case):
+    attempts = e.attempts(case)
+    owners = {a["attempt_id"] for a in attempts}
+    require(all(h[1].get("attempt_id") in owners for h in hangs), f"{case['id']}: hang for an unknown attempt")
+    for attempt in attempts:
         mine = [h for h in hangs if h[1].get("attempt_id") == attempt["attempt_id"]]
-        if attempt["start_ns"] > release:
+        if attempt["start_ns"] >= release:
             require(not mine, f"{case['id']}: hang reported for {attempt['attempt_id']} on a restored link")
             continue
-        faulted = attempt["start_ns"] <= fault["at_ns"]
+        faulted = attempt["attempt_id"] == fault["attempt_id"]
         stalled_from = max(attempt["start_ns"], fault["at_ns"])
         alive_until = attempt["end_ns"] if attempt["end_ns"] is not None else release
-        # A subsequent attempt may start just before the injected partition ends.
-        # Only an observed, sustained exposure requires a second diagnosis.
-        if not faulted and min(release, alive_until) - stalled_from < 60 * NS:
+        # Brief overlap alone is insufficient. A reported incident or a
+        # fenced, blocked call still needs attribution even on a short retry.
+        if (not faulted and not mine and min(release, alive_until) - stalled_from < 60 * NS
+                and not _stalled_retry(e, case, attempt, release, link)):
             continue
-        if faulted:
-            wrong = [o for o in e.observed_events(case, "worker_failed")
-                     if _details(o)[0].get("attempt_id") == attempt["attempt_id"]]
-            require(not wrong, f"{case['id']}: dropped link reported as worker_failed")
+        wrong = [o for o in e.observed_events(case, "worker_failed")
+                 if _details(o)[0].get("attempt_id") == attempt["attempt_id"]]
+        require(not wrong, f"{case['id']}: dropped link reported as worker_failed")
         require(len(mine) == 1, f"{case['id']}: attempt {attempt['attempt_id']} stalled on the dropped link with "
                                 f"{len(mine)} hang_detected events, expected one")
         observation, _, details = mine[0]
@@ -310,6 +334,33 @@ def recovery_progress(e, seed):
     return "new attempts completed their first restored step on all ranks"
 
 
+def _outage_progress(e, case, killed, restart, diagnostic):
+    """Look for training while the controller is absent, before deploy starts."""
+    if restart <= killed:
+        raise Missing(f"{case['id']}: no controller outage window")
+    completed = e.completed_steps(case)
+    controls = [end - completed[owner, step - 1] for (owner, step), end in completed.items()
+                if (owner, step - 1) in completed and (end <= killed or completed[owner, step - 1] >= restart)]
+    progress = [row["event"] for row in e.audit(case) if killed < row["at_ns"] < restart
+                and row["event"] in ("fwd_end", "bwd_end", "step_end", "eval_end", "checkpoint_ready",
+                                     "checkpoint_staged")]
+    for row in e.jsonl(case, "hooks_path"):
+        if row["kind"] == "recv" and row["bytes"] >= PAYLOAD_MIN_BYTES and killed < row["clock_ns"] < restart:
+            progress.append("recv")
+        if row["kind"] == "compute_span" and row["started_ns"] <= killed and row["clock_ns"] >= restart:
+            # A single long operation can span the outage. The compute
+            # thread cannot spend more CPU time outside it than wall time.
+            outside = killed - row["started_ns"] + row["clock_ns"] - restart
+            if row["cpu_ns"] > outside:
+                progress.append("active_compute")
+    diagnostic.update(progress=dict(Counter(progress)), outage_s=(restart - killed) / NS,
+                      longest_healthy_step_s=max(controls) / NS if controls else None)
+    if not progress:
+        if controls and max(controls) < restart - killed:
+            raise Failure(f"{case['id']}: no training progress during the controller outage")
+        raise Missing(f"{case['id']}: could not resolve training progress during the controller outage")
+
+
 def controller_restart(e, seed):
     case = e.case(f"controller-{seed}")
     kill = e.faults(case, "controller_kill")[0]
@@ -323,6 +374,8 @@ def controller_restart(e, seed):
                    and p["end_ns"] < ready_ns and (p["node"], p["pid"]) not in finished]
     require(not interrupted, f"{case['id']}: stage processes {interrupted} stopped during the controller outage")
     e.require_terminal(case, "SUCCEEDED")
+    restart = next(op for op in case["operations"] if op["op"] == "controller_start" and op.get("ready"))
+    _outage_progress(e, case, kill["at_ns"], need(restart, "at_ns"), e.diagnostic("S19-REC-006", seed))
     preserved = history_survives(e, case)
     states = [s["body"].get("state") for s in need(case, "status_history")
               if s.get("status") == 200 and isinstance(s.get("body"), dict) and s["at_ns"] >= ready_ns]

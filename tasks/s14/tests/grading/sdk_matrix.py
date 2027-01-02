@@ -25,7 +25,8 @@ ALLOWED_HEADERS = {"host", "connection", "content-type", "content-length", "tran
 CONFIG = {"api_key": "lf-matrix-key", "timeout_ms": 10000, "max_retries": 3, "backoff_base_ms": 100, "backoff_max_ms": 400}
 GROUPS = {
     "auth": ("revoked", "unauthorized", "forbidden", "forbidden-usage", "revoked-stream"),
-    "retry": ("definite-503", "auth-unavailable", "definite-429", "ambiguous-503", "ambiguous-500", "refused", "reset", "twice-503"),
+    "retry": ("definite-503", "auth-unavailable", "definite-429", "ambiguous-503", "ambiguous-500", "refused", "reset",
+              "twice-503", "response-timeout", "staged-response"),
     "int64": ("whoami-int64", "usage-int64", "audit-int64", "seed-int64"),
     "headers": ("headers-pair", "prompt-ref"),
 }
@@ -80,6 +81,8 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             record["response_end"] = time.monotonic()
             return
+        if spec["mode"] == "staged":
+            time.sleep(1)
         # Taken before the reply leaves, so that a delay of this thread cannot shorten a measured wait.
         record["response_end"] = time.monotonic()
         try:
@@ -102,6 +105,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("Content-Length", str(len(spec["body"])))
                 self.send_header("X-LF-Request-Id", record["headers"].get("x-lf-request-id", ""))
                 self.end_headers()
+                if spec["mode"] == "staged":
+                    self.wfile.flush()
+                    time.sleep(1)
                 self.wfile.write(spec["body"])
             self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError):
@@ -217,6 +223,8 @@ def scenario(case, rng):
         return None, ok, True, [("chat", chat_args(rng))]
     if case == "reset":
         return [answer(mode="reset")], ok, False, [("chat", chat_args(rng))]
+    if case in ("response-timeout", "staged-response"):
+        return [answer(mode="staged")], ok, False, [("chat", chat_args(rng))]
     if case == "twice-503":
         failing = [answer(503, code="overloaded", definite=True, retry_after=1)]
         return failing, failing, False, [("chat", chat_args(rng))]
@@ -257,6 +265,8 @@ def run_case(executable, cwd, env, log, case, seed):
         hello = testee.call({"cmd": "hello"})
         observation["hello"] = hello
         config = dict(CONFIG, base_urls=[closed_port_url() if refused else a.url, b.url])
+        if case == "response-timeout":
+            config["timeout_ms"] = 1500  # Either read fits. The two together exceed the call budget.
         if testee.call({"cmd": "connect", "config": config}).get("result") != "ok":
             raise ValueError("connect rejected")
         for index, (op, args) in enumerate(ops):
@@ -368,6 +378,15 @@ def retry_rules(observations):
         result = _result(observation)
         if result.get("code") != "overloaded" or result.get("retryable") is not True or _sends(observation) != 2:
             bad("twice-503", "at most one retry per call: %s, %d sends" % (result, _sends(observation)))
+        for case in ("response-timeout", "staged-response"):
+            observation = cases[case]
+            result = _result(observation)
+            valid = (result.get("result") == "error" and result.get("code") == "timeout"
+                     and result.get("retryable") is False if case == "response-timeout"
+                     else result.get("result") == "ok")
+            if (observation["error"] or not valid or result.get("attempts") != 1
+                    or len(observation["a"]) != 1 or observation["b"]):
+                bad(case, "expected a single attempt within the total call budget: %s" % result)
     return _verdict(problems, {"languages": sorted(observations), "retry_waits_ms": waits,
                                "retry_wait_ms": max(waits) if len(waits) == 2 * len(LANGUAGES) else None})
 

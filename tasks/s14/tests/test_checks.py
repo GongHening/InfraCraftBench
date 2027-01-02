@@ -138,7 +138,7 @@ class Service:
         record["seq"].append((now, seq, 0, seed % 2**64, 1, 0, seq, 0, 0, 1, 0))
         record["step"].append((step, 0, now, 0, now + 1000, *[0] * 11, *[0] * 4, 0))
         record["ent"].append((step, seq, start, len(prompt) - start, 0))
-        record["tok"] += [(step, now, seq, 0, 0, 0, token, seq, 0, 1, 0) for token in tokens]
+        record["tok"] += [(step, now + 1000, seq, 0, 0, len(prompt) - 1, token, seq, 0, 1, 0) for token in tokens]
         self.clock.advance(20e6)  # Requests that follow each other are not admitted in the same millisecond.
 
     def cache(self, node, tenant):
@@ -198,6 +198,7 @@ class Service:
         row = dict(role=role, path=path, method=method, request_id=rid, body=body, chunks=[], headers={}, raw="",
                    tenant_key=key is not None and key != ADMIN, tenant=self.ev.owner_by_key.get(key),
                    started_ns=self.clock.monotonic_ns(), unix_ms=self.clock.time_ns() // 1_000_000)
+        row["sent_ns"] = row["started_ns"]
         route = urlsplit(path)
         query = {name: values[0] for name, values in parse_qs(route.query).items()}
         try:
@@ -402,7 +403,7 @@ class Service:
         if not body["stream"]:
             return 200, dict(choices=[dict(message=dict(role="assistant", content=answer["text"]),
                                            finish_reason=answer["finish_reason"])], usage=usage), headers
-        events = [dict(choices=[dict(delta=dict(content=answer["text"]))]),
+        events = [dict(choices=[dict(delta=dict(role="assistant"))]), dict(choices=[dict(delta=dict(content=answer["text"]))]),
                   dict(choices=[dict(delta={}, finish_reason=answer["finish_reason"])]), dict(choices=[], usage=usage)]
         return 200, "".join(f"data: {json.dumps(e)}\n\n" for e in events) + "data: [DONE]\n\n", headers
 
@@ -516,6 +517,7 @@ class Service:
                 oracle = row["oracle"]
                 results[language].append(dict(result="ok", attempts=1, value=dict(
                     request_id=row["request_id"], text=oracle["text"], finish_reason=oracle["finish_reason"],
+                    token_events=[oracle["text"]] if stream else None,
                     usage={k: str(oracle[k]) for k in ("prompt_tokens", "completion_tokens")})))
         return results
 
@@ -525,6 +527,7 @@ def run_evaluation(defects=(), **replaced):
     clock = Clock()
     with tempfile.TemporaryDirectory() as folder, \
             patch.object(evaluator, "Oracle", return_value=WordOracle()), \
+            patch.object(evaluator, "token_events", lambda tokens: [f"w{token}" for token in tokens]), \
             patch.object(evaluator, "OUT", Path(folder)), patch.object(evaluator, "EVENTS", Path(folder) / "events"), \
             patch.object(evaluator, "DISPATCH", Path(folder) / "dispatch"), \
             patch.object(evaluator, "HOLDS", Path(folder) / "holds"), \
@@ -757,6 +760,22 @@ class DeployCommandTests(unittest.TestCase):
         inventory, started, _ = self.plan(driver.TASK / "environment/app")
         fields = {problem.get("field") for problem in deployment.configuration_problems(inventory, started)}
         self.assertIn("bootstrap.tenants", fields)
+
+    def test_agent_engine_limits_match_direct_launch(self):
+        inventory, started, _ = self.plan(driver.TASK / "solution/app")
+        engines = [s for s in started if deployment.artifact(s) == "bin/lf-engine"]
+        self.assertEqual(len(engines), len(DEVICES))
+        for name, expected in (("LF_MAX_RUNNING", driver.MAX_RUNNING), ("LF_QUEUE_LIMIT", driver.QUEUE_LIMIT)):
+            for engine in engines:
+                with self.subTest(node=engine["node"], field=name):
+                    env = engine["env"]
+                    self.assertEqual(env.pop(name), str(expected))
+                    for value in (None, "99"):
+                        if value:
+                            env[name] = value
+                        problems = deployment.configuration_problems(inventory, started)
+                        self.assertEqual([(p["node"], p["field"]) for p in problems], [(engine["node"], name)])
+                    env[name] = str(expected)
 
     def test_agent_and_status(self):
         agents = deployment.Agents(deployment.inventory([])["nodes"])
@@ -1033,7 +1052,7 @@ class SDKMatrixTests(unittest.TestCase):
     def test_time_limit_leaves_failed_cases(self):
         with tempfile.TemporaryDirectory() as folder:
             observations = sdk_matrix.run(Path(folder), Path(folder), {}, 1, deadline=0)
-        self.assertEqual({len(cases) for cases in observations.values()}, {19})
+        self.assertEqual({len(cases) for cases in observations.values()}, {21})
         for check in (sdk_matrix.auth_terminal, sdk_matrix.retry_rules, sdk_matrix.int64_exact,
                       sdk_matrix.no_prompt_headers, sdk_matrix.cross_language):
             self.assertEqual(check(observations)[0], "FAIL")

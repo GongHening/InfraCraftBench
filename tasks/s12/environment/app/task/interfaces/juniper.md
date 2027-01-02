@@ -187,6 +187,9 @@ bounds is `400 invalid_request`):
   of the unit, over all its sequence handles and devices.
 * A retry after a kill of any service belongs to the unit of the original request, whose admission time
   and counters survive the kill.
+* A same-key retry executed after an alias move can use another version. Report the unit's single
+  logical charge (`requests`, `prompt_tokens`, `completion_tokens`) together on one of the versions
+  that served it. Each version still reports its own samples in `device_tokens`.
 * `device_tokens` is the number of tokens the device sampled (`tokens_produced`, EOS included) for
   sequences bound to that release under the request tags of the window's units, including retries,
   recomputation and work for streams that the client abandoned. It is compared with the device's own

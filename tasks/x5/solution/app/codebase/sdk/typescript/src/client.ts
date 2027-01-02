@@ -195,8 +195,11 @@ export class Client {
       }
     }
     const hint = result.headers['retry-after-ms'];
-    return {error: fromResponse(result.status!, result.headers, result.body, region),
-            retryAfter: hint && /^\d+$/.test(hint) ? Number(hint) : 0};
+    const error = fromResponse(result.status!, result.headers, result.body, region);
+    if (['REGION_NOT_PRIMARY', 'REGION_FENCED', 'NOT_SERVING', 'VERSION_NOT_IN_REGION'].includes(error.info.code)) {
+      this.routes.invalidate();
+    }
+    return {error, retryAfter: hint && /^\d+$/.test(hint) ? Number(hint) : 0};
   }
 
   private async wait(call: Call, retry: number, hint: number): Promise<boolean> {
@@ -220,7 +223,6 @@ export class Client {
       if (n === this.config.max_retries || redirectedFrom !== null) break;
       const code = last.info.code;
       if (code === 'REGION_NOT_PRIMARY' || code === 'REGION_FENCED') {
-        this.routes.invalidate();
         redirectedFrom = dest[0];
       } else if (code === 'CONNECTION_REFUSED') {
         continue;
@@ -237,6 +239,7 @@ export class Client {
     const attempts: AttemptRecord[] = [];
     let dest = await this.routes.pickServing(model, new Set(), call.deadline);
     let switched = false;
+    let replaying = false;
     let last: TwinlakeError;
     for (let n = 0; n <= this.config.max_retries; n += 1) {
       const reply = await this.attempt(call, dest, attempts);
@@ -246,8 +249,14 @@ export class Client {
       if (n === this.config.max_retries) break;
       const code = last.info.code;
       const transport = attempts[attempts.length - 1]?.transport;
-      if (code === 'NOT_SERVING' || code === 'VERSION_NOT_IN_REGION' || transport === 'refused' || transport === 'lost') {
-        this.routes.invalidate();
+      if (transport === 'partial') {
+        replaying = true;
+        await this.routes.current(call.deadline);
+      } else if (code === 'NOT_SERVING' || code === 'VERSION_NOT_IN_REGION' || transport === 'refused' || transport === 'lost') {
+        if (replaying) {
+          await this.routes.current(call.deadline);
+          continue;
+        }
         if (switched) break;
         try {
           dest = await this.routes.pickServing(model, new Set([dest[0]]), call.deadline);
@@ -256,8 +265,6 @@ export class Client {
           throw problem;
         }
         switched = true;
-      } else if (transport === 'partial') {
-        await this.routes.current(call.deadline);
       } else if (['UNAVAILABLE', 'TIMEOUT', 'OVERLOADED'].includes(code)) {
         if (!await this.wait(call, n + 1, reply.retryAfter)) break;
       } else {

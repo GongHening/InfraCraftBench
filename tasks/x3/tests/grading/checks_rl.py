@@ -3,6 +3,8 @@ raising Violation (FAIL), Incomplete (INCONCLUSIVE) or InfraError (ERROR_INFRA).
 from __future__ import annotations
 
 import base64
+from bisect import bisect_left
+from collections import defaultdict
 from pathlib import Path
 import re
 import statistics
@@ -10,6 +12,7 @@ import struct
 import sys
 
 from model import Incomplete, require
+from lineage import GROUP_SIZE
 from objlog import ObjectLog, VERSION_KEY
 from rewardlog import RewardLog
 from plan import PAGE_LIMITS
@@ -210,27 +213,53 @@ def lineage(context, seed):
     family = "clean"
     case, job, view = _setup(context, family, seed)
     result[family] = _lineage_valid(context, case, job, view)
-    result[family]["peak_buffered_samples"] = _buffer_peak(view)
+    drops = [e for e in context.final_list(case, job, "events") if e.get("type") == "group_dropped"]
+    result[family]["peak_buffered_samples"] = _buffer_peak(view, drops)
     return result
 
 
-def _buffer_peak(view):
-    """Samples of acknowledged groups that were not yet delivered to the trainer, at their highest."""
+def _buffer_peak(view, drops=(), decision_ns=0):
+    """Count each acknowledged record until first delivery or its explicit drop, including rolled-back attempts."""
     limit = view.spec["buffer"]["max_samples"]
-    first_submit, first_delivery = {}, {}
-    for generation in view.generations:
-        if generation.submitted_ns is not None and generation.done is not None:
-            digest = generation.done["record_sha256"]
-            first_submit[digest] = min(first_submit.get(digest, generation.submitted_ns), generation.submitted_ns)
+    dropped, delivered = defaultdict(list), defaultdict(list)
+    if drops:
+        # The public event carries Unix milliseconds. Use the earliest possible instant in that
+        # millisecond and the largest observed clock offset so ties do not invent overflows.
+        offsets = [row["at_unix_ns"] - row["at_ns"] for row in view.case.audit() if "at_unix_ns" in row]
+        if not offsets:
+            raise Incomplete("no audit clock sample for the drop events")
+        offset = max(offsets)
+        for event in drops:
+            require(type(event.get("at_ms")) is int, "group_dropped lacks an integer timestamp")
+            at = max(decision_ns, event["at_ms"] * 1_000_000 - offset)
+            dropped[event["position"], event["version"]].append(at)
     for execution in view.all_executions():
         for group in execution.batch["groups"]:
-            digest = group["record_sha256"]
-            first_delivery[digest] = min(first_delivery.get(digest, execution.batch_ns), execution.batch_ns)
+            delivered[group["record_sha256"]].append(execution.batch_ns)
+    for times in (*dropped.values(), *delivered.values()):
+        times.sort()
+    # Identical resubmissions share a reservation. A new generation after a drop may
+    # have the same digest and needs its own reservation, even on the same worker.
+    first_submit = {}
+    for g in view.generations:
+        if g.submitted_ns is None or g.done is None:
+            continue
+        times = dropped.get((g.position, g.version), ())
+        index = bisect_left(times, g.begin_ns - 1_000_000)
+        previous = times[index - 1] if index else 0
+        following = times[index] if index < len(times) else None
+        key = g.done["record_sha256"], previous, following
+        first_submit[key] = min(first_submit.get(key, g.submitted_ns), g.submitted_ns)
     points = []
-    for digest, start in first_submit.items():
-        if digest in first_delivery and first_delivery[digest] > start:
-            points.append((start, 8))
-            points.append((first_delivery[digest], -8))
+    for (digest, previous, end), start in first_submit.items():
+        times = delivered[digest]
+        index = bisect_left(times, previous)
+        if index < len(times) and (end is None or times[index] < end):
+            end = times[index]
+        if end is None or end > start:
+            points.append((start, GROUP_SIZE))
+            if end is not None:
+                points.append((end, -GROUP_SIZE))
     occupancy, peak = 0, 0
     for _, delta in sorted(points, key=lambda p: (p[0], p[1])):
         occupancy += delta
@@ -391,6 +420,18 @@ def checkpoint_cadence(context, seed):
     result[family] = len(commits)
     if not delays:
         raise Incomplete("no obsolete checkpoint cleanup observed")
+    retained = ordered[-keep:]
+    listing = context.final_list(case, job, "checkpoints")
+    require(len(listing) == len(retained), "wrong number of retained checkpoints in the final listing")
+    states = context.replay(case, view)["state_at"]
+    for commit, item in zip(retained, listing):
+        require(isinstance(item, dict) and item.get("manifest_key") == commit["key"]
+                and all(item.get(field) == commit[field] for field in ("version", "updates_applied", "manifest_sha256")),
+                "retained checkpoint listing differs from the object store")
+        updates = commit["updates_applied"]
+        require(0 <= updates <= view.total and commit["version"] == view.initial + updates,
+                "retained checkpoint version differs from its update count")
+        log.check_retained(commit, bucket, job["tenant"], states[str(updates)])
     return {**result, "checkpoint_gc_s": max(delays) / 1e9}
 
 

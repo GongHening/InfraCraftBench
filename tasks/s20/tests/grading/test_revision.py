@@ -80,7 +80,7 @@ class TransportTests(unittest.TestCase):
                        path=path, wire_plan=b.plan_id, start_ns=pid, send_ns=pid + 1, end_ns=pid + 2, impairment=None,
                        token_digest=rows_digest([b.tokens(0)] * 4), records=4)
             if not self.traffic:
-                self.traffic.append(dict(row, wire_plan=a.plan_id, start_ns=110, send_ns=115, end_ns=120,
+                self.traffic.append(dict(row, wire_plan=a.plan_id, start_ns=110, headers_ns=113, send_ns=115, end_ns=120,
                                          impairment="previous_plan", records=0, token_digest=rows_digest([a.tokens(0)] * 4)))
             self.traffic.append(row)
             batch = dict(node="trainer-0", pid=pid, at_ns=pid + 3)
@@ -99,6 +99,22 @@ class TransportTests(unittest.TestCase):
 
     def test_valid_stale_frame_and_refetch(self):
         self.assertEqual(_transport(self.run_data, *self.attempts, thaw=250), (1, 4))
+
+    def test_retry_from_the_header_can_precede_the_body(self):
+        stale = self.traffic[0]
+        stale.update(send_ns=130, end_ns=131)
+        for complete in (True, False):
+            stale["complete"] = complete
+            self.assertEqual(_transport(self.run_data, *self.attempts, thaw=250), (1, 4))
+        stale["headers_ns"] = None
+        with self.assertRaises(Failure):
+            _transport(self.run_data, *self.attempts, thaw=250)
+
+    def test_a_previous_fetch_cannot_replace_a_retry(self):
+        self.traffic.append(dict(self.traffic[1], start_ns=100, send_ns=105, end_ns=106))
+        self.traffic[1].update(start_ns=135, send_ns=136, end_ns=137)
+        with self.assertRaisesRegex(Failure, "before a valid refetch"):
+            _transport(self.run_data, *self.attempts, thaw=250)
 
     def test_missing_or_false_refetch(self):
         original = deepcopy(self.traffic)

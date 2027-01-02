@@ -1,5 +1,5 @@
 """Offline tests of this task's own checks: a compliant server passes and each violation fails. No containers."""
-from contextlib import contextmanager
+from contextlib import closing, contextmanager, suppress
 from pathlib import Path
 import queue
 import socket
@@ -52,15 +52,32 @@ class Server:
         self.kind, self.rows = kind, {}
         self.listener = socket.create_server(("127.0.0.1", 0))
         self.addr = "127.0.0.1:%d" % self.listener.getsockname()[1]
-        threading.Thread(target=self.accept, daemon=True).start()
+        self.clients = []
+        self.stopped = threading.Event()
+        self.listener.settimeout(0.05)  # Closing a listener in another thread may not wake accept().
+        self.acceptor = threading.Thread(target=self.accept, daemon=True)
+        self.acceptor.start()
+
+    def close(self):
+        self.stopped.set()
+        self.acceptor.join()
+        self.listener.close()
+        for sock, reader in self.clients:
+            with suppress(OSError):
+                sock.shutdown(socket.SHUT_RDWR)  # Unblock recv and sendall if a check failed early.
+            reader.join()
 
     def accept(self):
-        while True:
+        while not self.stopped.is_set():
             try:
                 sock, _ = self.listener.accept()
+            except TimeoutError:
+                continue
             except OSError:
                 return
-            threading.Thread(target=self.serve, args=(sock,), daemon=True).start()
+            reader = threading.Thread(target=self.serve, args=(sock,), daemon=True)
+            reader.start()
+            self.clients.append((sock, reader))
 
     def execute(self, name, fields):
         if name == "PUT":
@@ -87,8 +104,10 @@ class Server:
 
     def serve(self, sock):
         work = queue.Queue()
-        if self.kind in ("ahead", "greedy"):
-            threading.Thread(target=self.writer, args=(sock, work), daemon=True).start()
+        writer = None
+        if self.kind in ("ahead", "greedy", "mixed"):
+            writer = threading.Thread(target=self.writer, args=(sock, work), daemon=True)
+            writer.start()
         buf = bytearray()
         try:
             while chunk := sock.recv(1 << 20):
@@ -100,19 +119,28 @@ class Server:
                     del buf[:used]
                     message = SCHEMA.message_by_opcode[frame.opcode]
                     fields, _ = SCHEMA.decode_fields(message["request"]["fields"], frame.body)
-                    item = (message["name"], frame.request_id, fields,
-                            self.execute("PUT", fields) if self.kind == "ahead" and message["name"] == "PUT" else None)
+                    name, rid = message["name"], frame.request_id
+                    ahead = self.kind == "ahead" and name == "PUT"
+                    if self.kind == "mixed":
+                        # Snapshot the first 16 GETs and leave the first 10 large PUTs queued.
+                        ahead = (name == "GET" and 2000 <= rid < 2016) or (name == "PUT" and rid >= 1010)
+                    item = (name, rid, fields, self.execute(name, fields) if ahead else None)
                     if self.kind in ("blocking", "in place"):
                         self.answer(sock, item)
                     else:
                         work.put(item)
         except OSError:
             pass
+        finally:
+            if writer is not None:
+                work.put(None)
+                writer.join()
+            sock.close()
 
     def writer(self, sock, work):
         try:
-            while True:
-                self.answer(sock, work.get())
+            while (item := work.get()) is not None:
+                self.answer(sock, item)
         except OSError:
             pass
 
@@ -146,15 +174,22 @@ class ContractTest(unittest.TestCase):
 
 class ReadingStopsTest(unittest.TestCase):
     def check(self, kind):
-        server = Server(kind)
-        keys = [b"big%02d" % i for i in range(d2_checks.GETS)]
-        server.rows.update((key, (1, bytearray(VALUE))) for key in keys)
-        ctx = Context(connect=lambda timeout=10: kvp.connect(SCHEMA, server.addr, timeout=timeout))
-        try:
+        with closing(Server(kind)) as server:
+            keys = [b"big%02d" % i for i in range(d2_checks.GETS)]
+            server.rows.update((key, (1, bytearray(VALUE))) for key in keys)
+
+            @contextmanager
+            def connect(timeout=10):
+                with kvp.connect(SCHEMA, server.addr, timeout=timeout) as client:
+                    try:
+                        yield client
+                    finally:
+                        with suppress(OSError):
+                            client.sock.shutdown(socket.SHUT_RDWR)  # Wake a pending send on a failed response check.
+
+            ctx = Context(connect=connect)
             with patch.object(d2_checks, "_on_node", lambda ctx, *_: Path("/proc/net/tcp").read_text()):
                 d2_checks.reading_stops(ctx, keys, VALUE)
-        finally:
-            server.listener.close()
         return ctx.notes["reading_stops"]
 
     def test_server_that_blocks_or_executes_ahead_passes(self):
@@ -164,6 +199,24 @@ class ReadingStopsTest(unittest.TestCase):
     def test_server_that_goes_on_reading_fails(self):
         with self.assertRaisesRegex(TestFailure, "had not processed"):
             self.check("greedy")
+
+    def test_backlog_uses_lower_bounds_and_one_frame_tolerance(self):
+        mib = 1 << 20
+
+        def check(read, done, old, written):
+            d2_checks.check_backlog(Context(), read * mib, done, mib, old * mib, written * mib)
+
+        check(10, 5, 16, 4)
+        check(0, 0, 21, 4)        # no later read observed
+        check(48, 48, 2, 4)       # every PUT processed, all old replies may have reached TCP
+        with self.assertRaisesRegex(TestFailure, "unwritten responses"):
+            check(10, 0, 16, 4)
+        with self.assertRaisesRegex(TestFailure, "unwritten responses"):
+            check(1, 1, 21, 4)
+
+    def test_requests_and_unwritten_responses_together(self):
+        with self.assertRaisesRegex(TestFailure, "unwritten responses"):
+            self.check("mixed")
 
     def test_server_that_changes_a_value_while_sending_it_fails(self):
         with self.assertRaisesRegex(TestFailure, "GET 20.. returned version 1 with bytes that are not the value"):
@@ -175,7 +228,6 @@ class DeployContractTest(unittest.TestCase):
 
     @contextmanager
     def context(self, port=7400, environ=()):
-        server = Server("blocking")
         node = SimpleNamespace(name="n1", agent_url="http://10.0.0.1:7070", container="n1")
         given = {"IDD_NODE": "n1", "IDD_NODES_API": "n1=http://10.0.0.1:7070", "IDD_NODE_TOKEN": self.TOKEN,
                  "IDD_DATA_DIR": "/data", "IDD_APP_DIR": "/opt/app", "IDD_TMP_DIR": "/tmp",
@@ -185,13 +237,13 @@ class DeployContractTest(unittest.TestCase):
                                   f"   1: 0100000A:{port:04X} 00000000:0000 0A 00000000:00000000 00:0\n"
                                   f"   2: 0100000A:{7071:04X} 0200000A:1F90 01 00000000:00000010 00:0\n",
                  "/proc/7/environ": "".join(f"{key}={value}\0" for key, value in given.items())}
-        ctx = Context(endpoints={"services": {"kv": [server.addr]}},
-                      params={"reserved": {"node_agent_port": 7070, "ports": [7070, 7071, 9464]}},
-                      cluster=SimpleNamespace(nodes=[node], deployment_token=self.TOKEN),
-                      procstat=lambda: {"services": {"kv": {"pids": [7]}, "done": {"pids": None}}})
-        with patch.object(d2_checks, "_on_node", lambda ctx, _, path, *rest: texts[path]):
+        with closing(Server("blocking")) as server, \
+                patch.object(d2_checks, "_on_node", lambda ctx, _, path, *rest: texts[path]):
+            ctx = Context(endpoints={"services": {"kv": [server.addr]}},
+                          params={"reserved": {"node_agent_port": 7070, "ports": [7070, 7071, 9464]}},
+                          cluster=SimpleNamespace(nodes=[node], deployment_token=self.TOKEN),
+                          procstat=lambda: {"services": {"kv": {"pids": [7]}, "done": {"pids": None}}})
             yield ctx
-        server.listener.close()
 
     def test_reserved_ports_and_variables(self):
         with self.context() as ctx:

@@ -153,14 +153,15 @@ class Journal:
         self.changed = threading.Condition()
         self.rows = []                      # encoded, not durable yet
         self.added = self.durable = 0       # rows so far
-        self.failing = False                # the store does not carry out writes at present
+        self.pending = {}                   # receipt ID -> row number, until durable
         threading.Thread(target=self.write, daemon=True).start()
 
     def append(self, receipt):
         """Add a receipt and return its number."""
         with self.changed:
-            self.rows.append(compact(receipt))
+            self.rows.append((receipt["id"], compact(receipt)))
             self.added += 1
+            self.pending[receipt["id"]] = self.added
             self.changed.notify_all()
             return self.added
 
@@ -171,18 +172,18 @@ class Journal:
             if not self.changed.wait_for(lambda: self.durable >= number, timeout):
                 raise Error("UNAVAILABLE", False)
 
-    def wait_unless_failing(self, number):
-        """Wait for a receipt, but not for a store that fails. It is then written as soon as the store is back."""
+    def pending_number(self, identity):
+        """Zero for receipts already durable, including those loaded after restart."""
         with self.changed:
-            if not self.changed.wait_for(lambda: self.durable >= number or self.failing, .5):
-                self.failing = True
+            return self.pending.get(identity, 0)
 
     def write(self):
         segment, stored = 0, []
         while True:
             with self.changed:
                 self.changed.wait_for(lambda: self.rows)
-                rows, self.rows = self.rows, []
+                batch, self.rows = self.rows, []
+            rows = [data for _, data in batch]
             while True:
                 try:
                     self.bucket.store(f"{self.prefix}{segment:08d}", b"[" + b",".join(stored + rows) + b"]")
@@ -190,13 +191,13 @@ class Journal:
                 except (Error, *TRANSPORT):
                     # The store may carry this write out later, over a newer one: do not use the object again.
                     segment, stored = segment + 1, []
-                    with self.changed:
-                        self.failing = True
-                        self.changed.notify_all()
                     time.sleep(.2)
             stored += rows
             if len(stored) >= self.ROWS or sum(map(len, stored)) >= self.BYTES:
                 segment, stored = segment + 1, []
             with self.changed:
-                self.durable, self.failing = self.durable + len(rows), False
+                self.durable += len(rows)
+                for identity, _ in batch:
+                    if self.pending.get(identity, 0) <= self.durable:
+                        self.pending.pop(identity, None)
                 self.changed.notify_all()

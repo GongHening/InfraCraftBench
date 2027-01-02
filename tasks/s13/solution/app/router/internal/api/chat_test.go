@@ -301,3 +301,48 @@ func TestOnlyDefiniteRefusalsAreRepeated(t *testing.T) {
 		})
 	}
 }
+
+func TestSessionlessCutRetainsServingTupleAndFirstAdmission(t *testing.T) {
+	dir := t.TempDir()
+	engines := map[string]*fakeEngine{v1: startEngine(t, complete), v2: startEngine(t, complete)}
+	up, events := startLedger(t, http.StatusCreated)
+	before := startRouter(t, dir, up, engines)
+	setWeight(t, before, 100)
+	body := strings.Replace(streamBody, "sim-7b", "sim-7b:support", 1)
+	start := time.Now().Add(-2 * time.Second)
+	r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+	r.Header.Set("Authorization", "Bearer secret")
+	r.Header.Set("Idempotency-Key", "k")
+	w := httptest.NewRecorder()
+	// Stop immediately after the first event, before the interrupted usage event can be persisted.
+	func() {
+		defer func() {
+			if err := recover(); err != http.ErrAbortHandler {
+				t.Fatalf("stream did not begin: %v", err)
+			}
+		}()
+		before.serveChat(watcher{w, `"content":"a"`, func() { panic(http.ErrAbortHandler) }}, r, &call{started: start})
+	}()
+	if !strings.Contains(w.Body.String(), `"role":"assistant"`) || w.Header().Get("X-Halyard-Release") != v2 {
+		t.Fatalf("first response %v %s", w.Header(), w.Body)
+	}
+	after := startRouter(t, dir, up, engines)
+	setWeight(t, after, 0)
+	again := answer(after, "k", "", body)
+	if again.Code != http.StatusOK || again.Header().Get("X-Halyard-Replay") != "" {
+		t.Fatalf("retry did not execute: %d %v", again.Code, again.Header())
+	}
+	for _, header := range []string{"X-Halyard-Release", "X-Halyard-Adapter", "X-Halyard-Template"} {
+		if got, want := again.Header().Get(header), w.Header().Get(header); got != want {
+			t.Errorf("retry %s = %s, want %s", header, got, want)
+		}
+	}
+	usage := received(t, after, events, 1)["k/2"]
+	if usage.AdmittedMS != start.UnixMilli() {
+		t.Errorf("admitted_ms = %d, want %d", usage.AdmittedMS, start.UnixMilli())
+	}
+	if got := answer(after, "other", "", body).Header().Get("X-Halyard-Release"); got != v1 {
+		t.Errorf("fresh key got %s, want %s", got, v1)
+	}
+	received(t, after, events, 1)
+}

@@ -21,6 +21,16 @@ def spawn(*arguments: str, **options) -> subprocess.Popen:
     return subprocess.Popen([sys.executable, "-B", *arguments], cwd=CODEBASE, stdin=subprocess.DEVNULL, **options)
 
 
+def cpu_ticks(pid: int) -> int | None:
+    """User and system CPU ticks of a rank during interpreter startup."""
+    try:
+        text = Path(f"/proc/{pid}/stat").read_text()
+        fields = text[text.rfind(")") + 2:].split()
+        return int(fields[11]) + int(fields[12])
+    except OSError:
+        return None
+
+
 def name_of(pid: int) -> str | None:
     """The name of a running process, or None if it has ended."""
     try:

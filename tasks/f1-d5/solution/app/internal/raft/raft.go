@@ -933,9 +933,8 @@ func (r *Raft) sendAppend(to string, sendIfEmpty bool) {
 	}
 }
 
-// maybeCommit advances the commit index to the highest entry of the
-// current term that is durable on a majority of the voters.
-func (r *Raft) maybeCommit() bool {
+// quorumIndex returns the highest index durable on a majority of the current voters.
+func (r *Raft) quorumIndex() uint64 {
 	m := make([]uint64, 0, len(r.voters))
 	for _, id := range r.voters {
 		if id == r.id {
@@ -947,16 +946,34 @@ func (r *Raft) maybeCommit() bool {
 		}
 	}
 	if len(m) == 0 {
-		return false
+		return 0
 	}
 	slices.Sort(m)
-	q := m[len(m)-(len(m)/2+1)]
-	if t, _ := r.log.term(q); q <= r.log.committed || t != r.term {
+	return m[len(m)-(len(m)/2+1)]
+}
+
+func (r *Raft) maybeCommit() bool {
+	wasInTerm := r.committedInTerm()
+	before := r.log.committed
+	for r.state == stateLeader {
+		q := r.quorumIndex()
+		if t, _ := r.log.term(q); q <= r.log.committed || t != r.term {
+			break
+		}
+		// The old quorum can certify the configuration entry. Every
+		// subsequent operation needs a quorum of the resulting voters.
+		for i := r.log.committed + 1; i < q; i++ {
+			if r.log.entry(i).Type == EntryConfig {
+				q = i
+				break
+			}
+		}
+		r.commitTo(q)
+	}
+	if r.log.committed == before {
 		return false
 	}
-	wasInTerm := r.committedInTerm()
-	r.commitTo(q)
-	if !wasInTerm && r.state == stateLeader {
+	if !wasInTerm && r.committedInTerm() && r.state == stateLeader {
 		wait := r.readsWait
 		r.readsWait = nil
 		for _, req := range wait {

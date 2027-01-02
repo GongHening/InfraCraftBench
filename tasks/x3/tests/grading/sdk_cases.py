@@ -77,8 +77,11 @@ def cases(seed: int) -> list:
     add("get-int64-split", "get_job", {"job_id": job["job_id"]}, [respond(job)], [req("GET", path_job)], ok(job, 1), split=True)
     add("submit-int64", "submit", {"job": spec, "idempotency_key": "k-%d" % seed}, [respond(job, 201)],
         [req("POST", "/v1/jobs", spec, key="k-%d" % seed)], ok(job, 1, 201))
-    add("submit-retry-key", "submit", {"job": spec}, [error("UNAVAILABLE", 503, True), respond(job, 201)],
-        [req("POST", "/v1/jobs", spec, key="same"), req("POST", "/v1/jobs", spec, waits=50, key="same")], ok(job, 2, 201))
+    adaptive = dict(spec, max_staleness={"versions": 1, "prefetch_groups": 2})
+    accepted = dict(job, spec=adaptive)
+    add("submit-retry-key", "submit", {"job": adaptive}, [error("UNAVAILABLE", 503, True), respond(accepted, 201)],
+        [req("POST", "/v1/jobs", adaptive, key="same"), req("POST", "/v1/jobs", adaptive, waits=50, key="same")],
+        ok(accepted, 2, 201))
     add("submit-conflict", "submit", {"job": spec, "idempotency_key": "k2-%d" % seed}, [error("CONFLICT", 409, False)],
         [req("POST", "/v1/jobs", spec, key="k2-%d" % seed)], err("CONFLICT", False, 1, 409))
     add("quota-exceeded", "submit", {"job": spec, "idempotency_key": "k3-%d" % seed}, [error("QUOTA_EXCEEDED", 429, False)],

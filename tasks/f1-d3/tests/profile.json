@@ -1,6 +1,6 @@
 {
   "task": "F1-D3",
-  "profile": "single-host-v4-paired-compact2",
+  "profile": "single-host-v5-paired",
   "roles": [
     "n1",
     "deployer",
@@ -573,6 +573,8 @@
     "infrastructure/internal/kvp",
     "infrastructure/internal/workload",
     "infrastructure/loadgen/idload",
+    "infrastructure/loadgen/idcheck",
+    "infrastructure/fault-injection/idfs",
     "infrastructure/loadgen/Dockerfile",
     "infrastructure/loadgen/Dockerfile.dockerignore",
     "infrastructure/loadgen/install-paired-idload"

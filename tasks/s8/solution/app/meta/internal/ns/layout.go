@@ -76,7 +76,7 @@ func mergeChunks(old, updates []ChunkRef, size uint64, chunkKiB uint32) []ChunkR
 }
 
 // commit replaces chunks of a file through a write handle and sets its size.
-func (s *Service) commit(sess string, h, ino, size uint64, chunks []ChunkRef, mtime int64) ([]lmp.Value, error) {
+func (s *Service) commit(sess string, h, ino, size uint64, chunks []ChunkRef, keep, generation uint64) ([]lmp.Value, error) {
 	held, node, err := s.handleInode(sess, h)
 	if err != nil {
 		return nil, err
@@ -84,19 +84,27 @@ func (s *Service) commit(sess string, h, ino, size uint64, chunks []ChunkRef, mt
 	if !held.Write || held.Ino != ino {
 		return nil, StStale
 	}
+	// The same session can hold multiple write handles. A stale draft has
+	// no effect. Record its empty reply so even a delayed retry must rebase.
+	if node.Gen != generation {
+		return []lmp.Value{}, nil
+	}
 	if err = s.consumeIntents(sess, h, chunks); err != nil {
 		return nil, err
 	}
-	updated := mergeChunks(node.Chunks, chunks, size, node.ChunkKiB)
+	// Discard chunks beyond the lowest pending truncate even if the file
+	// grew again before fsync. The client replaces a partially cut chunk.
+	base := node.Chunks
+	if keep < node.Size {
+		base = mergeChunks(base, nil, keep, node.ChunkKiB)
+	}
+	updated := mergeChunks(base, chunks, size, node.ChunkKiB)
 	if err = s.retireChunks(append(node.Chunks, chunks...), updated); err != nil {
 		return nil, err
 	}
 	node.Chunks = updated
 	node.Size = size
 	node.MtimeNs = nowNs()
-	if mtime > 0 {
-		node.MtimeNs = mtime
-	}
 	node.Gen++
 	if err = s.write(shardOf(ino), put(inodeKey(ino), node)); err != nil {
 		return nil, err

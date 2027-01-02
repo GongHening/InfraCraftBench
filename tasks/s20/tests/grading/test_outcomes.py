@@ -319,6 +319,8 @@ class RunnerTests(Temporary):
         runner.copy_checkpoint = vanish
         self.assertEqual(runner.checkpoint_copies("job"), set())
         self.assertEqual(runner.obs.problems, {})
+        event, = runner.obs.rows["lifecycle"]
+        self.assertEqual((event["kind"], event["detail"]["step"]), ("checkpoint_retired", 24))
 
     def test_damage_is_no_commit_and_its_replacement_is_one(self):
         runner = self.runner()
@@ -356,6 +358,13 @@ class RunnerTests(Temporary):
                 validator({"$ref": "#/$defs/" + stream, "$defs": schema["$defs"]}).validate(row)
         with self.assertRaises(CandidateFailure):
             runner.damage_checkpoints("unknown", [])
+        commit("4")
+        runner.damage_checkpoints("job", [dict(file="model.safetensors", effect="flip"),
+                                          dict(file="manifest.json", effect="wrong_world_size")])
+        for step in ("4", "9"):
+            self.assertEqual(json.loads((job / step / "manifest.json").read_text()), dict(world_size=2))
+            self.assertEqual((job / step / "extra.json").read_bytes(), weights)
+        self.assertEqual(runner.checkpoint_copies("job"), set())
 
     def test_failed_resource_sample_is_made_up_by_the_next(self):
         runner = self.runner()

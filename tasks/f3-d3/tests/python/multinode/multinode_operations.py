@@ -10,8 +10,7 @@ import time
 from .multinode_probe import TRAINCTL, SubmissionFailure, job_identity, stage_input
 from .multinode_queries import job_status
 
-# As long as an answer to one trainctl action may take: it returns once the action has settled.
-ACTION_SECONDS = 35
+ACTION_SECONDS = {"submit": 60, "cancel": 30, "resume": 30}
 
 
 class JobActions:
@@ -22,18 +21,21 @@ class JobActions:
         self.rows = []
         self.current = None
 
+    def live_workers(self, job):
+        with self.audit.lock:
+            return sorted(row["pid"] for row in self.audit.attempts.values() if row["job_id"] == job
+                          and row["pid"] in self.nodes[row["node"]].pids())
+
     def status(self, job):
         body = job_status(self.origin, job)
-        with self.audit.lock:
-            pids = sorted(row["pid"] for row in self.audit.attempts.values() if row["job_id"] == job
-                          and row["pid"] in self.nodes[row["node"]].pids())
-        return {"at_ns": time.monotonic_ns(), "value": body, "live_worker_pids": pids}
+        return {"at_ns": time.monotonic_ns(), "value": body, "live_worker_pids": self.live_workers(job)}
 
     def command(self, *argv):
+        seconds = ACTION_SECONDS[argv[0]]
         try:
-            return self.nodes["controller"].command(TRAINCTL, *argv, "--json", timeout=ACTION_SECONDS)
+            return self.nodes["controller"].command(TRAINCTL, *argv, "--json", timeout=seconds)
         except subprocess.TimeoutExpired as error:
-            raise SubmissionFailure(f"trainctl {argv[0]} did not return within {ACTION_SECONDS} s") from error
+            raise SubmissionFailure(f"trainctl {argv[0]} did not return within {seconds} s") from error
 
     def queue(self, spec):
         """Submit a second job of the same shape. The first one holds the slots, so it has to wait."""
@@ -50,10 +52,13 @@ class JobActions:
     def execute(self, op, verb, job):
         self.current = op
         command = self.command(verb, job)
+        # Check rank exit immediately. A later HTTP round trip can hide an early cancel reply.
+        pids = self.live_workers(job)
         observed = self.status(job)
-        row = {"op": op, "job": job, "request_ns": command["at_ns"], "settled_ns": observed["at_ns"],
+        row = {"op": op, "job": job, "request_ns": command["at_ns"], "end_ns": command["end_ns"],
+               "settled_ns": observed["at_ns"],
                "exit_code": command["exit_code"], "stdout": command["stdout"], "stderr": command["stderr"],
-               "observed_state": observed["value"]["state"], "live_worker_pids": observed["live_worker_pids"],
+               "observed_state": observed["value"]["state"], "live_worker_pids": sorted(set(pids + observed["live_worker_pids"])),
                "actual_status": observed}
         self.rows.append(row)
         return row
@@ -146,7 +151,8 @@ class OperationTrial(JobActions):
         return len(self.resumed) < 2 or now_ns <= self.resumed[-1]["settled_ns"]
 
     def finish(self, restore_reads):
-        self.thread.join(timeout=10)
+        # After success the trial still sends two commands, each followed by a status request.
+        self.thread.join(timeout=2 * (ACTION_SECONDS["cancel"] + 3))
         if self.failure:
             raise self.failure
         if self.thread.is_alive():

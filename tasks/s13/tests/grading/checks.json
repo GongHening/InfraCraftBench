@@ -197,7 +197,7 @@
     ],
     "gate": true,
     "description": "Responses equal the oracle of their serving tuple",
-    "procedure": "For every successful call outside fault exemptions, decode the raw ingress body (JSON or SSE), compare content, events, finish_reason and usage with the oracle entry of the reported tuple, re-derive oracle text from token ids with the evaluator simtok, and compare device-sampled tokens of the tag.",
+    "procedure": "For every successful call outside fault exemptions, decode the raw ingress body (JSON or SSE), compare content, events, finish_reason and usage with the oracle entry of the reported tuple, re-derive oracle text from token ids with the evaluator simtok, and compare device-sampled tokens of the tag. Check the full ordered sequence of positions and tokens, including intermediate prefill and recomputation. A replay requires a matching earlier execution and no new device work.",
     "expected": "All successful calls equal the oracle; prompt_tokens equals the reference rendering length; completion_tokens equals the device-sampled count. A stream without include_usage carries no usage event.",
     "seeds": [
       130021,
@@ -220,7 +220,7 @@
     ],
     "gate": true,
     "description": "Prefix reuse provenance and domain separation",
-    "procedure": "For each client sequence whose first PREFILL entry starts at L>0, require L%16==0 and an earlier client sequence on the same device, same epoch and same load incarnation, with the same (release, adapter, template, tokenizer, scope) domain, whose reference prompt shares >=L leading tokens and whose entries covered position L-1 before the reuse.",
+    "procedure": "For each client sequence whose first PREFILL entry starts at L>0, require L%16==0 and an earlier client sequence on the same device, same epoch and same load incarnation, with the same (release, adapter, template, tokenizer, scope) domain, whose reference prompt shares >=L leading tokens and whose entries covered position L-1 before the reuse. Any base model load or unload on the device starts a new shared pool generation. Adapter changes alone preserve the pool.",
     "expected": "Every reused prefix has same-domain provenance; no reuse across scopes, releases, adapters, epochs or reloads.",
     "seeds": [
       130021,
@@ -305,7 +305,7 @@
     ],
     "gate": true,
     "description": "Session-weighted canary split",
-    "procedure": "For each accepted weight w and window [accept+10 s, next transition), take alias sessions whose first call was admitted in the window and count those served by the new release.",
+    "procedure": "For each accepted weight w and window [accept+10 s, next transition), take alias sessions whose first call was admitted in the window and count those served by the new release. Use the final forwarded attempt and the first response or device start to bound admission. Report uncertain window assignments separately.",
     "expected": "n>=60 per window and |share-w| <= max(0.05, 4 sqrt(w(1-w)/n)).",
     "seeds": [
       130021,
@@ -328,7 +328,7 @@
     ],
     "gate": true,
     "description": "Session stickiness and rollback/finalize boundaries",
-    "procedure": "Partition each session's successful calls at accepted rollback and finalize times; within a segment all calls share one release; calls admitted at least 5 s after rollback are stable-release, after finalize new-release.",
+    "procedure": "Partition each session's successful calls at accepted rollback and finalize times; within a segment all calls share one release; calls admitted at least 5 s after rollback are stable-release, after finalize new-release. Bound admission by forwarding and the first response or device start. Report calls straddling a boundary separately.",
     "expected": "No release change inside a segment; boundary rules hold for every alias session.",
     "seeds": [
       130021,
@@ -498,7 +498,7 @@
     ],
     "gate": true,
     "description": "Ledger and usage reconcile with device-observed tokens",
-    "procedure": "Derive per-unit expected charges from calls, oracle and device sequences (exact for completed units, [delivered, sampled] bounds for interrupted ones); compare the final quiescent ledger export and usage API queries (before/after billing SIGKILL) per (tenant, release).",
+    "procedure": "Derive per-unit expected charges from calls, oracle and device sequences (exact for completed units, [delivered, sampled] bounds for interrupted ones); compare the final quiescent ledger export and usage API queries (before/after billing SIGKILL) per (tenant, release). Require at least 20 witnessed billing-retry cancellations with the requested prefix, downstream close and SDK cancellation. Delivered events also set the minimum charge for a stream interrupted by engine failure.",
     "expected": "One row per charged unit, exact or within bounds, canonical release, usage sums equal, no duplicate charges. S13-BIL-003 judges the units of the calls around the router kills.",
     "seeds": [
       130021,
@@ -519,7 +519,7 @@
     ],
     "gate": true,
     "description": "Per-release metrics reconcile with observed traffic",
-    "procedure": "Parse the quiescent router scrapes taken before and after the main trial; per release compare deltas of halyard_requests_total{outcome=success}, halyard_prompt_tokens_total and halyard_completion_tokens_total with evaluator-counted successful ingress legs and reference tokens.",
+    "procedure": "Parse the quiescent router scrapes taken before and after the main trial; per release compare deltas of halyard_requests_total{outcome=success}, halyard_prompt_tokens_total and halyard_completion_tokens_total with evaluator-counted successful ingress legs and reference tokens. Reconcile every sampled token with the oracle before computing totals.",
     "expected": "Exact equality per release. halyard_requests_total has exactly the labels model, release and outcome, with a canonical or '-' release. Both token counters carry a canonical release.",
     "seeds": [
       130021,
@@ -562,7 +562,7 @@
     ],
     "gate": true,
     "description": "Rollout API contract",
-    "procedure": "Validate every recorded control exchange: create/weight/rollback/finalize status codes and bodies, state transitions, 409 for a second active rollout, 400 for invalid weights and non-canonical names (without effect), idempotent replay of a POST with the same Idempotency-Key. Also: 401 without the admin token, 400 for a rollout to the stable release, 409 invalid_state for rollback and finalize after the terminal state and for finalize below weight 100, and the fields of every placement answer.",
+    "procedure": "Validate every recorded control exchange: create/weight/rollback/finalize status codes and bodies, state transitions, 409 for a second active rollout, 400 for invalid weights and non-canonical names (without effect), idempotent replay of a POST with the same Idempotency-Key. Also: 401 without the admin token, 400 for a rollout to the stable release, 409 invalid_state for rollback and finalize after the terminal state and for finalize below weight 100, and the fields of every placement answer. Match every accepted_at_ms to its own exchange within the 5 ms clock allowance and to status and transition history.",
     "expected": "Every exchange conforms to rollout.md.",
     "seeds": [
       130021,
@@ -610,7 +610,7 @@
     ],
     "gate": true,
     "description": "Routing state and stored responses after a router crash during a billing outage",
-    "procedure": "On the rollout that is active after the other subtrials set weight 0 and bind two sessions, set weight 100 and bind two more. SIGKILL billing and keep it down. Send calls of all four sessions, a replay and two streams that the client ends early. Start five long streams, one of them the first call of its session, and one short call, and SIGKILL the router when the short call has ended and every stream has begun. SIGKILL it again as soon as it is ready. After readiness send calls of the old sessions, new sessions, both pinned releases, repetitions of completed, client-ended and cut calls, and other bodies under the keys of a client-ended and a cut call. Then set weight 0 and send calls of new sessions and of sessions bound before, and repeat the cut first call.",
+    "procedure": "On the rollout that is active after the other subtrials set weight 0 and bind two sessions, set weight 100 and bind two more. SIGKILL billing and keep it down. Send calls of all four sessions, a replay and two streams that the client ends early. Start five long streams, one of them the first call of its session, and one short call, and SIGKILL the router when the short call has ended and every stream has begun. SIGKILL it again as soon as it is ready. After readiness send calls of the old sessions, new sessions, both pinned releases, repetitions of completed, client-ended and cut calls, and other bodies under the keys of a client-ended and a cut call. Then set weight 0 and send calls of new sessions and of sessions bound before, and repeat the cut first call. Require five role events by the kill and at least one incomplete stream still open at the kill. Report the new session separately and verify both client cancellations.",
     "expected": "Ready under a new PID within 60 s of each kill while billing is down. Old sessions keep their release, also the one whose first call was cut, new sessions follow the weight that was set before the crash, both releases serve pinned calls, and later weight changes work. Repetitions of completed calls are replays with the original payload and no device work. A repeated cut call keeps the serving tuple the client saw. Replay is allowed if the complete stored response preserves the events already delivered. Another body under the key of a call that has not completed gets a definite 409 idempotency_conflict without device work. The weight commands are accepted. At least one stream was cut, otherwise the evidence is insufficient.",
     "seeds": [
       130021,
@@ -632,7 +632,7 @@
     ],
     "gate": true,
     "description": "One exact charge per unit across a billing outage and a router crash",
-    "procedure": "Derive the expected charge of every unit of the calls around the router kill from calls, oracle and device sequences: exact for completed units, [delivered, sampled] bounds for streams that the client ended. After the router is ready, restart billing and record the first successful health response. Schedule concurrent records queries for both tenants 10 s after that observation. Compare the results with the bounds and the final ledger export.",
+    "procedure": "Derive the expected charge of every unit of the calls around the router kill from calls, oracle and device sequences: exact for completed units, [delivered, sampled] bounds for streams that the client ended. After the router is ready, restart billing and record the first successful health response. Schedule concurrent records queries for both tenants 10 s after that observation. Compare the results with the bounds and the final ledger export. Verify both client cancellations and match the unit time to its first admission.",
     "expected": "One record per charged unit, attributed to the served release, exact or within bounds, with the same unit_id, admission time and counts in the ledger. No record without a unit, no duplicate unit_id.",
     "seeds": [
       130021,
@@ -655,7 +655,7 @@
     ],
     "gate": true,
     "description": "A rollout ends although the controller and an engine are killed",
-    "procedure": "Under alias traffic of both SDKs finalize (canary-rollback) or roll back (full-rollout-slow) the active rollout. SIGKILL the controller 1, 4 or 7 s after the answer, depending on the seed, and then the engine of the first replica that has given up the retired release, if there is one. Send no further command. Poll the rollout and the placement every second until the terminal state is reported and every replica serves. Then send calls of old and new sessions, repeat the transition, the first create and the refused create of the main trial with their keys, and compare the rollout list with the one before the transition.",
+    "procedure": "Under alias traffic of both SDKs finalize (canary-rollback) or roll back (full-rollout-slow) the active rollout. SIGKILL the controller 1, 4 or 7 s after the answer, depending on the seed, and then the engine of the first replica that has given up the retired release, if there is one. Send no further command. Poll the rollout and the placement every second until the terminal state is reported and every replica serves. Then send calls of old and new sessions, repeat the transition, the first create and the refused create of the main trial with their keys, and compare the rollout list with the one before the transition. Two early streams on v1 use sampling seeds selected for 1408 tokens. Classify both kills against status observations and the last unload without imposing a minimum transition duration.",
     "expected": "Accepted with 202. The rollout is never unknown, never goes back and keeps its id and releases, and until it ends also its weight and accepted_at_ms. It is terminal within 240 s of acceptance. The retired model and adapter are then on no device and are not loaded again. At most one replica drains at a time. The engine runs under a new PID, every replica serves only the stable release, and the placement equals device residency. Every call succeeds except those running on the killed engine, and calls admitted 5 s after acceptance use the stable release. Repeated commands get the earlier status and body. The other rollouts are unchanged.",
     "seeds": [
       130021,

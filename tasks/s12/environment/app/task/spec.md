@@ -47,7 +47,7 @@ earliest scheduled sends.
 | alias-churn | [420000, 540000) | 16 adapters get version 3; `latest` moves every 10 s (including a stale compare-and-set and a two-way race); streams and probes |
 | deletion | [540000, 600000) | 8 version deletions with explicit-version streams in flight; refused deletes, reuse and conflicting publishes; then 12 new versions, each deleted 10 to 1000 ms after the first request for it |
 | storm | [600000, 660000) | 32 long streams on 8 hot adapters, then 64 never-used adapters requested within 2000 ms from 620000 |
-| slot-pressure | [660000, 700000) | 96 long streams over 48 never-used adapters, each with a timeout of 90 s |
+| slot-pressure | [660000, 700000) | 96 long streams over 48 never-used adapters, each with 90 s from first send to the end of the response |
 | preemption | [700000, 750000) | 32 v1 streams, four pins, 32 promotions and four urgent v2 calls on a full fleet |
 | pins | [750000, 810000) | 4 pins (two tenants), a refused third pin, probes of pinned versions, background traffic |
 | slow | [810000, 900000) | SLOW(4) on one device during [815000, 875000), background traffic |

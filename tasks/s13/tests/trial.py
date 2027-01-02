@@ -19,7 +19,7 @@ from urllib.parse import urlencode
 from capture import Adapter, Clock, Proxy, auth, b64, document, exchange, mapping
 from common import BILLING_RECOVERY_MS, ROOT, canonical
 from device_capture import Audit
-from evidence import ALIASES, CHANNELS, DURATION, SLOW_PROBES, WEIGHTS, WORKLOAD, oracle_applicable
+from evidence import ALIASES, CHANNELS, DURATION, SLOW_PROBES, WEIGHTS, WORKLOAD, abort_limit, oracle_applicable
 from simaccel_oracle.oracle import Oracle
 import simtok_ref
 
@@ -368,7 +368,7 @@ class Trial:
         short = {c["id"] for c in calls if c["case"] == "last"}
         streams = {c["id"] for c in calls} - short
         deadline = time.monotonic() + 60
-        while not (short <= self.proxy.ended and streams <= self.proxy.begun | self.proxy.ended):
+        while not (short <= self.proxy.ended and streams <= self.proxy.begun):
             if time.monotonic() >= deadline:
                 raise TimeoutError("the calls around the router kill did not run")
             time.sleep(0.002)
@@ -456,9 +456,14 @@ class Trial:
         accepted = self.command("rec-" + verb, path, {}, "rec-" + verb)
         if accepted["status"] == 202:
             deadline = time.monotonic() + ROLLOUT_WAIT_S
-            self.clock.wait(accepted["ended_ms"] + 1000 + 3000 * (self.seed // 4 % 3))
-            self.kill("edge", "controller", "control-recovery")
-            engine = threads.submit(self.kill_changed_engine, holders, deadline)
+
+            def interrupt():
+                self.clock.wait(accepted["ended_ms"] + 1000 + 3000 * (self.seed // 4 % 3))
+                self.kill("edge", "controller", "control-recovery")
+                self.kill_changed_engine(holders, deadline)
+
+            # Start polling at acceptance. Even a terminal state before the first kill is observable.
+            engine = threads.submit(interrupt)
             self.await_rollout_end(engine, deadline)
             engine.result()
         traffic.result()
@@ -544,9 +549,10 @@ class Trial:
                 adapters[ref] = Adapter(language, dict(base_url=self.proxy.url, billing_url=BILLING,
                                                        api_key=self.keys[tenant], timeout_ms=30000, max_retries=1,
                                                        backoff_ms=200, session=None), self.clock, directory)
-            row = {k: v for k, v in original.items() if k not in ("offset_ms", "target_tenant", "pair", "group")}
+            extras = ("target_tenant", "pair", "group", "drain_variant")
+            row = {k: v for k, v in original.items() if k not in ("offset_ms", *extras)}
             row.update(transport=transport, abort_after_events=original.get("abort_after_events"), sdk_result=None,
-                       http_result=None, oracle={}, extra={k: original[k] for k in ("target_tenant", "pair", "group") if k in original})
+                       http_result=None, oracle={}, extra={k: original[k] for k in extras if k in original})
             if phase != "main":
                 row["scheduled_ms"] = start + original["offset_ms"]
             prepared.append(row)
@@ -559,6 +565,8 @@ class Trial:
                 if row["transport"] == "http":
                     direct.append(threads.submit(self.direct, row))
                 else:
+                    if row["abort_after_events"]:
+                        self.proxy.abort_after[row["request_id"]] = row["abort_after_events"]
                     adapters[row["sdk"], row["tenant"]].submit(row)
             for handle in direct:
                 handle.result()
@@ -575,20 +583,43 @@ class Trial:
             self.run["calls"].extend(row for row in prepared if "started_ms" in row)
         write(OUT / f"{phase}-observations.json", {"calls": prepared, "wire": list(self.run["wire"])})
 
-    def oracle(self):
+    def prepare_cancellations(self, calls):
+        # Decide k before the scheduled batches. The sealed oracle is recomputed after the trial.
+        probes = [dict(c, oracle={}) for c in calls if c.get("abort_after_events")]
+        self.oracle(probes)
+        limits = {c["id"]: abort_limit(self.plan, c, c["oracle"]) for c in probes}
+        for call in calls:
+            if call["id"] in limits:
+                call["abort_after_events"] = limits[call["id"]]
+
+    def prepare_drains(self, calls):
+        # Keep the schedule, prompt and request count. Change only the sampling seed when
+        # the leaving release would stop before the stream has exercised a long drain.
+        for call in filter(WORKLOAD.drain_probe, calls):
+            for variant in range(WORKLOAD.DRAIN_VARIANTS):
+                probe = dict(call, oracle={}, body=WORKLOAD.drain_body(call["body"], variant))
+                self.oracle([probe], only_release=LEAVING)
+                entry, = probe["oracle"].values()
+                if len(entry["token_ids"]) == WORKLOAD.DRAIN_TOKENS:
+                    call.update(body=probe["body"], drain_variant=variant)
+                    break
+            else:
+                raise RuntimeError("no long drain input for " + call["id"])
+
+    def oracle(self, calls=None, only_release=None):
         vocab = simtok_ref.Vocab(MERGES)
         catalog = simtok_ref.Catalog(ROOT / "contracts/release-catalog.json")
         salt = (PRIVATE / "salt").read_bytes()
         with ExitStack() as stack:
             instances = {}
-            for call in self.run["calls"]:
+            for call in self.run["calls"] if calls is None else calls:
                 model = call["model"]
                 if call["transport"] != "sdk" or model not in (*ALIASES, *catalog.releases):
                     continue
                 choices = sorted(catalog.releases) if model in ALIASES else [model]
                 body = call["body"]
                 for release in choices:
-                    if not oracle_applicable(call, release):
+                    if (only_release and release != only_release) or not oracle_applicable(call, release):
                         continue
                     adapter = catalog.adapter_for(release) if model == "sim-7b:support" else None
                     key = release + "|" + (adapter or "-")
@@ -742,6 +773,7 @@ class Trial:
                 subtrials = defaultdict(list)
                 for call in WORKLOAD.subtrials(self.seed, self.plan):
                     subtrials[call["phase"]].append(call)
+                self.attempt("oracle", self.prepare_cancellations, subtrials["billing-retry"] + subtrials["rec-outage"])
                 for phase in PHASES:
                     start = int(self.clock.now()) + 11000
                     self.run["subtrial_starts_ms"][phase] = start
@@ -753,6 +785,7 @@ class Trial:
                 if self.plan == "canary-rollback":
                     self.attempt("replay", self.durable_replay, subtrials, threads)
                 self.attempt("edge-recovery", self.edge_recovery, subtrials, threads)
+                self.attempt("control-recovery", self.prepare_drains, subtrials["rec-transition"])
                 self.attempt("control-recovery", self.control_recovery, subtrials, threads)
         finally:
             self.stop_sampling.set()

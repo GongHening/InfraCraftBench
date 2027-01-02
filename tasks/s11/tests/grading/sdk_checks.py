@@ -224,6 +224,8 @@ class Testee:
         except (ProcessLookupError, PermissionError):
             pass
         self.proc.wait()
+        self.proc.stdin.close()
+        self.proc.stdout.close()
         if self.container is not None:
             subprocess.run([*self.engine, "rm", "-f", self.container], check=False,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
@@ -441,6 +443,40 @@ def line_endings(testee, server, seed, rng):
     violate_if(result.get("finish_reason") != "stop", "finish_reason %r" % result.get("finish_reason"))
 
 
+def idle_timeout(testee, server, rid, texts, idle_ms):
+    """Keep the peer open. EOF from the scripted server cannot demonstrate a client timeout."""
+    observed = threading.Event()
+    marks = {}
+
+    def idle(conn, record):
+        conn.sse_start()
+        conn.event(chunk(rid, {"role": "assistant"}))
+        for text in texts:
+            marks["last_write"] = now_ms()
+            conn.event(chunk(rid, {"content": text}))
+        if conn.peer_closed(3 * idle_ms / 1000):
+            marks["closed"] = now_ms()
+        marks["end"] = now_ms()
+        observed.set()
+
+    server.scripts[rid] = idle
+    result = testee.call({"cmd": "chat", "id": rid, "body": body_for(usage=False), "request_id": rid, "cancel_after_events": None})
+    reported = now_ms()
+    violate_if(result.get("result") != "error" or result.get("code") not in ("timeout", "stream_error"),
+               "idle timeout reported as %s" % {k: result.get(k) for k in ("result", "code")})
+    violate_if(result.get("events") != texts, "events before the idle timeout %r != %r" % (result.get("events"), texts))
+    if not observed.wait(3 * idle_ms / 1000 + 1):
+        raise Missing("idle timeout observation did not finish")
+    # Either the TCP close or the testee's error must precede the server's own close.
+    violate_if("closed" not in marks and reported >= marks["end"], "idle timeout only reported after server disconnect")
+    elapsed = min(reported, marks.get("closed", reported)) - marks["last_write"]
+    violate_if(elapsed < idle_ms - 50, "idle timeout after only %.0f ms" % elapsed)
+    time.sleep(1.0)
+    violate_if(len(server.of(rid)) != 1, "idle timeout retried (%d requests)" % len(server.of(rid)))
+    return {"reported_ms": reported - marks["last_write"],
+            "peer_close_ms": marks["closed"] - marks["last_write"] if "closed" in marks else None}
+
+
 def stream_robustness_one(build, env, workdir, seed, lang):
     rng = random.Random("sdk1:%d:%s" % (seed, lang))
     server = new_server()
@@ -539,7 +575,8 @@ def stream_robustness_one(build, env, workdir, seed, lang):
             conn.send(b"data: [DONE]\n\n")
 
         server.scripts[rid] = heartbeat
-        reconfigure(testee, server, idle_timeout_ms=3000)
+        idle_ms = 3000
+        reconfigure(testee, server, idle_timeout_ms=idle_ms)
         result = testee.call({"cmd": "chat", "id": rid, "body": body_for(usage=False), "request_id": rid, "cancel_after_events": None})
         _expect_ok(result, events=texts)
         violate_if(len(server.of(rid)) != 1, "heartbeat: %d requests" % len(server.of(rid)))
@@ -548,20 +585,7 @@ def stream_robustness_one(build, env, workdir, seed, lang):
         rid = "sdk1-idle-%d" % seed
         texts = texts_for(rng, 2)
 
-        def idle(conn, record):
-            conn.sse_start()
-            conn.event(chunk(rid, {"role": "assistant"}))
-            for text in texts:
-                conn.event(chunk(rid, {"content": text}))
-            conn.peer_closed(9.0)
-
-        server.scripts[rid] = idle
-        result = testee.call({"cmd": "chat", "id": rid, "body": body_for(usage=False), "request_id": rid, "cancel_after_events": None})
-        violate_if(result.get("result") != "error" or result.get("code") not in ("timeout", "stream_error"),
-                   "idle timeout reported as %s" % {k: result.get(k) for k in ("result", "code")})
-        violate_if(result.get("events") != texts, "events before the idle timeout %r != %r" % (result.get("events"), texts))
-        time.sleep(1.0)
-        violate_if(len(server.of(rid)) != 1, "idle timeout retried (%d requests)" % len(server.of(rid)))
+        details["idle"] = idle_timeout(testee, server, rid, texts, idle_ms)
         reconfigure(testee, server)
 
         # f) a stream cut after the status line is an error, never retried

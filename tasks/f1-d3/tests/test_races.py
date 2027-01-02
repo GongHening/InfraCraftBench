@@ -100,7 +100,7 @@ class ExpiryRacesTest(unittest.TestCase):
             return self.check(*mistakes, **options)
 
     def concurrent(self, *mistakes):
-        # Keep the real eight-way race and background sweeper. Complete all five groups'
+        # Keep the real eight-way race. Complete all five groups'
         # initial reads before the first race can delay a later group's requests.
         with patch.multiple(d2_races, FIRST_S=1.8, ARMED_S=(-1.8, -1.7), BEFORE_S=(-0.95, -0.85)):
             return self.check(*mistakes)

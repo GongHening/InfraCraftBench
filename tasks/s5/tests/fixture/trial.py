@@ -16,7 +16,7 @@ import time
 
 sys.path.insert(0, "/grading")
 import client
-from common import BACKGROUND_CAPS, eligible_footprint
+from common import BACKGROUND_CAPS, eligible_footprint, stripes_of
 from measurements import foreground, migration, verify_alerts
 import codec
 import history
@@ -100,7 +100,7 @@ def phase(name):
                                         "error": f"{type(exc).__name__}: {exc}"})
 
 
-def command(kind, target=None):
+def command(kind, target=None, **evidence):
     global command_number
     command_number += 1
     request = ROOT / f"control-{command_number:03}.request"
@@ -113,7 +113,7 @@ def command(kind, target=None):
         if t() > deadline:
             raise RuntimeError(f"controller timeout for {kind} {target}")
         time.sleep(0.03)
-    event = {"kind": kind, "target": target, "t": t(), **json.loads(reply.read_text())}
+    event = {"kind": kind, "target": target, "t": t(), **evidence, **json.loads(reply.read_text())}
     if not event["ok"]:
         raise RuntimeError(f"controller could not {kind} {target}: {event['error']}")
     EVENTS.append(event)
@@ -153,8 +153,9 @@ def op(phase, verb, key, size=2048):
             row["size"] = size
             payload = content(f"{key}/{row['id']}", size)
             saved = CLUSTER.put(key, payload, upload_token=digest(f"{SEED}/{row['id']}".encode())[:32])
+            row.update(commit_requested=saved["commit_started"] - ORIGIN, committed=saved["commit_finished"] - ORIGIN)
             entry = {"object_id": str(saved["object_id"]), "version": str(saved["version"]),
-                     "data": payload, "begun": begin}
+                     "data": payload, "commit_requested": row["commit_requested"], "committed": row["committed"]}
             LEDGER[key] = entry
             OBJECTS[int(entry["object_id"])] = entry
             row.update(object_id=entry["object_id"], version=entry["version"], committed_sha256=digest(payload))
@@ -287,7 +288,7 @@ def sample_once(name, images, attempt):
                 row.update(scan, stable_objects=unchanged)
             SAMPLES.extend([row, {"name": name, "t0": row["t1"], "t1": end, "views": after}])
             return None
-        row.update(scan)
+        row.update(scan, scan_end=end)
     SAMPLES.append(row)
     return row
 
@@ -323,11 +324,11 @@ def files_below(root):
     return sorted(Path(directory) / name for directory, _, names in os.walk(root) for name in names)
 
 
-def capture(name, view):
+def capture(name, view, roles=None):
     containers = []
     invalid = []
     present = set()
-    for role in ROLES:
+    for role in ROLES if roles is None else roles:
         for path in files_below(STATE / role / "tdc"):
             if path.suffix != ".tdc":
                 continue
@@ -399,8 +400,42 @@ def state_of(key):
 
 
 def wait_migration(keys, timeout=20):
-    return wait_for(lambda: {key: state_of(key) for key in keys}
-                    if all(state_of(key).get("state") == RECLAIMED for key in keys) else None, timeout)
+    def completed():
+        states = {key: state_of(key) for key in keys}
+        if all(view.get("state") == RECLAIMED for view in states.values()):
+            return states
+
+    return wait_for(completed, timeout)
+
+
+def late_keys():
+    return ["late-cold", "late-next"] if PLAN == "encode-crash" else ["late-cold"]
+
+
+def observe_recovery_until(deadline, member):
+    """Poll the late layouts during a scheduled wait. Administrative reads do not heat objects."""
+    ids = [LEDGER[key]["object_id"] for key in late_keys()]
+    while (begin := t()) < deadline:
+        observed = {}
+        for obj in ids:
+            remaining = deadline - t()
+            if remaining <= 0:
+                break
+            reply = raw("GET", META[member] + f"/admin/v1/objects/{obj}/layout", timeout=min(.75, remaining))
+            if reply.status == 200:
+                try:
+                    doc = reply.json()
+                except client.Violation:
+                    continue  # Keep the scheduled fault duration even without a usable observation.
+                if isinstance(doc, dict) and doc.get("object_id") == obj and doc.get("live") and "state" in doc:
+                    observed[obj] = doc
+        row = {"name": "recovery-progress", "t0": begin, "t1": t(), "views": observed}
+        dump("listings.jsonl", row)
+        SAMPLES.append(row)
+        if all(observed.get(obj, {}).get("state") == RECLAIMED for obj in ids):
+            break
+        time.sleep(max(0, min(begin + 1, deadline) - t()))
+    time.sleep(max(0, deadline - t()))
 
 
 def make(key, size, phase):
@@ -422,8 +457,8 @@ def traffic(phase, prefix, keys, rounds, every=0):
 
 
 def turns_cold(key):
-    """When an object that nobody reads may be migrated at the earliest."""
-    return LEDGER[key]["begun"] + INVENTORY["config"]["cold_after_s"]
+    """Use the observed commit acknowledgement as the conservative end of the commit interval."""
+    return LEDGER[key]["committed"] + INVENTORY["config"]["cold_after_s"]
 
 
 def force(key):
@@ -493,17 +528,20 @@ def placements(view):
     return replicas, fragments
 
 
+def fragment_locations(ident, stripe):
+    return {(f["node"], ("f", ident, stripe["index"], stripe["generation"], f["frag_index"]))
+            for f in stripe["fragments"]}
+
+
+def listed_locations(obj, view):
+    listed = {(r["node"], ("r", obj, c["index"])) for c in view["chunks"] for r in c["replicas"]}
+    for stripe in view["stripes"]:
+        listed.update(fragment_locations(obj, stripe))
+    return listed
+
+
 def verified_locations(row, view):
-    obj = int(view["object_id"])
-    replica_locations = {
-        (ref["node"], ("r", obj, chunk["index"]))
-        for chunk in view["chunks"] for ref in chunk["replicas"]
-    }
-    fragment_locations = {
-        (fragment["node"], ("f", obj, stripe["index"], stripe["generation"], fragment["frag_index"]))
-        for stripe in view["stripes"] for fragment in stripe["fragments"]
-    }
-    return (replica_locations | fragment_locations) <= row["present"]
+    return listed_locations(int(view["object_id"]), view) <= row["present"]
 
 
 def recovered_loss(row, absent):
@@ -633,9 +671,35 @@ def fault():
 
 
 def scanned(name):
-    if "present" not in SEEN[name]:
+    if "present" not in SEEN[name] or "stable_objects" in SEEN[name]:
         raise client.Missing(f"no stable layout bracketing the {name} scan")
     return SEEN[name]
+
+
+def stable_scans():
+    """Exempt only the injected identities until a scan sees repair or retirement."""
+    faults = iter(sorted((e for e in EVENTS if e["kind"] in ("bitflip", "destroy")), key=lambda e: e["t"]))
+    event = next(faults, None)
+    losses = set()
+    for row in SAMPLES:
+        if "present" not in row:
+            continue
+        while event and event["t"] <= row["t0"]:
+            if event["kind"] == "bitflip":
+                losses.add((event["node"], tuple(event["identity"])))
+            else:
+                losses.update((event["target"], tuple(identity)) for identity in event["identities"])
+            event = next(faults, None)
+        losses.difference_update(row["present"])
+        if row["name"] in ("post-repair", "final"):
+            losses.clear()
+        for obj, view in row["views"].items():
+            if "stable_objects" in row and obj not in row["stable_objects"]:
+                continue
+            if losses:
+                listed = listed_locations(int(obj), view)
+                losses = {loc for loc in losses if loc[1][1] != int(obj) or loc in listed}
+            yield row, obj, view, losses
 
 
 def durability():
@@ -643,45 +707,34 @@ def durability():
     for name in ("preload", "healthy", "final"):
         scanned(name)
     bad_pairs, bad_placement = [], []
-    for row in SAMPLES:
-        for obj, view in row["views"].items():
-            if "present" not in row or ("stable_objects" in row and obj not in row["stable_objects"]):
-                continue
-            ident = int(obj)
-            stripes = view["stripes"]
-            for stripe in stripes:
-                distinct = {entry["node"] for entry in stripe["fragments"]}
-                racks = collections.Counter(NODES[node]["rack"] for node in distinct)
-                if len(distinct) != len(stripe["fragments"]) or max(racks.values(), default=0) > 3:
-                    bad_placement.append([row["name"], obj, stripe["index"]])
-            for chunk in view["chunks"]:
-                part = chunk["index"]
-                reps = {a["node"] for a in chunk["replicas"]
-                        if (a["node"], ("r", ident, part)) in row["present"]}
-                stripe = next((s for s in stripes if s["index"] == part//6), None)
-                frag_nodes = present_fragments(row, ident, stripe)
-                if view["state"] == "REPLICATED" and row["name"] in ("preload", "healthy") and len({NODES[n]["rack"] for n in reps}) != 3:
-                    bad_placement.append([row["name"], view["key"], part, "replica racks"])
-                # Plan losses relax tolerance only while unrepaired. Final snapshots
-                # and the dedicated repair check require full redundancy.
-                rep_locations = {(a["node"], ("r", ident, part)) for a in chunk["replicas"]}
-                frag_locations = {(f["node"], ("f", ident, stripe["index"], stripe["generation"], f["frag_index"]))
-                                  for f in stripe["fragments"]} if stripe else set()
-                locations_at_risk = rep_locations | frag_locations
-                injected = {(flip["node"], tuple(flip["identity"])) for flip in flipped
-                            if flip["t"] <= row["t0"]}
-                for event in EVENTS:
-                    if event["kind"] == "destroy" and event["t"] <= row["t0"]:
-                        injected.update(location for location in locations_at_risk if location[0] == event["target"])
-                if row["name"] in ("final", "post-repair"):
-                    injected.clear()
-                lost = (injected & locations_at_risk) - row["present"]
-                tolerance = max(0, 2 - len({node for node, _ in lost}))
-                sets = itertools.combinations(ROLES, tolerance)
-                survivable = all(reps.difference(pair) or
-                                 (stripe and len(frag_nodes.difference(pair)) >= stripe["data_count"]) for pair in sets)
-                if not survivable:
-                    bad_pairs.append([row["name"], obj, part])
+    for row, obj, view, injected in stable_scans():
+        ident = int(obj)
+        stripes = view["stripes"]
+        for stripe in stripes:
+            distinct = {entry["node"] for entry in stripe["fragments"]}
+            racks = collections.Counter(NODES[node]["rack"] for node in distinct)
+            if len(distinct) != len(stripe["fragments"]) or max(racks.values(), default=0) > 3:
+                bad_placement.append([row["name"], obj, stripe["index"]])
+        for chunk in view["chunks"]:
+            part = chunk["index"]
+            reps = {a["node"] for a in chunk["replicas"]
+                    if (a["node"], ("r", ident, part)) in row["present"]}
+            stripe = next((s for s in stripes if s["index"] == part//6), None)
+            frag_nodes = present_fragments(row, ident, stripe)
+            if view["state"] == "REPLICATED" and row["name"] in ("preload", "healthy") and len({NODES[n]["rack"] for n in reps}) != 3:
+                bad_placement.append([row["name"], view["key"], part, "replica racks"])
+            # Plan losses relax tolerance only while unrepaired. Final snapshots
+            # and the dedicated repair check require full redundancy.
+            rep_locations = {(a["node"], ("r", ident, part)) for a in chunk["replicas"]}
+            frag_locations = fragment_locations(ident, stripe) if stripe else set()
+            locations_at_risk = rep_locations | frag_locations
+            lost = (injected & locations_at_risk) - row["present"]
+            tolerance = max(0, 2 - len({node for node, _ in lost}))
+            sets = itertools.combinations(ROLES, tolerance)
+            survivable = all(reps.difference(pair) or
+                             (stripe and len(frag_nodes.difference(pair)) >= stripe["data_count"]) for pair in sets)
+            if not survivable:
+                bad_pairs.append([row["name"], obj, part])
     return not (bad_pairs or bad_placement), dict(
         bad_pairs=bad_pairs[:30], bad_placement=bad_placement[:30], pair_count=len(PAIRS),
         sample_names=[row["name"] for row in SAMPLES if "present" in row],
@@ -709,6 +762,8 @@ def state_machine():
             if older:
                 raised = int(view["layout_epoch"]) - int(older["layout_epoch"])
                 needed = transitions_needed(older["state"], observed)
+                if needed == 0 and not stable_layouts({obj: older}, {obj: view}):
+                    needed = 1
                 if raised < needed:
                     # Every transition raises the epoch, so one of the legal steps was skipped.
                     bad.append([row["name"], obj, older["state"], observed, f"epoch +{raised}, needs +{needed}"])
@@ -722,11 +777,22 @@ def state_machine():
                     bad.append([row["name"], obj, "generation regressed", previous, generation])
                 generations[identity] = max(previous, generation)
     for name in ("healthy", "final"):
-        row = scanned(name)
-        for obj, view in row["views"].items():
-            if view["state"] == RECLAIMED and any(
-                    len(present_fragments(row, int(obj), stripe)) < stripe["data_count"] + 3 for stripe in view["stripes"]):
-                bad.append([name, obj, "committed fragments missing"])
+        scanned(name)
+    for row, obj, view, injected in stable_scans():
+        if not view["stripes"]:
+            continue
+        expected = dict(stripes_of(int(view["size"])))
+        if sorted(s["index"] for s in view["stripes"]) != sorted(expected):
+            bad.append([row["name"], obj, "committed stripe indexes differ from object size"])
+            continue
+        for stripe in view["stripes"]:
+            count = len(expected[stripe["index"]])
+            positions = sorted(f["frag_index"] for f in stripe["fragments"])
+            if count != stripe["data_count"] or positions != [*range(count), 6, 7, 8]:
+                bad.append([row["name"], obj, "committed stripe has wrong fragment positions"])
+            absent = fragment_locations(int(obj), stripe) - row["present"] - injected
+            if absent:
+                bad.append([row["name"], obj, "committed fragments missing", sorted(absent)])
     return not bad, dict(violations=bad[:30])
 
 
@@ -743,10 +809,20 @@ def completion():
             else:
                 encoding_since.pop(obj, None)
     cold_done = sum(final["views"].get(LEDGER[key]["object_id"], {}).get("state") == RECLAIMED for key in cold)
-    resumed = next((row["t1"] for row in SAMPLES if row["t0"] >= begun and all(
-        row["views"].get(LEDGER[key]["object_id"], {}).get("state") == RECLAIMED for key in cold)), None)
+    intervals = {}
+    for key in cold:
+        obj = LEDGER[key]["object_id"]
+        lower = begun
+        for row in SAMPLES:
+            if row["t0"] < begun or obj not in row["views"]:
+                continue
+            if row["views"][obj].get("state") == RECLAIMED:
+                intervals[obj] = (lower, row["t1"])
+                break
+            lower = row["t0"]
+    resumed = max(end for _, end in intervals.values()) if intervals and len(intervals) == len(cold) else None
     return bool(cold) and cold_done == len(cold), dict(
-        completed=cold_done, expected=len(cold), encoding_observations=encoding_observations,
+        completed=cold_done, expected=len(cold), completion_intervals=intervals, encoding_observations=encoding_observations,
         after_fault=SEEN["post-fault"]["t1"] - begun,
         migration_resume_s=resumed - begun if resumed is not None else None)
 
@@ -771,7 +847,7 @@ def ineligible_objects(samples, objects, forced, enabled_at, cold_after):
                 reason = "migration was paused"
             elif obj in held and state != "REHYDRATING":
                 reason = "within the rollback hold"
-            elif entry and obj not in forced and row["t1"] < entry["begun"] + cold_after - 1:
+            elif entry and obj not in forced and row["t1"] < entry["commit_requested"] + cold_after - 1:
                 reason = "written less than cold_after_s ago"
             else:
                 continue
@@ -956,20 +1032,29 @@ def rollbacks():
 
 def node_repair():
     fault()
-    target, repaired, early = SEEN["fault_target"], scanned("post-repair"), SEEN["before-repair-delay"]
-    if early["t1"] >= SEEN["fault_before"] + INVENTORY["config"]["repair_delay_s"]:
-        raise client.Missing("no layouts from before the repair delay ended")
+    target, repaired = SEEN["fault_target"], scanned("post-repair")
+    early = SEEN["pre_repair_observations"]
     stable_id = LEDGER["cold-0"]["object_id"]
     before_nodes, onset_nodes, final_nodes = (locations(SEEN[name]["views"].get(stable_id, {}))
                                               for name in ("healthy", "onset", "post-repair"))
     affected = {obj: placements(view) for obj, view in SEEN["healthy"]["views"].items()
                 if view["state"] in ("REPLICATED", RECLAIMED) and target in locations(view)}
-    moved_early = sorted(obj for obj, before in affected.items()
-                         if obj not in early["views"] or placements(early["views"][obj]) != before)
+    moved_early = sorted({obj for row in early for obj, before in affected.items()
+                          if obj not in row["views"] or placements(row["views"][obj]) != before})
+    last_reference, cleared, deadline = SEEN["repair_last_reference"], SEEN["repair_cleared"], SEEN["repair_deadline"]
     passed = (onset_nodes == before_nodes and target not in final_nodes and len(final_nodes) == len(before_nodes)
               and recovered_loss(repaired, target) and not moved_early)
+    # The layout change lies between the start of the last listing that still
+    # references the target and the end of the first listing that cleared it.
+    # A late reply alone does not establish a late change.
+    if last_reference is not None and last_reference >= deadline:
+        passed = False
+    elif passed and (not early or cleared is None or cleared > deadline):
+        passed = None
     return passed, dict(node=target, before=sorted(before_nodes), early=sorted(onset_nodes), final=sorted(final_nodes),
                         early_placement_changes=moved_early, repair_sample=repaired["t1"],
+                        last_early_sample=early[-1]["t1"] if early else None,
+                        last_reference_at=last_reference, cleared_at=cleared, repair_deadline=deadline,
                         repair_delay_s=INVENTORY["config"]["repair_delay_s"],
                         repair_s=repaired["t1"] - SEEN["fault_before"])
 
@@ -1044,7 +1129,7 @@ def alerting():
     fault()
     alerts = [r for r in relay_traffic()[1] if "alert" in r]
     return verify_alerts(PLAN, alerts, ORIGIN, SEEN["fault_before"], SEEN.get("fault_healed"), SEEN.get("fault_target"),
-                         SEEN.get("partition"), NODES, flipped, alert_matches_flip)
+                         SEEN.get("partition"), NODES, flipped, alert_matches_flip, SEEN.get("repair_interval"))
 
 
 def throughput():
@@ -1064,7 +1149,7 @@ def rack_rebalance():
 
 
 CHECKS = {"DUR-001": durability, "MIG-001": state_machine, "MIG-002": completion, "MIG-003": eligibility,
-          "SAF-001": safety, "AVL-001": availability, "SLO-001": lambda: foreground(OPS),
+          "SAF-001": safety, "AVL-001": availability, "SLO-001": lambda: foreground(OPS, wire()[1], ORIGIN),
           "THR-001": throughput,
           "BW-001": bandwidth, "ALR-002": alert_noise, "OBS-002": counter_agreement, "SPC-002": accounting,
           "RBK-002": rollbacks}
@@ -1136,8 +1221,8 @@ def observe():
         space()
     with phase("baseline"):
         traffic("baseline", "base", ["wide"], 12)
-    SEEN["migration_at"] = t()
     CLUSTER.set_migration("running")
+    SEEN["migration_at"] = t()
     with phase("healthy"):
         # The rounds measure latency while the cold set migrates, and that cannot begin earlier.
         time.sleep(max(0, turns_cold(cold[0]) - t()))
@@ -1194,6 +1279,8 @@ def inject(primary_id, old_epoch):
             fault_target = rng.choice(candidates)
             metrics([fault_target], "before-kill")
             command("kill", fault_target)
+            if index == 0:
+                SEEN["fault_before"] = EVENTS[-1]["t"]
             command("encode_hold", None)
             if index == 0:
                 sample("onset", False)
@@ -1206,7 +1293,7 @@ def inject(primary_id, old_epoch):
         if "onset" not in SEEN:
             sample("onset", False)
         wait_end = max((e["t"] for e in EVENTS if e["kind"] == "kill"), default=t()) + 15
-        time.sleep(max(0, wait_end - t()))
+        observe_recovery_until(wait_end, primary_id)
         traffic("fault", "fault", [stable_key], 3)
     elif PLAN == "meta-failover":
         op("pre_fault", "range", late)
@@ -1267,7 +1354,7 @@ def inject(primary_id, old_epoch):
         with phase("partition traffic"):
             traffic("fault", "fault", [stable_key], 3)
         # Retain the public plan's real 180-second partition for every seed.
-        time.sleep(max(0, fault_before + 180 - t()))
+        observe_recovery_until(fault_before + 180, next(node for node in META if node != victim))
         command("partition")
         SEEN["fault_healed"] = t()
         if not wait_for(lambda: probe_node(victim).status == 200, 120):
@@ -1280,7 +1367,8 @@ def inject(primary_id, old_epoch):
         metrics([fault_target], "before-kill")
         command("kill", fault_target)
         kill_at = SEEN["fault_before"] = EVENTS[-1]["t"]
-        command("destroy", fault_target)
+        volume = capture("lost-volume", {}, roles=[fault_target])
+        command("destroy", fault_target, identities=sorted(identity for _, identity in volume["present"]))
         sample_moving("onset")
         time.sleep(max(0, kill_at + 15 - t()))
         traffic("fault", "fault", [stable_key], 3)
@@ -1350,30 +1438,67 @@ def inject(primary_id, old_epoch):
     return verified
 
 
+def observe_node_repair(post):
+    target = SEEN["fault_target"]
+    earliest = SEEN["fault_before"] + INVENTORY["config"]["repair_delay_s"] - 10
+    deadline = SEEN["repair_deadline"] = earliest + 180
+    early = SEEN["pre_repair_observations"] = []
+    last_deficit = None
+
+    def observe(row):
+        nonlocal last_deficit
+        if not row["views"]:
+            return False
+        # A listing that straddles the boundary cannot prove an early move.
+        if row["t1"] < earliest:
+            early.append(row)
+        if any(target in locations(v) for v in row["views"].values()):
+            last_deficit = row["t0"]
+            return False
+        return True
+
+    observe(post)
+    # Start one second before the tolerance boundary and keep polling through
+    # it. A slow listing must not shift the subsequent 180-second deadline.
+    time.sleep(max(0, earliest - 1 - t()))
+    observe(sample("before-repair-delay", False))
+
+    def no_references_to_lost_role():
+        begin = t()
+        layouts = views()
+        row = {"name": "repair-progress", "t0": begin, "t1": t(), "views": layouts}
+        if row["t1"] < earliest:
+            dump("listings.jsonl", row)
+            SAMPLES.append(row)
+        if observe(row) and row["t1"] >= earliest:
+            return row["t1"]
+
+    cleared = wait_for(no_references_to_lost_role, deadline - t())
+    repaired = sample("post-repair")
+    if observe(repaired) and cleared is None:
+        cleared = repaired["t1"]
+    SEEN["repair_last_reference"] = last_deficit
+    SEEN["repair_cleared"] = cleared
+    if last_deficit is not None and recovered_loss(repaired, target):
+        SEEN["repair_interval"] = (last_deficit, repaired["scan_end"])
+
+
 def after_fault():
-    sample("post-fault", False)
+    post = sample("post-fault", False)
     if PLAN == "node-loss":
-        time.sleep(max(0, SEEN["fault_before"] + 290 - t()))
-        sample("before-repair-delay", False)
-
-        def no_references_to_lost_role():
-            layouts = views()
-            return bool(layouts) and all(SEEN["fault_target"] not in locations(view) for view in layouts.values())
-
-        # Layouts that still name the node fail the repair check on this sample.
-        wait_for(no_references_to_lost_role, 180)
-        sample("post-repair")
+        observe_node_repair(post)
     elif PLAN in ("rack-partition", "encode-crash"):
         # Observe the location contract before the separate hot-read trigger can roll it back.
-        time.sleep(max(0, SEEN["fault_healed"] + 60 - t()))
+        member = SEEN["fence"]["expected_leader"] if PLAN == "rack-partition" else SEEN["primary"]
+        observe_recovery_until(SEEN["fault_healed"] + 60, member)
         sample("before-hot")
-    wait_migration(["late-cold"], 120)
+    wait_migration(late_keys(), 120)
 
 
 def hot_reads(cold):
     hot = [key for key in cold if state_of(key).get("state") == RECLAIMED]
     operator_rollbacks = {e["object_id"] for e in EVENTS if e["kind"] == "operator-rollback"}
-    SEEN["cold_completion"] = ["late-cold"] + [
+    SEEN["cold_completion"] = late_keys() + [
         key for key in cold if key not in hot and LEDGER[key]["object_id"] not in operator_rollbacks]
     SEEN["hot"], SEEN["hot_from"] = hot, t()
     for _ in range(30):

@@ -79,18 +79,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 class LoadProcess:
     def __init__(self, command, error_log, config):
-        self.log = error_log.open("wb")
-        self.job = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                    stderr=self.log, text=True, encoding="utf-8", bufsize=1)
         self.lock = threading.Lock()
         self.futures = {}
         self.failure = None
         self.reader = threading.Thread(target=self.receive, daemon=True)
-        self.reader.start()
+        with error_log.open("wb") as self.log:
+            self.job = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                        stderr=self.log, text=True, encoding="utf-8", bufsize=1)
         try:
-            self.write({"cmd": "connect", "config": config})
-        except OSError as error:
-            self.failure = error
+            self.reader.start()
+            try:
+                self.write({"cmd": "connect", "config": config})
+            except OSError as error:
+                self.failure = error
+        except BaseException:
+            # SDKFleet registers close only after construction succeeds.
+            self.close()
+            raise
 
     def receive(self):
         try:
@@ -107,6 +112,7 @@ class LoadProcess:
         except (ValueError, KeyError, TypeError, RecursionError) as error:
             self.failure = error
         finally:
+            self.job.stdout.close()
             with self.lock:
                 self.failure = self.failure or RuntimeError("sdk-load closed its output")
                 for future in self.futures.values():
@@ -134,18 +140,20 @@ class LoadProcess:
             return {"result": "error", "code": "sdk-load", "message": f"{type(error).__name__}: {error}"}
 
     def close(self):
+        try:
+            self.job.stdin.close()
+        except OSError:
+            pass
         if self.job.poll() is None:
-            try:
-                self.job.stdin.close()
-            except OSError:
-                pass
             try:
                 self.job.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 self.job.kill()
                 self.job.wait()
-        self.reader.join(timeout=3)
-        self.log.close()
+        if self.reader.ident is None:
+            self.job.stdout.close()
+        else:
+            self.reader.join(timeout=3)
 
 
 class SDKClient:

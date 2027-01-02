@@ -70,7 +70,7 @@ class Story:
 
     def audit(self, process, event, **record):
         node, pid = process
-        self.logs["audit"].append({"at_ns": self.tick(), "node": node, "pod": node, "pid": pid,
+        self.logs["audit"].append({"at_ns": self.tick(), "at_unix_ns": self.now, "node": node, "pod": node, "pid": pid,
                                    "record": {"seq": len(self.logs["audit"]), "event": event, **record}})
 
     def put(self, job, kind, version):
@@ -399,7 +399,7 @@ class TenancyChecks(unittest.TestCase):
                           "reward_log", next(row for row in story.logs["reward_log"] if row["job_id"] == "j-co1"),
                           story.jobs["CO1"].stopped + 2 * SECOND)),
                       ("continued from update 4 although its newest checkpoint has 5", lambda story: story.jobs["CO1"].checkpoints.append(
-                          {"updates_applied": 5, "end_ns": story.jobs["CO1"].stopped})))
+                          {"version": story.jobs["CO1"].first + 5, "updates_applied": 5, "end_ns": story.jobs["CO1"].stopped})))
         self.rejected(checks_tenancy.fatal_reward, ("a group was completed", lambda story: None), invents_rewards=True)
 
     def test_platform_crash(self):
@@ -419,6 +419,35 @@ class TenancyChecks(unittest.TestCase):
                       ("weights that differ", other_weights),
                       ("job j-b continued from update 0", lambda story: story.audited("B", "trainer_start")[1]["record"].update(start_update=0)),
                       ("job j-c continued from update 1", lambda story: story.audited("C", "trainer_start")[1]["record"].update(start_update=1)))
+
+    def test_missing_checkpoint_before_a_restart(self):
+        def missing(story):
+            story.jobs["B"].checkpoints.pop(0)
+            story.audited("B", "trainer_start")[1]["record"].update(start_update=0)
+
+        def late(story):
+            story.jobs["B"].checkpoints[0]["end_ns"] = story.applied[1]["applied_ns"] + 1
+
+        self.rejected(checks_tenancy.platform_crash,
+                      ("job j-b missing checkpoint after 4 updates", missing),
+                      ("job j-b missing checkpoint after 4 updates", late))
+
+    def test_missing_checkpoint_and_matching_event(self):
+        for symbol, job in Story().jobs.items():
+            for commit in job.checkpoints:
+                with self.subTest(symbol=symbol, updates=commit["updates_applied"]):
+                    story = Story()
+                    story.jobs[symbol].checkpoints.remove(commit)
+
+                    def omit(body):
+                        body["items"][:] = [e for e in body["items"] if e.get("type") != "checkpoint_committed"
+                                            or e["version"] != commit["version"]]
+                        for i, event in enumerate(body["items"], 1):
+                            event["seq"] = i
+
+                    story.edit(f"final.events.{job.id}#0", omit)
+                    with self.assertRaisesRegex(Violation, f"job {job.id} missing checkpoint after {commit['updates_applied']} updates"):
+                        story.judge(checks_tenancy.replayed_jobs)
 
     def test_a_kill_between_two_starts(self):
         """A platform may replace the processes of a job after the first kill. The new ones may not have written anything yet."""
@@ -490,6 +519,22 @@ class TenancyChecks(unittest.TestCase):
             self.rejected(checks_tenancy.replayed_jobs, ("trained or already dropped", lambda story: story.add_drop("A", 32, 6)),
                           keeps_groups=keeps_groups)
         self.rejected(checks_tenancy.replayed_jobs, ("was not trained", lambda story: None), keeps_groups=False, reports_drops=False)
+
+    def test_small_buffer_waiting_for_the_trainer(self):
+        for count in (8, 9):
+            story = Story()
+            # CO1 publishes every third update, so all nine groups can use the initial version.
+            ready = story.audited("CO1", "group_submitted")[count - 1]["at_ns"]
+            for row in story.logs["audit"]:
+                rec = row["record"]
+                if rec["job_id"] == "j-co1" and rec.get("update", 2) < 2:
+                    ready += 1
+                    row.update(at_ns=ready, at_unix_ns=ready)
+            if count == 8:
+                self.assertEqual(story.judge(checks_tenancy.replayed_jobs)["CO1"]["peak_buffered_samples"], 64)
+            else:
+                with self.assertRaisesRegex(Violation, "72"):
+                    story.judge(checks_tenancy.replayed_jobs)
 
 
 class Fleet(unittest.TestCase):

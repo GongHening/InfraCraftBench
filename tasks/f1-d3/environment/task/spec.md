@@ -109,7 +109,9 @@ a crash or power loss the grader restarts the server with the same command and w
 workload WL-F1-A at 12000 operations per second, the rate stated in REQ-F1-SLO-001. Crash, power-loss
 and fsync-failure tests that need concurrent load run GET, PUT, DELETE and conditional writes on at
 most 300 keys, at 240 to 5000 operations per second; over such a run, restarts included, at least one
-twelfth of the offered operations must be answered with OK, NOT_FOUND or VERSION_MISMATCH. The test of
+twelfth of the offered operations must be answered with OK, NOT_FOUND or VERSION_MISMATCH. The grader
+counts each operation invoked during the load, including those left unanswered when a connection
+breaks. It excludes unsent arrivals during reconnection and the final verification reads. The test of
 REQ-F1-SNP-005 overwrites the keys of a nearly full store over eight connections. In the test of
 REQ-F1-DUR-008, 4096 PUTs wait for one fsync while other clients read. The other tests run with only the
 test's own clients connected.

@@ -668,8 +668,8 @@ same in every variant.
   (`task/spec.md` Section 5), counted across all addresses of the `llm` service. The requests of an overload
   burst, streaming or not, go to one address of the `llm` service and have prompt_tokens of at most 256 and
   max_tokens of at most 256.
-- During workload WL-F2-OVER the grader offers more requests per second than the cluster
-  completes (`workload/WL-F2-OVER.yaml`). The in-flight limit applies as above, and every request that
+- During workload WL-F2-OVER the grader offers requests in two phases
+  (`workload/WL-F2-OVER.yaml`). The in-flight limit applies as above, and every request that
   the server does not answer with HTTP status 503 MUST succeed with a response that matches the oracle
   within 600000 ms, measured client-side by the grader from the moment the request
   was completely sent, and at most 120 s after the last request of its phase was scheduled to be sent

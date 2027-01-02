@@ -36,7 +36,7 @@
     ],
     "gate": true,
     "description": "Schema",
-    "procedure": "Submit valid jobs and all generated schema mutations through the real CLI; inspect stderr/exit codes and process/job snapshots.",
+    "procedure": "Submit valid JSON and YAML jobs and all generated schema mutations through the real CLI; inspect stderr/exit codes and process/job snapshots.",
     "expected": "Valid jobs launch immutable workload; every invalid spec is INVALID_SPEC exit 2 with unchanged job/process set.",
     "seeds": [
       0
@@ -81,7 +81,7 @@
     ],
     "gate": true,
     "description": "Checkpoint",
-    "procedure": "Inspect each actual publication snapshot, full tensor/JSON state against replay, syscall flush ordering, concurrent lists, retention and restore pins.",
+    "procedure": "Inspect each actual publication snapshot, full tensor/JSON state against replay, syscall flush ordering, concurrent lists, cleanup after each commit and recovery, and restore pins.",
     "expected": "Every scheduled checkpoint exists; valid complete shards precede publication; newest keep_last remain; no partial source or unsafe deletion.",
     "seeds": [
       17
@@ -97,7 +97,7 @@
     ],
     "gate": true,
     "description": "Trajectory",
-    "procedure": "Generate canonical replay using evaluator-owned model/data/sampler and independently compare every audit step, evaluation, checkpoint state and final model.",
+    "procedure": "Check each launch command and job file. Compare every audit step, evaluation, checkpoint and final model with independent replay, including a completed undisturbed job and a completed job recovered after a kill.",
     "expected": "All steps/recomputations and final state match bitwise; final eval <=1.01 reference; immutable runtime/process evidence agrees.",
     "seeds": [
       17
@@ -188,8 +188,8 @@
     ],
     "gate": true,
     "description": "Enospc Retry",
-    "procedure": "Inject actual failed checkpoint writes with errno ENOSPC at two checkpoints, free space after 5s and after 75s, and observe retries/optimizer progress on monotonic clock.",
-    "expected": "Older commits unchanged; no progress while pending; same snapshot retried 60..65s after each failure until it is committed; one checkpoint_failed event per failure; replay exact.",
+    "procedure": "Inject actual failed checkpoint writes with errno ENOSPC at two checkpoints, free space after 5s and after 75s, and observe retries and optimizer progress on the monotonic clock. Also observe the retry wait before cancellation in the operations case.",
+    "expected": "Older commits unchanged; no progress while pending; same snapshot retried 60..65s after each failure until commit or cancellation; one checkpoint_failed event per failure; replay exact.",
     "seeds": [
       17
     ],

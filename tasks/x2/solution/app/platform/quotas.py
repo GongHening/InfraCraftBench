@@ -1,6 +1,6 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 """Admission of retrieves and answers: a token bucket and a pool of device tokens per tenant."""
-from collections import Counter
+from collections import Counter, deque
 from contextlib import contextmanager
 import threading
 import time
@@ -15,7 +15,8 @@ class Quotas:
         self.limits = {tenant: row["quota"] for tenant, row in tenants.items()}
         self.lock = threading.Lock()
         self.reserved = Counter()       # tokens of the answers under way
-        self.buckets = {}               # tenant -> (time, credit at that time)
+        self.buckets = {}               # settled prefix: tenant -> (time, credit at that time)
+        self.pending = {tenant: deque() for tenant in tenants}
         for tenant in tenants:
             self.restore(tenant, sorted(receipt["at"] for receipt in state.ledger[tenant].values()
                                         if receipt["op"] in ("retrieve", "answer")))
@@ -37,15 +38,32 @@ class Quotas:
         limit = self.limits[tenant]
         with self.lock:
             now = time.monotonic()
-            credit = self.refilled(tenant, *self.buckets[tenant], now)
+            # Until a query finishes it can still be rejected. Recompute from the last
+            # settled admission so that a late refusal cannot refund credit lost at capacity.
+            pending = self.pending[tenant]
+            since, credit = self.buckets[tenant]
+            for at, admitted in pending:
+                if admitted is not False:
+                    since, credit = at, self.refilled(tenant, since, credit, at) - 1
+            credit = self.refilled(tenant, since, credit, now)
             if credit < 1:
                 raise Error("RATE_LIMITED", after=int((1 - credit) * 1000 / limit["queries_per_second"]) + 1)
             if self.reserved[tenant] + tokens > limit["max_inflight_tokens"]:
                 raise Error("TOKEN_BUDGET_EXHAUSTED")
-            self.buckets[tenant] = now, credit - 1
+            entry = [now, None]
+            pending.append(entry)
             self.reserved[tenant] += tokens
+        accepted = True
         try:
             yield
+        except Error as error:
+            accepted = not error.definite
+            raise
         finally:
             with self.lock:
                 self.reserved[tenant] -= tokens
+                entry[1] = accepted
+                while pending and pending[0][1] is not None:
+                    at, admitted = pending.popleft()
+                    if admitted:
+                        self.buckets[tenant] = at, self.refilled(tenant, *self.buckets[tenant], at) - 1

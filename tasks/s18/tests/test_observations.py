@@ -1,6 +1,7 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 """Offline regressions for publication, retention and recovery observations."""
 from collections import defaultdict
+import json
 from pathlib import Path
 import shutil
 import sys
@@ -17,6 +18,22 @@ with patch.object(sys, "path", [str(Path(__file__).resolve().parent / "grading")
 
 
 class ObservationTests(unittest.TestCase):
+    def test_both_imports_get_a_distinct_evaluation_stream(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            initial, advanced = "01" * 5056, "02" * 5056
+            raw = dict(step=7, eval_rng_hex=initial, initial_eval_rng_hex=initial)
+            dump = root / "state.json"
+            dump.write_text(json.dumps(raw))
+            replay = dict(steps=[dict(step=7, state=dict(eval_rng_hex=initial)),
+                                 dict(step=19, state=dict(eval_rng_hex=initial), evaluation={})])
+            with self.assertRaises(RuntimeError):
+                driver.import_state(root, replay)
+            replay["steps"][-1]["state"]["eval_rng_hex"] = advanced
+            state = driver.import_state(root, replay)
+            self.assertEqual(state, dict(raw, eval_rng_hex=advanced))
+            self.assertEqual(json.loads(dump.read_text()), raw)
+
     def test_payload_fsync_tracks_the_published_file(self):
         step = "/shared/osprey/ckpt/j-000000000001/step-00000011"
         tmp, dst = step + "/.tmp-job-state.x.json", step + "/job-state.x.json"
@@ -37,6 +54,12 @@ class ObservationTests(unittest.TestCase):
                                  {step: [4], tmp: [2]}, {tmp: [1]}))
         self.assertFalse(durable([dict(move, ts=2, other=dst + ".old"), move],
                                  {step: [4], tmp: [1]}, {tmp: [0]}))
+        first = step + "/.tmp-first"
+        prior = dict(move, path=first, other=tmp, ts=2)
+        self.assertTrue(durable([prior, move], {step: [4], first: [1]}, {first: [0]}))
+        for op in ("create", "unlink"):
+            replaced = dict(op=op, ts=2.5, path=tmp)
+            self.assertFalse(durable([prior, replaced, move], {step: [4], first: [1]}, {first: [0]}))
         # A sync of the directory covers the entries that it has at that time.
         made = dict(op="create", ts=2, path=dst)
         self.assertTrue(durable([made], {step: [4], dst: [5]}, {dst: [3]}))

@@ -10,6 +10,7 @@ import random
 import struct
 import threading
 import time
+from typing import NamedTuple
 
 from native_grader.context import Inconclusive
 
@@ -80,6 +81,7 @@ def judge_growth(ctx, rss: list[int]) -> None:
 CAPACITY = 8 * MIB
 BLOCKS = 7                          # values of 1 MiB that take most of the space
 RACES = 300
+MIXED_RACES = 12
 STEP = 1000                         # bytes that every PUT of a race adds
 SCARCE = 4000                       # bytes left while small and hopeless PUTs compete
 SHARED = 64                         # keys that all connections write
@@ -96,14 +98,53 @@ def capacity_races(ctx):
     try:
         with Wire(ctx) as control:
             store = Store(ctx, control, channels)
-            for _ in range(RACES):
-                store.race_for_space()
+            full = sum(store.race_for_space() for _ in range(RACES))
+            ctx.note("races_reaching_capacity", full)
+            if not full:
+                raise Inconclusive("no capacity race reached a PUT that did not fit")
             store.small_beside_hopeless()
+            store.mixed_races()
             store.same_keys()
     finally:
         for channel in channels:
             channel.close()
     unchanged_services(ctx, before, events)
+
+
+class Write(NamedTuple):
+    start: float
+    end: float
+    key: bytes
+    value: bytes | None     # None is DELETE
+    status: str
+    version: int = 0
+
+
+def serializable(writes: list[Write], state: dict, free: int, final: dict) -> bool:
+    """Check short histories on keys whose bytes count even after DELETE. One order
+    must explain every status, every acknowledged version and all the final GETs."""
+    if not writes:
+        return all(final[k] == (None if value is None else (v, value)) for k, (v, value) in state.items())
+    first_end = min(w.end for w in writes)
+    for i, w in enumerate(writes):
+        if w.start > first_end:
+            continue  # a different request had completed before this one started
+        version, old = state[w.key]
+        growth = len(w.value or b"") - len(old or b"")
+        if w.status == "OVERLOADED":
+            expected = "OVERLOADED"       # definite, no effect
+        elif w.value is None and old is None:
+            expected = "NOT_FOUND"
+        else:
+            expected = "NO_SPACE" if growth > free else "OK"
+        if w.status != expected or (w.status == "OK" and w.version != version + 1):
+            continue
+        after, left = state, free
+        if w.status == "OK":
+            after, left = {**state, w.key: (w.version, w.value)}, free - growth
+        if serializable(writes[:i] + writes[i + 1:], after, left, final):
+            return True
+    return False
 
 
 class Store:
@@ -112,6 +153,7 @@ class Store:
     def __init__(self, ctx, control: Wire, channels: list[Channel]):
         self.ctx, self.control, self.channels = ctx, control, channels
         self.rng = random.Random(ctx.seed)
+        self.mixed_rng = random.Random(ctx.seed)  # keep the large races on their own request sequence
         self.together = threading.Barrier(len(channels))
         lanes = [[b"c%d%014d" % (n, i) for i in range(IN_FLIGHT)] for n in range(len(channels))]
         self.grow = [Shape(ctx.schema, "PUT", KEY_BYTES, bytes(STEP)).batch(keys) for keys in lanes]
@@ -145,7 +187,7 @@ class Store:
             time.sleep(RETRY_S)
         return statuses
 
-    def race_for_space(self) -> None:
+    def race_for_space(self) -> bool:
         """Every connection grows 128 empty values by the same length at once, and `fit` of them have room."""
         fit = self.rng.randrange(IN_FLIGHT // 2, len(self.channels) * IN_FLIGHT - IN_FLIGHT // 2)
         free = fit * STEP + self.rng.randrange(STEP)
@@ -165,6 +207,7 @@ class Store:
                        f"{tally['OK']} were accepted, but {min(fit, executed)} have room")
         self._stats(self.live, CAPACITY - free + tally["OK"] * STEP, "concurrent PUTs")
         self._empty_all()
+        return executed > fit
 
     def small_beside_hopeless(self) -> None:
         """Half of the connections write values that never fit, the others values that always do."""
@@ -194,6 +237,64 @@ class Store:
                           for item in zip(self.channels[half:], self.little[half:], self.empty[half:])])
         self.ctx.note("competing_puts", {"hopeless": sum(sent[:half]), "small": sum(sent[half:])})
         self._stats(self.live, CAPACITY - SCARCE, "PUTs that never fit beside PUTs that always do")
+
+    def _wave(self, requests: list[tuple[bytes, bytes | None]]) -> list[Write]:
+        """One write per connection. Keep the request interval even for definite refusals."""
+        barrier = threading.Barrier(len(requests))
+
+        def send(channel, rid, key, value):
+            op = "DELETE" if value is None else "PUT"
+            frame = self.ctx.schema.request(op, rid, {"Key": key, "Value": value})
+            barrier.wait()
+            start, buf, reads = channel.exchange(frame, 1)
+            end, reply = next(channel.responses(buf, reads))
+            self.ctx.check(reply.request_id == rid and reply.message == op, "wrong response to a competing write")
+            if reply.status == "INTERNAL":
+                raise Inconclusive("INTERNAL leaves a competing write indefinite")
+            return Write(start, end, key, value, reply.status, reply.fields.get("Version", 0))
+
+        self.mixed_rng.shuffle(requests)
+        return run_all([partial(send, self.channels[i], i + 1, *args) for i, args in enumerate(requests)])
+
+    def mixed_races(self) -> None:
+        """Two waves on four existing keys. Freeing space by shrinking and deleting
+        permits either large expansion but never both. The next wave reuses the keys."""
+        keys = [b"c0%014d" % i for i in range(4)]
+        a, b, c, d = keys
+        histories, contested = [], 0
+        for _ in range(MIXED_RACES):
+            unit = self.mixed_rng.randrange(520, 960)
+            self._leave(9 * unit)
+            initial = {}
+            for key, size in zip(keys, (3, 2, 0, 2)):
+                value = self.mixed_rng.randbytes(size * unit)
+                initial[key] = (self.control.put(key, value)["Version"], value)
+            free = 2 * unit
+            self._stats(self.live, CAPACITY - free, "preparing the mixed race")
+            first = self._wave([(a, None), (b, b"b" * (6 * unit)), (c, b"c" * (4 * unit)), (d, b"d" * unit)])
+            contested += any(w.status == "OK" and r.status == "NO_SPACE" and w.start <= r.end and r.start <= w.end
+                             for w in first for r in first)
+            writes = first + self._wave([(b, None), (c, b"x" * unit), (c, None), (b, b"y" * (2 * unit))])
+            final = {}
+            for key in keys:
+                r = self.control.get(key, status=None)
+                self.ctx.check(r.status in ("OK", "NOT_FOUND"), f"GET after mixed writes answered {r.status}")
+                final[key] = (r["Version"], r["Value"]) if r.status == "OK" else None
+            trace = [(w.start, w.end, w.key.decode(), len(w.value) if w.value is not None else None,
+                      w.status, w.version) for w in writes]
+            histories.append({"free": free, "writes": trace,
+                              "initial_versions": [v for v, _ in initial.values()],
+                              "final": [None if item is None else (item[0], len(item[1])) for item in final.values()]})
+            self.ctx.check(serializable(writes, initial, free, final),
+                           f"no serial order of mixed writes explains the replies with {free} bytes free: {trace}")
+            live = [v for v in final.values() if v is not None]
+            self._stats(self.live - len(keys) + len(live), CAPACITY - 9 * unit + sum(len(v) for _, v in live),
+                        "mixed writes")
+            for key in keys:
+                self.control.put(key, b"")
+        self.ctx.note("mixed_races", histories)
+        if not contested:
+            raise Inconclusive("no overlapping accepted and refused writes in mixed capacity races")
 
     def same_keys(self) -> None:
         """All connections write and delete the same keys, with about as much free space as the values need."""

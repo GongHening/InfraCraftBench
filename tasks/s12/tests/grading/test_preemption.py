@@ -236,7 +236,7 @@ class PreemptionTest(unittest.TestCase):
             case=lambda case: storm if case == "storm-cold" else [],
             success=lambda call: call["id"] not in refused,
             definite_capacity=lambda call: call["id"] in refused,
-            hasty_refusal=lambda call, wait: False,
+            capacity_error=lambda call, wait: None,
             final=lambda call: SimpleNamespace(status=503, error_code="adapter_capacity"),
         )
         self.assertEqual(on_demand(view)["zipf_success"], 0.95)
@@ -271,6 +271,10 @@ class PreemptionTest(unittest.TestCase):
         with self.assertRaisesRegex(Violation, "before a slot wait of 10000 ms"):
             availability(view, [call], "slow-phase")
         row["ended_ms"] = row["sent_ms"] + 10000
+        with self.assertRaisesRegex(Violation, "with device work"):
+            availability(view, [call], "slow-phase")
+        for log in (view.tokens, view.sequences, view.input_tokens):
+            log.pop(call["request_id"], None)
         self.assertEqual(availability(view, [call], "slow-phase"), 0)
         with self.assertRaisesRegex(Violation, "only 0.0% of the slow-phase requests"):
             availability(view, [call], "slow-phase", 0.9)

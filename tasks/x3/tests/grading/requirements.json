@@ -29,7 +29,7 @@
     "id": "REQ-X3-DEP-003",
     "level": "MUST",
     "section": "4.1",
-    "text": "`deploy.sh status` MUST print one JSON object and exit 0 iff the platform is ready (exit 1 otherwise); `deploy.sh down` MUST remove every participant resource except PersistentVolumeClaims and exit 0 again when repeated; a following `up` MUST restore all durable state, so job records, published versions, checkpoints and event sequences read through the API are unchanged.",
+    "text": "`deploy.sh status` MUST print one JSON object and exit 0 iff the platform is ready (exit 1 otherwise); `deploy.sh down` MUST remove every participant resource except PersistentVolumeClaims and exit 0 again when repeated; a following `up` MUST restore all durable state, so job records, published versions, checkpoints and event sequences read through the API are unchanged. `deploy.sh down --purge` MUST remove every participant resource, including PersistentVolumeClaims.",
     "checks": [
       "X3-DEP-002"
     ],
@@ -125,6 +125,7 @@
     "text": "Job, version, checkpoint and event lists MUST be tenant-scoped, ordered as platform-api.md specifies, accept limit 1-100 with the specified opaque or int64 cursors, and return every item exactly once across pages.",
     "checks": [
       "X3-JOB-001",
+      "X3-STL-004",
       "X3-TEN-002",
       "X3-OBS-003"
     ],
@@ -331,7 +332,9 @@
     "section": "5.4",
     "text": "At every instant the samples of groups whose `submit_group` returned, that were not yet delivered to the trainer and not dropped, MUST number at most the job's `buffer.max_samples`; dispatch MUST apply backpressure instead of discarding acknowledged groups.",
     "checks": [
-      "X3-LIN-001"
+      "X3-STL-004",
+      "X3-LIN-001",
+      "X3-REP-003"
     ],
     "interfaces": [
       "platform-api.md",
@@ -447,7 +450,11 @@
     "section": "5.7",
     "text": "A checkpoint MUST be committed after every `checkpoint.interval_updates` updates and after the final update by writing its members and then `jobs/<job_id>/checkpoints/<version as 19-digit decimal>/checkpoint.json` listing every member key and sha256; cleanup MUST remove every obsolete checkpoint and retain the last `keep_last` commits.",
     "checks": [
-      "X3-CKP-001"
+      "X3-JOB-004",
+      "X3-RWD-002",
+      "X3-CKP-001",
+      "X3-CKP-002",
+      "X3-REP-003"
     ],
     "interfaces": [
       "weights.md",
@@ -461,6 +468,7 @@
     "text": "A checkpoint MUST capture the complete trainer state (model, AdamW moments and steps, LR scheduler, trainer RNG) and the platform state needed to continue without divergence (prompt-stream cursor, buffered or in-flight group tags and contents, consumption log, published-version index); a restored trainer's model, optimizer and extra digests MUST equal the reference state at its restore update.",
     "checks": [
       "X3-STL-005",
+      "X3-CKP-001",
       "X3-REP-003"
     ],
     "interfaces": [

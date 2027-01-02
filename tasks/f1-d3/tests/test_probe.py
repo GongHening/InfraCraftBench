@@ -49,32 +49,47 @@ class MeasureTest(unittest.TestCase):
         self.requests = {"GET": [SCHEMA.request("GET", 1, {"Key": b"key"})],
                          "PUT": [SCHEMA.request("PUT", 1, {"Key": b"key", "Value": b"value"})]}
 
-    def test_a_pause_of_the_server(self):
+    def measure(self, samples, *, pause=False):
+        """Send exactly one pair per simulated tick, then drain the real loopback sockets."""
         host, port = self.ctx.addr("kv").split(":")
         hello = SCHEMA.request("HELLO", 1, {"MinVersion": 1, "MaxVersion": 1, "Capabilities": 0, "ClientName": b""})
-        # Only the probe's clock advances during the pause. A descheduled test runner
-        # must not turn a 300 ms pause into a burst that fills every in-flight slot.
-        now = 0.0
+        # Keep the whole burst below the in-flight limit even if the host
+        # deschedules the server or the probe during the send phase.
+        self.assertLess(samples * len(self.requests), _probe.CONNECTIONS * _probe.IN_FLIGHT)
+        ticks = 0
+        draining = None
         ours, stop = socket.socketpair()
 
+        def clock():
+            elapsed = 0.0 if draining is None else time.monotonic() - draining
+            return ticks * _probe.INTERVAL_S + elapsed
+
         def poll(read, write, errors, timeout):
-            nonlocal now
+            nonlocal ticks, draining
             if stop in read:
-                now += timeout
-                if now < 0.300:
+                ticks += 1
+                if ticks < samples:
                     return [], [], []
                 ours.close()
                 paused.close()
-            ready = select.select(read, write, errors, timeout)
-            if not ready[0]:
-                now += timeout
-            return ready
+                # The drain deadline must keep advancing even if a reply is missing.
+                draining = time.monotonic()
+            return select.select(read, write, errors, timeout)
+
+        def started(at):
+            if pause:
+                paused.enter_context(self.ctx.stub.lock)
 
         with ours, stop, ExitStack() as paused, \
-                patch.object(_probe, "time", SimpleNamespace(monotonic=lambda: now)), \
+                patch.object(_probe, "time", SimpleNamespace(monotonic=clock)), \
                 patch.object(_probe, "select", SimpleNamespace(select=poll)):
-            report = _probe.measure((host, int(port)), hello, self.requests, stop,
-                                    lambda at: paused.enter_context(self.ctx.stub.lock))
+            report = _probe.measure((host, int(port)), hello, self.requests, stop, started)
+        for name in self.requests:
+            self.assertEqual(len(report["waited"][name]), samples)
+        return report
+
+    def test_a_pause_of_the_server(self):
+        report = self.measure(300, pause=True)
         for name in ("GET", "PUT"):
             waited = report["waited"][name]
             self.assertGreater(len(waited), 100)
@@ -84,14 +99,22 @@ class MeasureTest(unittest.TestCase):
 
     def test_requests_that_are_not_answered_ok(self):
         self.requests["GET"] = [SCHEMA.request("GET", 1, {"Key": b"no such key"})]
+        report = self.measure(200)
+        self.assertEqual(set(report["waited"]["GET"]), {None})
+        self.assertNotIn(None, report["waited"]["PUT"])
+
+    def test_prober_returns_a_report(self):
+        # Exercise the real subprocess and its start/stop protocol separately.
         with TemporaryDirectory() as tmp:
             self.ctx.out = Path(tmp)
             with _probe.Prober(self.ctx, self.requests, "probe") as prober:
-                time.sleep(0.2)
                 report = prober.stop()
         self.assertLessEqual(report["start"], time.monotonic())
-        self.assertEqual(set(report["waited"]["GET"]), {None})
-        self.assertNotIn(None, report["waited"]["PUT"])
+        gets, puts = report["waited"]["GET"], report["waited"]["PUT"]
+        self.assertEqual(len(gets), len(puts))
+        self.assertTrue(gets)
+        self.assertIsNotNone(gets[0])
+        self.assertIsNotNone(puts[0])
 
     def test_a_connection_that_fails(self):
         with TemporaryDirectory() as tmp:

@@ -10,6 +10,8 @@ Only retry requests that the server definitely rejected or that could not connec
 import http.client
 import json
 import secrets
+import socket
+import threading
 import time
 from urllib.parse import urlencode, urlsplit
 
@@ -67,17 +69,46 @@ class Client:
 
     def _send(self, base, method, path, body, headers, deadline, stream):
         parts = urlsplit(base)
-        remaining = max(0.001, deadline - time.monotonic())
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("call deadline")
         connection = http.client.HTTPConnection(parts.hostname, parts.port or 80, timeout=remaining)
+        timer = None
+
+        def expire(sock):
+            # The response may own the socket after a Connection: close header.
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
         try:
+            connection.connect()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("call deadline")
+            # A socket timeout restarts on every read. Bound the entire exchange as well.
+            timer = threading.Timer(remaining, expire, (connection.sock,))
+            timer.daemon = True
+            timer.start()
             connection.request(method, path, body=body, headers=headers)
-            response = connection.getresponse()
-            response_headers = {k.lower(): v for k, v in response.getheaders()}
-            if not stream or response.status != 200:
-                return _Response(response.status, response_headers, response.read(), None)
-            return _Response(response.status, response_headers, b"", list(self._sse(response, deadline)))
+            with connection.getresponse() as response:
+                response_headers = {k.lower(): v for k, v in response.getheaders()}
+                if not stream or response.status != 200:
+                    result = _Response(response.status, response_headers, response.read(), None)
+                else:
+                    result = _Response(response.status, response_headers, b"", list(self._sse(response, deadline)))
+        except (OSError, http.client.HTTPException, LanternfishError) as exc:
+            if time.monotonic() >= deadline:
+                raise TimeoutError("call deadline") from exc
+            raise
         finally:
+            if timer is not None:
+                timer.cancel()
             connection.close()
+        if time.monotonic() >= deadline:
+            raise TimeoutError("call deadline")
+        return result
 
     @staticmethod
     def _sse(response, deadline):

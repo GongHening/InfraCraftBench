@@ -202,12 +202,12 @@ def regression(ctx, seed):
         require(exposition.value("wren_worker_up", worker=worker) == 1, f"wren_worker_up{{worker={worker}}} != 1")
     require(get("reg-validate-good")["exit_code"] == 0, "validate rejected the frozen dataset")
     prepared = {row["detail"]["id"] for row in case.stream("lifecycle") if row["kind"] == "dataset_variant"}
-    for variant in ("missing-shard", "sha-mismatch", "duplicate-name"):
+    for variant in suite.INVALID_DATASETS:
         needed(variant in prepared, f"dataset variant {variant} not prepared")
         record = get(f"reg-validate-{variant}")
         stderr = ctx.need_bundle().text(record["stderr_file"]) if record.get("stderr_file") else ""
-        require(record["exit_code"] == 2 and "INVALID_MANIFEST" in stderr, f"validate on {variant}: exit "
-                                                                         f"{record['exit_code']}")
+        require(record["exit_code"] == 2 and any(line.startswith("INVALID_MANIFEST: ") for line in stderr.splitlines()),
+                f"validate on {variant}: expected exit 2 with INVALID_MANIFEST diagnostic, got {record['exit_code']}")
     status = _wrenctl(ctx, get("reg-wrenctl-status"))
     head = status.get("coordinator")
     require(isinstance(head, dict) and head.get("healthy") is True and head.get("ready") is True

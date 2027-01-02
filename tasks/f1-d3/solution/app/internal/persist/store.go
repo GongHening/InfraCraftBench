@@ -43,7 +43,7 @@ func Open(dir string, alwaysSync bool, eng *engine.Engine, hooks Hooks) (*Store,
 	if err != nil {
 		return nil, err
 	}
-	w.sync, w.hooks, w.retry, w.syncGap = alwaysSync, hooks, retryEvery, syncEvery
+	w.batch, w.hooks, w.retry = !alwaysSync, hooks, retryEvery
 	w.cond = sync.NewCond(&w.mu)
 	w.room = sync.NewCond(&w.mu)
 	w.durCond = sync.NewCond(&w.durMu)
@@ -80,9 +80,6 @@ func Open(dir string, alwaysSync bool, eng *engine.Engine, hooks Hooks) (*Store,
 	go w.run()
 	go w.retryLoop()
 	go w.preallocate()
-	if !alwaysSync {
-		go w.syncLoop()
-	}
 	go s.snapshotLoop()
 	return s, nil
 }
@@ -134,15 +131,35 @@ func (s *Store) Snapshot() (uint64, error) {
 	return S, nil
 }
 
-// snapshotLoop takes a snapshot once the records logged since the last one, those of an earlier run of the server
-// included, exceed max(snapshotFloor, used bytes). When the writes stop, the volume soon holds no more than a snapshot,
-// that much log behind it, and the unused parts of the first and the last segment and the next one: less than three
-// times the used bytes plus 256 MiB (REQ-F1-SNP-001, SNP-007).
+// A short delete record or a TTL expiry can leave a large snapshot behind
+// even when the log is nearly empty. Include the old snapshot and allow for
+// the spare preallocated segment when checking the space budget (SNP-007).
+func (s *Store) needsSnapshot() bool {
+	_, used, _ := s.eng.Stats()
+	if s.logged.Load()-s.snapAt.Load() > max(snapshotFloor, used) {
+		return true
+	}
+	size := s.WAL.WALBytes() + SegmentBytes
+	if st, err := os.Stat(filepath.Join(s.dir, snapName(s.SnapshotIndex()))); err == nil {
+		bytes := st.Size()
+		if stat, ok := st.Sys().(*syscall.Stat_t); ok {
+			bytes = max(bytes, stat.Blocks*512) // include filesystem block rounding
+		}
+		size += bytes
+	}
+	return size > 3*used+(256<<20)
+}
+
 func (s *Store) snapshotLoop() {
 	var retryAt time.Time
 	for now := range time.Tick(time.Second) {
-		_, used, _ := s.eng.Stats()
-		if s.logged.Load()-s.snapAt.Load() <= max(snapshotFloor, used) || now.Before(retryAt) {
+		s.WAL.mu.Lock()
+		closed := s.WAL.closed
+		s.WAL.mu.Unlock()
+		if closed {
+			return
+		}
+		if now.Before(retryAt) || !s.needsSnapshot() {
 			continue
 		}
 		if _, err := s.Snapshot(); err != nil && err != ErrBusy {

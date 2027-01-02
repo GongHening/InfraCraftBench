@@ -76,6 +76,20 @@ class AccountingTests(unittest.TestCase):
         first.extend((entry(7, 30, 8), entry(31, 1, 9)))
         self.assertEqual(metrics.preempted(ctx, responses), {'x': [(row[2], row[3]) for row in first[-2:]]})
 
+    def test_reopened_sequence_cannot_recompute_and_sample_in_one_entry(self):
+        ctx = context(devices=[Mock()])
+        reply = wire.Response(tag='x')
+        rows = [('x', 1, (1, 4, 1), (1, 10, 0, 80, 1)),
+                ('x', 1, (2, 4, 2), (2, 11, 16, 64, 3)),
+                ('x', 1, (3, 4, 3), (3, 11, 80, 1, 0))]
+        ctx.devices[0].completed_entries.return_value = rows
+        self.assertEqual(len(metrics.preempted(ctx, [reply])['x']), 1)
+        rows[1:] = [('x', 1, (2, 4, 2), (2, 11, 16, 65, 1))]
+        with self.assertRaisesRegex(TestFailure, 'NO_SAMPLE'):
+            metrics.preempted(ctx, [reply])
+        reply.first_attempt['sent_complete_ns'] = 1
+        self.assertEqual(len(metrics.preempted(ctx, [reply])['x']), 1)
+
     def test_hits_need_the_right_label_and_device_prefill(self):
         ctx = context(params={'device': {'block_tokens': 16}})
         row = wire.Response(tag='x', expected={'prompt_tokens': 34, 'completion_tokens': 2})

@@ -4,6 +4,10 @@
 !loadgen/
 loadgen/*
 !loadgen/idload/
+!loadgen/idcheck/
+!fault-injection/
+fault-injection/*
+!fault-injection/idfs/
 !internal/
 internal/*
 !internal/kvp/

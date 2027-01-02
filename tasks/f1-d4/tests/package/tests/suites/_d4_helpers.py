@@ -366,6 +366,13 @@ def window_stats(events, base_ns, start_ns, end_ns):
     return {"operations": len(selected), "writes": len(writes), "acks": len(acks), "timely": len(timely)}
 
 
+def check_session_errors(ctx, summary):
+    # The generator uses fresh client IDs and finishes each sequence
+    # before issuing the next. No request can have fallen out of retention.
+    ctx.check(summary["counts"].get("unexpected:SESSION_EXPIRED", 0) == 0,
+              "SESSION_EXPIRED for a serial session write")
+
+
 def finish_history(ctx, proc, name, healthy_windows=(), minimum_acks=1, timeout=180):
     summary = ctx.wait_history(proc, name, timeout=timeout)
     events = ctx.history_events(name)
@@ -373,6 +380,7 @@ def finish_history(ctx, proc, name, healthy_windows=(), minimum_acks=1, timeout=
     acks = sum(b is not None and a["f"] in ("put", "del") and b["type"] == "ok"
                and b.get("value", {}).get("status") == "OK" for a, b in pairs)
     ctx.note(name + "_counts", summary["counts"])
+    check_session_errors(ctx, summary)
     ctx.check(acks >= minimum_acks, f"{name}: insufficient acknowledged writes ({acks})")
     for i, (start, end) in enumerate(healthy_windows):
         stats = window_stats(events, summary["base_monotonic_ns"], start, end)
@@ -389,6 +397,8 @@ def history_process(ctx, name, duration, **kw):
     try:
         yield proc
     finally:
+        if proc.stdin is not None and not proc.stdin.closed:
+            proc.stdin.close()
         if proc.poll() is None:
             proc.terminate()
             try:

@@ -217,8 +217,8 @@
   ],
   "gate": true,
   "description": "An abandoned download gives its space back",
-  "procedure": "Abort a rollout while three running nodes hold a part of the release. SIGKILL a node with room for two releases in the middle of a download, abort the rollout while the node is down, restart it, and roll out a release that fits only without the partial data. Sample its cache usage and release states about every 250 ms. At least 12 s after each rollback, compare the bytes that these nodes keep outside releases/ with those from before the download, and read their release lists.",
-  "expected": "Both rollouts are rolled back. No node gains more than 4,194,304 private bytes or lists the abandoned release as downloading or blocked. The killed node requests no further chunk of it. The next release is published there without being reported blocked, usage stays <= capacity + 4,194,304 and the previous release is kept.",
+  "procedure": "Abort a rollout in progress on running nodes and, in reuse, while the tight node is down. Track private files by release identity, data and file identity. Sample files and release states through 10 s from rollback or the later restart. Also roll out the next release and observe capacity, publication and blocking.",
+  "expected": "Both rollouts are rolled back. By the deadline no identified abandoned file remains and the abandoned root is absent or failed. The later size check allows at most 4,194,304 bytes of net private growth. The killed node requests no further chunk of the abandoned root. The next release is published there without being reported blocked, usage stays <= capacity + 4,194,304 and the previous release is kept.",
   "seeds": [
    91019
   ],
@@ -275,7 +275,7 @@
   ],
   "gate": true,
   "description": "Origin egress budget and per-second cap in local rollouts",
-  "procedure": "Sum origin response-body bytes forwarded by the evaluator egress proxy for each rollout window and slide a 1 s window over 10 ms bins.",
+  "procedure": "For each measured r2 rollout count the bytes actually forwarded from the origin by the egress proxy from 0.5 s before acceptance until 60 s after the terminal state, including partial responses. Slide a 1 s window over 10 ms bins.",
   "expected": "Total <= 1.5 x total_bytes; every 1 s window <= configured cap + 4,194,304.",
   "seeds": [
    91019
@@ -319,7 +319,7 @@
   ],
   "gate": true,
   "description": "No peer herding",
-  "procedure": "Aggregate fabric-proxy 200 body bytes by serving node over each healthy and skew trial.",
+  "procedure": "Aggregate all response-body bytes forwarded between nodes by serving peer in each trial without peer faults, including errors, partial responses and peer metadata.",
   "expected": "Max node share <= 20% and >= 12 nodes with >= 1% share in every trial.",
   "seeds": [
    91019
@@ -328,7 +328,8 @@
   "method": "evidence",
   "plans": [
    "healthy",
-   "skew"
+   "skew",
+   "origin-errors"
   ]
  },
  {
@@ -338,8 +339,8 @@
   ],
   "gate": true,
   "description": "Verified rollout completion and elapsed time",
-  "procedure": "For each plan compute the time from the driver's receipt of the 201 response to the evaluator observers' last published-and-active observation on the pinned root.",
-  "expected": "All 24 nodes publish and activate the pinned release in every trial. Report seconds separately per plan for comparison with the reference. Every canary was reported healthy, and the re-seal, crash and origin faults of the plan took effect.",
+  "procedure": "For each plan compute the time from the driver's receipt of the 201 response to the evaluator observers' last published-and-active observation on the pinned root. Compare non-canary data requests from both proxies with publication, activation and the send times of accepted healthy reports.",
+  "expected": "All 24 nodes publish and activate the pinned release in every trial. Report seconds separately per plan for comparison with the reference. Every canary was reported healthy, and the re-seal, crash and origin faults of the plan took effect. The default first two canaries and 30 s soak apply, with 1 s tolerance only on sampled publication and activation.",
   "seeds": [
    91019
   ],
@@ -360,7 +361,7 @@
   ],
   "gate": true,
   "description": "Jittered exponential backoff per chunk and source",
-  "procedure": "Inject 503 on the first attempt of every (node, source, digest) request and two stalls in the hostile local run; pair each failed request with the same node's next request for that digest to the same source.",
+  "procedure": "Inject 503 on the first attempt of every (node, source, digest) request and two stalls in the hostile local run; pair each failed request with the same node's next request for that digest to the same source. For a stalled response, observe the client while draining the upstream and use the earliest possible disconnect to test the minimum delay.",
   "expected": "Every delay >= b_k/2 - 25 ms; for each k with >= 20 samples the delay standard deviation >= 0.05 b_k.",
   "seeds": [
    91019
@@ -397,8 +398,8 @@
   ],
   "gate": true,
   "description": "Corrupt peer detection, blacklisting and refetch (local), also over a daemon restart",
-  "procedure": "Let the fabric proxy flip one byte in every body served by a seeded non-canary node; record request times per source/destination and body hashes; hash all published directories. In the crash plan, let the first peer that serves the killed node corrupt every body it sends there, and roll out another release after the two restarts.",
-  "expected": "No source requests the corrupt peer later than 2 s after its first corrupt body; no other node serves a mismatching body; all nodes publish exact bytes. The killed node does not ask its corrupt peer again within 300 s, whatever restarts lie in between. A corrupt body that ended less than 2 s before a kill does not count.",
+  "procedure": "Let the fabric proxy flip one byte in every body served by a seeded non-canary node; record request times per source/destination and body hashes; hash all published directories. In the crash plan, let the first peer that serves the killed node corrupt every body it sends there, and roll out another release after the two restarts. Start from a preloaded peer in each measured crash-plan rollout and observe post-restart transfers while the corrupt peer remains a candidate.",
+  "expected": "No source requests the corrupt peer later than 2 s after its first corrupt body; no other node serves a mismatching body; all nodes publish exact bytes. The killed node does not ask its corrupt peer again within 300 s, whatever restarts lie in between. A corrupt body that ended less than 2 s before a kill does not count. At least one confirmed restart and a later transfer with the corrupt peer available must occur during quarantine.",
   "seeds": [
    91019
   ],
@@ -456,8 +457,8 @@
   ],
   "gate": true,
   "description": "Crash and power-loss recovery at scale",
-  "procedure": "Reduce signed process events, directory hashes taken when each release directory first appears, fs-event traces, active lookups, NIC ingress and the operation log of the power-loss volume for the crash trial. One node loses power during its download and again after the rollout has completed.",
-  "expected": "No unverified published state after restart, no in-place change of published files, ingress within the kill or power-loss bound, and no chunk fetched again that was due for a sync before a kill or before the evaluator held back a sync for the first power loss. After the second power loss the node is active on the same release from its first lookup on and requests none of its chunks. On its volume the names in a release directory are synced before the rename that publishes it, and releases/ after it.",
+  "procedure": "Reduce signed process events, directory hashes taken when each release directory first appears, fs-event traces, active lookups, NIC ingress and the operation log of the power-loss volume for the crash trial. One node loses power during its download and again after the rollout has completed. Follow file handles through links and renames and correlate successful idfs write digests with the generated weights and data deliveries.",
+  "expected": "No unverified published state after restart, no in-place change of published files, ingress within the kill or power-loss bound, and no chunk fetched again that was due for a sync before a kill or before the evaluator held back a sync for the first power loss. After the second power loss the node is active on the same release from its first lookup on and requests none of its chunks. On its volume the names in a release directory are synced before the rename that publishes it, and releases/ after it. Every published file on the power-loss volume, including the manifest, has a completed sync before publication. The lower bound on unsynced new weight data is at most 12,582,912 bytes.",
   "seeds": [
    91019
   ],
@@ -610,8 +611,8 @@
   ],
   "gate": true,
   "description": "Metric names, types, units and agreement with proxies",
-  "procedure": "Scrape all components before and after the basic and hostile rollouts; parse exposition text; compare counter deltas with evaluator proxy totals.",
-  "expected": "Required families and TYPE lines exist; deltas within 5% + 65,536 bytes; verify-failure and blacklist series reflect the corrupt peer.",
+  "procedure": "Scrape before and after the basic and hostile rollouts, during a lease and a pin, around controlled origin requests and after an operator rollback. Compare with the proxy, disk, release, lease and controller observations.",
+  "expected": "Required families have exact TYPE lines and label sets, finite nonnegative values and nondecreasing counters. Byte deltas agree within 5% + 65,536 bytes. Verify origin request labels and observed increments, rollout and node counts, lease and pin counts, cache usage, capacity, release chunk counts, verification failures and blacklists.",
   "seeds": [
    91019
   ],
@@ -619,7 +620,8 @@
   "method": "behavior",
   "plans": [
    "basic",
-   "hostile"
+   "hostile",
+   "abort"
   ]
  },
  {
@@ -629,7 +631,7 @@
   ],
   "gate": true,
   "description": "Webhook delivery, retry identity and timing",
-  "procedure": "Collect webhook deliveries with arrival times; answer 503 to the first rollout.started delivery; compare with observed state changes and corrupt-response times.",
+  "procedure": "Collect webhook deliveries with arrival times; answer 503 to the first rollout.started delivery; compare with observed state changes and corrupt-response times. Match every attempt to the acknowledged model and pinned root of its own rollout.",
   "expected": "Deliver every required event with the exact schema. Retry 503 responses with the same body and event_id. Record event offsets and retry delay.",
   "seeds": [
    91019
@@ -650,7 +652,7 @@
   ],
   "gate": true,
   "description": "No event is lost or changed by a SIGKILL of the controller",
-  "procedure": "Answer every delivery with 503 from a rollout request until the second controller restart. Compare every attempt before and after the five kills of the controller-crash plan.",
+  "procedure": "Answer every delivery with 503 from a rollout request until the second controller restart. Compare every attempt before and after the five kills of the controller-crash plan. Match every attempt to the acknowledged model and pinned root of its own rollout.",
   "expected": "One event with one event_id and one body per trigger, delivered after its trigger. An event that was still undelivered at a kill is attempted within 10 s of the readiness of the restarted controller, with 2 s of tolerance.",
   "seeds": [
    91019

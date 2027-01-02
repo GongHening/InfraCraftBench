@@ -270,6 +270,18 @@ func (ss *sessions) clone() *sessions {
 	return c
 }
 
+// repeat answers from retained state without modifying it. A refusal at
+// log admission is not a new execution and must not advance the session clock.
+func (s *session) repeat(seq uint64) (Outcome, bool) {
+	if s == nil || seq > s.highest {
+		return Outcome{}, false
+	}
+	if r, ok := s.lookup(seq); ok {
+		return Outcome{Kind: Done, Result: r.res, Version: r.version}, true
+	}
+	return Outcome{Kind: SessionExpired}, true
+}
+
 // ---------------------------------------------------------------- state machine
 
 // fsm is the replicated state machine: the engine, the session table and
@@ -319,11 +331,8 @@ func (f *fsm) apply(e *raft.Entry) (Outcome, bool) {
 	var s *session
 	if c.session {
 		s = f.sess.get(c.clientID, now)
-		if s != nil && c.seq <= s.highest {
-			if r, ok := s.lookup(c.seq); ok {
-				return Outcome{Kind: Done, Result: r.res, Version: r.version}, true
-			}
-			return Outcome{Kind: SessionExpired}, true
+		if result, repeated := s.repeat(c.seq); repeated {
+			return result, true
 		}
 	}
 	var ver uint64

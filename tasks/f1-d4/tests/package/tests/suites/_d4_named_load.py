@@ -24,7 +24,7 @@ import time
 
 from native_grader.context import Inconclusive
 from _d4_helpers import Client, fresh_cid, hold_until, response_ok, write_json
-from _d4_record import History
+from _d4_record import History, value_marker
 
 
 KEYS = 100_000
@@ -78,6 +78,7 @@ class NamedLoad:
         self.fill_call = array("q", [0]) * KEYS
         self.fill_done = array("q", [0]) * KEYS
         self.fill_version = array("Q", [0]) * KEYS
+        self.fill_marker = array("Q", [0]) * KEYS
         self.rows = []
         self.touched = set()
         self.lock = threading.Lock()
@@ -111,6 +112,7 @@ class NamedLoad:
                     r = response_ok(self.ctx, client.put(key, value), "WL-F1-A preload")
                     self.fill_done[index] = time.monotonic_ns()
                     self.fill_version[index] = r["Version"]
+                    self.fill_marker[index] = value_marker(value)
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=CONNECTIONS) as pool:
             futures = [pool.submit(fill, worker) for worker in range(CONNECTIONS)]
@@ -239,8 +241,8 @@ class NamedLoad:
         # this history. Keys never used again cannot interact with this model.
         for index in sorted(self.touched):
             key = key_bytes(index)
-            process = self.history.begin("PUT", key, {"Value": (index + 1).to_bytes(8, "big")},
-                                         at=self.fill_call[index])
+            process = self.history.begin("PUT", key, {}, at=self.fill_call[index],
+                                         preload_marker=self.fill_marker[index])
             with self.history.lock:
                 self.history.events.append({"time": self.fill_done[index] - self.history.base,
                                             "process": process, "type": "ok", "f": "put",

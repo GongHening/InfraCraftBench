@@ -6,6 +6,8 @@ import json
 import subprocess
 import time
 
+from probes import traverse
+
 
 def remaining_resources(k):
     resources = k('-n', 'rlpost-sut', 'get', 'deployment,daemonset,statefulset,service,secret,pvc,pod', '-o', 'json',
@@ -45,9 +47,9 @@ class Lifecycle:
         self.record['down_runs'].append(result)
 
     def snapshot(self, prefix, endpoint, token):
-        for kind in ('job', 'versions', 'checkpoints', 'events'):
-            path = endpoint if kind == 'job' else f'{endpoint}/{kind}?limit=100'
-            self.http.request(f'dep.{prefix}.{kind}', 'GET', path, token)
+        self.http.request(f'dep.{prefix}.job', 'GET', endpoint, token)
+        for kind, cursor in (('versions', 'after'), ('checkpoints', 'after'), ('events', 'after_seq')):
+            traverse(self.http, f'dep.{prefix}.{kind}', f'{endpoint}/{kind}?limit=100', token, cursor, 'next_' + cursor)
 
     def cycle(self, endpoint, token):
         self.snapshot('before', endpoint, token)

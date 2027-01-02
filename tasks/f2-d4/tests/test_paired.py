@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from native_grader.context import InfraError, Inconclusive, TestFailure
 
@@ -30,7 +30,8 @@ def context(suffix):
     notes = {"case_identity": case}
     return SimpleNamespace(test={"id": owner}, seed=int(case.split(":")[1]),
                            cal=CONFIG["calibration"], params=CONFIG["params"], depth=4, quick=False,
-                           notes=notes, note=notes.__setitem__, check=wire.require, sealed_reads=nullcontext)
+                           notes=notes, note=notes.__setitem__, check=wire.require, sealed_reads=nullcontext,
+                           devices=[], produced=lambda tags: {tag: [] for tag in tags})
 
 
 def response(i, start=SEC, count=16, prompt=128, delay_ms=50, gap_ms=10):
@@ -192,6 +193,29 @@ class MeasurementTests(unittest.TestCase):
         with self.assertRaises(Inconclusive):
             inference.record_longmix(ctx, [short, response(40, prompt=7680)], [short], {})
 
+    def test_prefill_diagnoses_wait_and_device_progress_without_replacing_pooled_p99(self):
+        ctx = context("SLO-005")
+        long = response(0, prompt=7680, delay_ms=700)
+        short = [response(0, count=10, gap_ms=80, delay_ms=delay) for delay in (50, 100, 650)]
+        for i, row in enumerate(short):
+            row.tag = f"s{i}"
+        device = Mock(node="n1")
+        device.completed_entries.return_value = [
+            (long.tag, 1, (1, 1, SEC + 150*MS, 0, SEC + 300*MS), (1, 1, 0, 4000, 3)),
+            (long.tag, 1, (3, 1, SEC + 400*MS, 0, SEC + 600*MS), (3, 1, 4000, 3680, 1))]
+        ctx.devices = [device]
+        ctx.produced = lambda tags: {"s0": [dict(node="n1", produced_ns=SEC + 360*MS)],
+                                     "s1": [dict(node="n2", produced_ns=SEC + 200*MS)], "s2": []}
+        inference.record_longmix(ctx, short + [long], short + [long], {})
+        self.assertEqual(ctx.notes["longmix_prefill"], {
+            "prefill_spans": 1, "overlap_pairs": 3, "first_token_after_prefill": 1,
+            "same_device_progress": 1, "other_device_progress_only": 1, "max_intersecting_gap_ms": 80})
+        self.assertEqual(ctx.notes["performance_metrics"], {"slo_005_gap_p99_ms": 80})
+        device.completed_entries.side_effect = InfraError("missing extra observation")
+        inference.record_longmix(ctx, short + [long], short + [long], {})
+        self.assertIn("unavailable", ctx.notes["longmix_prefill"])
+        self.assertEqual(ctx.notes["performance_metrics"], {"slo_005_gap_p99_ms": 80})
+
     def test_longmix_missing_send_or_event_times_are_not_fast_measurements(self):
         ctx = context("SLO-005")
         short, long = response(0, gap_ms=100), response(1, prompt=7680)
@@ -243,7 +267,52 @@ class DiagnosticsTests(unittest.TestCase):
         self.assertEqual(ctx.notes["overload_phase"]["accepted"], 2)
         self.assertEqual(ctx.notes["overload_phase"]["completed_in_window"], 1)
         self.assertEqual(ctx.notes["overload_phase"]["rejected_503"], 1)
+        self.assertEqual(ctx.notes["overload_phase"]["successful_sends_in_window"], 2)
         self.assertNotIn("performance_metrics", ctx.notes)
+
+    def test_overload_counts_sends_in_window_and_reports_each_address_and_device_wait(self):
+        ctx = context("OPS-003")
+        ctx.notes["workload"] = {"start_ns": SEC, "last_scheduled_ns": 12 * SEC, "window_s": 12}
+        rows = [response(0, delay_ms=13_000) for _ in range(66)]
+        for i, row in enumerate(rows):
+            row.tag = str(i)
+            row.endpoint = f"n{i % 2}:80"
+        device = Mock()
+        device.completed_entries.return_value = [
+            ("1", 1, (1, 1, 1), (1, 1, 0, 100, 1)), ("1", 1, (2, 1, 2), (2, 2, 0, 100, 3))]
+        device.seqs.side_effect = lambda tag: [{"opened": SEC + (150 if tag == "2" else 5) * MS}]
+        ctx.devices = [device]
+        self.assertEqual(operations.overload_observation(ctx, "overload_phase", rows), 5.5)
+        note = ctx.notes["overload_phase"]
+        self.assertEqual(note["completed_in_window"], 0)
+        self.assertEqual(note["peak_in_flight_by_address"], {"n0:80": 33, "n1:80": 33})
+        self.assertEqual(note["device_pressure"], {"no_sequence_after_100ms": 1, "recomputed_requests": 1})
+        rows[-1].sent_complete_ns = 13 * SEC
+        self.assertLess(operations.overload_observation(ctx, "overload_phase", rows), 5.5)
+        rows[-1].first_attempt = {"endpoint": "n0:80", "sent_complete_ns": 13 * SEC - 2, "ended_ns": 13 * SEC - 1}
+        self.assertEqual(operations.overload_observation(ctx, "overload_phase", rows), 5.5)
+        self.assertEqual(ctx.notes["overload_phase"]["peak_in_flight_by_address"], {"n0:80": 34, "n1:80": 32})
+
+    def test_overload_goodput_excludes_a_request_still_queued_at_the_client(self):
+        ctx = context("OPS-003")
+        ctx.empty, ctx.settled = Mock(), Mock()
+        rows = [response(0, delay_ms=13_000) for _ in range(66)]
+        for i, row in enumerate(rows):
+            row.tag, row.endpoint = str(i), f"n{i % 2}:80"
+
+        def replay(ctx, name, *, rate, window, **options):
+            high = rate == ctx.cal["over_high_rate"]
+            start = SEC if high else 20 * SEC
+            ctx.notes["workload"] = {"start_ns": start, "last_scheduled_ns": start + 11 * SEC, "window_s": window}
+            return rows if high else [response(0, start=start) for _ in range(round(rate * window))]
+
+        with patch.object(operations, "processes"), patch.object(operations, "still_running"), \
+                patch.object(operations, "replay", side_effect=replay):
+            operations.sustained(ctx)
+            self.assertEqual(ctx.notes["overload_phase"]["completed_in_window"], 0)
+            rows[-1].sent_complete_ns = 13 * SEC
+            with self.assertRaisesRegex(TestFailure, "minimum goodput"):
+                operations.sustained(ctx)
 
     def test_earlystop_times_from_complete_send_and_requires_kv_pressure(self):
         ctx = context("E2E-006")

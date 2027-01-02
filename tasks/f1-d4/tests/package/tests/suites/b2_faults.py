@@ -221,6 +221,19 @@ def slow_readers(ctx):
             c.close()
 
 
+def _memory_samples(ctx, pool, target):
+    # endpoints_file() gives idload only the bound leader. Its 64 sockets
+    # and the Wire control socket are the only KVP clients in this test.
+    capacity = int(ctx.cal["capacity_bytes"])
+    pending = {n.name: pool.submit(ctx.cluster.procstat, n) for n in ctx.cluster.nodes}
+    samples = []
+    for name, future in pending.items():
+        stats = future.result()
+        connections = 65 if name == target else 0
+        samples.append(sample_memory(ctx, capacity, connections, node=name, stats=stats))
+    return samples
+
+
 def memory_under_load(ctx):
     fill(ctx)
     prefix = ctx.params['observability']['metric_prefix']
@@ -230,17 +243,15 @@ def memory_under_load(ctx):
               'the load phase closed its connections (REQ-F1-ROB-002 s1, REQ-F1-OBS-003)')
     duration = ctx.cal.get('fast_memory_window_s', 15 if ctx.quick else 60)
     before, events = service_snapshot(ctx), len(ctx.lifecycle())
+    target = ctx.bound_node()
     job = LoadJob(ctx, run_args(ctx, 'memory-load', window=duration, warmup=0, no_load=True), 'memory-load')
     samples = []
     try:
         job.wait_active()
-        with Wire(ctx) as c:
+        with Wire(ctx) as c, ThreadPoolExecutor(max_workers=len(ctx.cluster.nodes)) as pool:
             while job.proc.poll() is None:
-                stats = c.stats()
-                # The load may connect/close sockets between STATS and procstat.
-                # 64 workload connections + this control connection is a sound
-                # upper bound throughout the transition, and exact at steady load.
-                samples.append(sample_memory(ctx, stats['CapacityBytes'], 65))
+                c.stats()
+                samples.append(_memory_samples(ctx, pool, target))
                 wait_to(time.monotonic() + 0.5)
         judge_load(ctx, job.finish(timeout=30), require_no_errors=False)
         ctx.check(len(samples) >= 2, 'no sustained RSS sampling')

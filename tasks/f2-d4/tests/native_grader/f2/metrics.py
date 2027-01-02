@@ -163,7 +163,7 @@ def merged(ranges):
     return result
 
 
-def recomputations(ctx, tags):
+def recomputations(ctx, tags, *, check_starts=()):
     """The preemption records (observability.md Section 2) of each tag: the Step entries that write a position which an earlier entry
     of the tag wrote on the same device in the same epoch, as pairs of the Step and its entry, in the order of the Steps.
 
@@ -171,18 +171,28 @@ def recomputations(ctx, tags):
     records = {tag: [] for tag in tags}
     for device in ctx.devices:
         written = {}
+        sequences = set()
         for tag, incarnation, step, entry in sorted(device.completed_entries(tags), key=lambda row: (row[1], row[2][2])):
             epoch, start, end = (tag, incarnation, step[1]), entry[2], entry[2] + entry[3]
+            sequence = epoch, entry[1]
             ranges = written.get(epoch, [])
             if any(start < high and low < end for low, high in ranges):
+                # Only the first Step of a reopened sequence has to be a
+                # non-sampling prefill. The final chunk may sample (FAQ-24).
+                if tag in check_starts and sequence not in sequences:
+                    ctx.check(entry[4] & 3 == 3, f"{tag}: recomputation must start with PREFILL and NO_SAMPLE")
                 records[tag].append((step, entry))
+            sequences.add(sequence)
             written[epoch] = merged([*ranges, (start, end)])
     return records
 
 
 def preempted(ctx, responses):
     """The preemption records of the requests that have any. Without one, a test of preemption says nothing (spec.md Section 6.7)."""
-    records = {tag: rows for tag, rows in recomputations(ctx, [response.tag for response in responses]).items() if rows}
+    # Two complete deliveries under one tag can both start with a fresh generation.
+    single = {r.tag for r in responses if not r.first_attempt.get("sent_complete_ns")}
+    repeated = recomputations(ctx, [r.tag for r in responses], check_starts=single)
+    records = {tag: rows for tag, rows in repeated.items() if rows}
     ctx.note("preemption", {"requests": len(responses), "records": {tag: len(rows) for tag, rows in records.items()}})
     if not records:
         raise Inconclusive("the records of the devices show no preemption")

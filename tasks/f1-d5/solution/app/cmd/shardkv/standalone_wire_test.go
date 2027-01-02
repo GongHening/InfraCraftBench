@@ -225,3 +225,99 @@ func TestShutdownAnswersArrivedRequests(t *testing.T) {
 	default:
 	}
 }
+
+// A complete request can still be queued in the socket while the previous
+// response is stalled. Keep the first response blocked past the read deadline.
+type delayedHello struct {
+	net.Conn
+	writing  chan struct{}
+	deadline chan time.Time
+}
+
+func (c *delayedHello) SetReadDeadline(at time.Time) error {
+	err := c.Conn.SetReadDeadline(at)
+	select {
+	case c.deadline <- at:
+	default:
+	}
+	return err
+}
+
+func (c *delayedHello) Write(p []byte) (int, error) {
+	if p[7] == 0x81 {
+		close(c.writing)
+		select {
+		case at := <-c.deadline:
+			time.Sleep(time.Until(at) + time.Millisecond)
+		case <-time.After(2 * time.Second):
+			return 0, os.ErrDeadlineExceeded
+		}
+	}
+	return c.Conn.Write(p)
+}
+
+func TestShutdownDrainsQueuedFramesAfterDelayedReply(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	client, err := net.Dial("tcp", listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	client.SetDeadline(time.Now().Add(5 * time.Second))
+	peer, err := listener.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	conn := &delayedHello{peer, make(chan struct{}), make(chan time.Time, 1)}
+	schema := &proto.Schema{Magic: 19286, MaxFrame: 2097152, RespBit: 128}
+	schema.OpByCode[1], schema.OpByCode[2] = proto.OpHello, proto.OpPing
+	service := &Service{schema: schema, kvConns: map[net.Conn]struct{}{conn: {}},
+		meters: server.NewMetrics("kv_", "op", "code", 5)}
+
+	// One HELLO, two complete PINGs and a partial PING are already sent
+	// before the server starts. Only the first three get responses.
+	var requests proto.Writer
+	start := schema.BeginFrame(&requests, 1, 1)
+	requests.U8(1)
+	requests.U8(1)
+	requests.U64(0)
+	requests.U32(0)
+	schema.EndFrame(&requests, start, 0)
+	for id := uint64(2); id <= 4; id++ {
+		start := schema.BeginFrame(&requests, 2, id)
+		schema.EndFrame(&requests, start, 0)
+	}
+	if _, err := client.Write(requests.B[:len(requests.B)-1]); err != nil {
+		t.Fatal(err)
+	}
+	service.kvWG.Go(func() {
+		defer conn.Close()
+		service.serveKVP(conn, true)
+	})
+	select {
+	case <-conn.writing:
+	case <-time.After(time.Second):
+		t.Fatal("HELLO reply did not start")
+	}
+	service.drainClients()
+	for id := uint64(1); id <= 3; id++ {
+		var header [20]byte
+		if _, err := io.ReadFull(client, header[:]); err != nil {
+			t.Fatalf("missing reply %d: %v", id, err)
+		}
+		if binary.BigEndian.Uint64(header[10:]) != id || binary.BigEndian.Uint16(header[18:]) != 0 {
+			t.Fatalf("wrong reply for %d: %x", id, header)
+		}
+		if _, err := io.CopyN(io.Discard, client, int64(binary.BigEndian.Uint32(header[:]))-16); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := client.Read(make([]byte, 1)); err != io.EOF {
+		t.Fatalf("expected EOF on partial request, got %v", err)
+	}
+}

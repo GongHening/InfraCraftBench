@@ -34,9 +34,9 @@ def proxy_gates(plan):
         step, job = fault.get("trigger_step"), r"^ckpt/[A-Za-z0-9_-]+/"
         staging = job + rf"\.staging-{step}-[^/]+/"
         return {
-            "ENOSPC": {"op": "write", "path": staging + r"extra\.json$", "payload": True, "min_offset": 1},
-            "shard_write": {"op": "model_tail", "path": staging + r"(model\.safetensors|\.tmp[^/]+)$", "payload": True},
-            "before_publish": {"op": "fsync", "path": staging + r"manifest\.json$"},
+            "ENOSPC": {"op": "json_tail", "path": staging + r"extra\.json$", "payload": True},
+            "shard_write": {"op": "model_tail", "path": staging + r"(model\.safetensors|\.tmp[^/]*)$", "payload": True},
+            "before_publish": {"op": "manifest_flush", "path": staging + r"manifest\.json$"},
             "published": {"op": "renamed", "path": job + rf"{step}$"},
             "completion": {"op": "changed", "path": job + ".+", "commit": step},
         }.get(fault.get("phase", fault["kind"]))
@@ -59,7 +59,7 @@ def model_shapes():
 def model_proof(data, expected):
     """Match the exact schema and reproduce state.tensor_digest without loading participant code."""
     size = int.from_bytes(data[:8], "little")
-    if not 0 < size <= 128 * 1024 or len(data) < size + 8:
+    if not 0 < size <= 32 << 20 or len(data) < size + 8:
         raise ValueError("incomplete safetensors model header")
     header = json.loads(data[8:8+size])
     shapes = model_shapes()
@@ -132,7 +132,7 @@ def verify_staging(paused, root, job, cohort, request, ready):
                 paused.update(model_proof(shard, ready["state_digest"]["model"]))
         paused["manifest_sha256"] = hashlib.sha256(raw).hexdigest()
         return
-    if (phase != "shard_write" or paused["op"] != "write" or not paused["offset"]
+    if (phase != "shard_write" or paused["op"] != "write" or paused["offset"] < 0
             or (name != "model.safetensors" and not name.startswith(".tmp"))):
         raise RuntimeError("unexpected staged model write")
     payload = base64.b64decode(paused.pop("payload"), validate=True)
@@ -397,15 +397,20 @@ class Fault:
         if self.gate is not None and self.gate.pending:
             self.gate.release()
 
-    def strike(self, node, pid, ticks, number=signal.SIGKILL, *, computing=None):
+    def strike(self, node, pid, ticks, number=signal.SIGKILL, *, computing=None, hold_writer=False):
         """Signal a verified process during the requested computation and confirm a SIGKILL exit."""
         with self.signalled(node, pid, ticks, number, computing) as (fd, at_ns):
-            self.release_gate()
+            if not hold_writer:
+                self.release_gate()
             if number != signal.SIGKILL:
                 return at_ns, None
             if not exited(fd, 10_000):
                 raise RuntimeError("the target process did not exit after SIGKILL")
-            return at_ns, time.monotonic_ns()
+            ended_ns = time.monotonic_ns()
+            if hold_writer:
+                # The surviving writer must still be inside the manifest flush when its peer exits.
+                self.release_gate()
+            return at_ns, ended_ns
 
     def killed(self, trace, pid, ticks, ended_ns):
         """What the signal, the exit and the native wait status showed of a process that got SIGKILL."""
@@ -423,7 +428,8 @@ class Fault:
         if target["node"] != f"worker-{planned['rank']}":
             raise RuntimeError("the target rank is on the wrong node")
         try:
-            at_ns, ended_ns = self.strike(target["node"], pid, ticks, computing=computing)
+            hold = planned["phase"] == "before_publish" and planned["rank"] != 0
+            at_ns, ended_ns = self.strike(target["node"], pid, ticks, computing=computing, hold_writer=hold)
         except TargetGone as error:
             if planned["phase"] != "completion":
                 raise

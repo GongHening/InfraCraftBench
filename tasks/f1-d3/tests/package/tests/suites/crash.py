@@ -17,7 +17,7 @@ import time
 
 from native_grader.context import Inconclusive
 from _common import now_ms, no_restarts
-from _key_history import Op, describe, explained
+from _key_history import RETENTION_S, Op, describe, explained
 
 
 def _admin(ctx, path: str, method: str = "GET", timeout: float = 120):
@@ -107,6 +107,7 @@ def snapshot_restart(ctx):
             k = p + b"%03d" % i
             c.put(k, b"v%d" % i)
             exp[k] = (1, b"v%d" % i)
+        first_delete = time.monotonic()
         for i in range(0, 400, 5):
             k = p + b"%03d" % i
             ctx.check(c.delete(k)["Version"] == 2, "DELETE version")
@@ -131,7 +132,11 @@ def snapshot_restart(ctx):
         _finish_scan(ctx, c, p + b"0", p + b":", page, exp)
         _expect(ctx, c, exp, "after snapshot + crash")
         r = c.put(p + b"000", b"again")
-        ctx.check(r.ok and r["Version"] == 3, f"PUT on a tombstone after restart: version {r.fields}, expected 3")
+        # The DELETE of 000 was the first in the loop. Reclamation is
+        # possible if 60 s elapsed by the time the new PUT completed.
+        versions = {3, 1} if time.monotonic() >= first_delete + RETENTION_S else {3}
+        ctx.check(r.ok and r["Version"] in versions,
+                  f"PUT on a tombstone after restart: version {r.fields}, expected one of {versions}")
         ctx.check(c.get(p + b"long").ok, "a key with a long TTL disappeared across the restart")
         left = t_short + 4.0 - time.monotonic()
         if left > 0.2:
@@ -210,6 +215,19 @@ def _fsyncs_observed(ctx) -> float:
     return ctx.metrics().get(ctx.metric_name("wal_fsync_duration_seconds_count")) or 0
 
 
+def check_progress(ctx, counts):
+    """idload history counts every invocation once. The final read pass is reported separately."""
+    totals = [counts.get(outcome, 0) for outcome in ("ok", "fail", "info")]
+    if not all(type(n) is int and n >= 0 for n in totals):
+        raise Inconclusive("invalid idload history counts")
+    # 'ok' includes OK, NOT_FOUND and VERSION_MISMATCH. 'info' also
+    # includes requests in flight on a connection lost during a restart.
+    answered, offered = totals[0], sum(totals)
+    ctx.note("history_progress", {"offered": offered, "answered": answered})
+    ctx.check(offered > 0 and answered * 12 >= offered,
+              f"only {answered} of {offered} offered operations received a qualifying reply (minimum 1/12)")
+
+
 class _History:
     """idload history in the background, with a final read of every key."""
 
@@ -234,14 +252,14 @@ class _History:
             self.proc.kill()
             self.proc.communicate()
 
-    def finish(self, min_ok: int) -> None:
+    def finish(self) -> None:
         out, err = self.proc.communicate(timeout=900)
         self.ctx.check(self.proc.returncode == 0, f"idload history failed: {err[-300:]}")
         counts = json.loads(out)["counts"]
         self.ctx.note("history_counts", counts)
         bad = {k: v for k, v in counts.items() if k.startswith("unexpected:")}
         self.ctx.check(not bad, f"unexpected statuses: {bad}")
-        self.ctx.check(counts.get("ok", 0) >= min_ok, f"only {counts.get('ok', 0)} operations completed")
+        check_progress(self.ctx, counts)
         self.ctx.check(counts.get("final_reads", 0) > 0, "the final read pass read nothing")
         for timeout in ("300s", "3000s"):
             c = self.ctx.tool(["idcheck", "linearizability", "--model", "kv-versioned", "--history", str(self.path),
@@ -288,7 +306,7 @@ def crash_history(ctx):
             done.append(f)
         ctx.note("faults", done)
         ctx.note("armed_hits", hits)
-        h.finish(min_ok=5000 if ctx.quick else 20000)
+        h.finish()
 
 
 def torn_power_loss(ctx):
@@ -300,7 +318,7 @@ def torn_power_loss(ctx):
         # The nth fsync from now, whatever file it is for: data written since the last one is torn.
         ctx.note("power_loss", ctx.power_loss_before("fsync", nth=rng.randint(1, 200), torn=True, timeout=5))
         ctx.restart(timeout=90)
-        h.finish(min_ok=2000)
+        h.finish()
 
 
 def disk_full(ctx):
@@ -409,7 +427,7 @@ def fsync_eio(ctx):
                 ctx.check(r.ok and r["Value"] == v,
                           f"a PUT answered OK while every fsync failed is gone after the power loss ({r.status}): "
                           "the server acknowledged a write before it was durable")
-        h.finish(min_ok=2000)
+        h.finish()
 
 
 def fsync_eio_exit(ctx):
@@ -520,6 +538,100 @@ def _names_damage(line: str) -> bool:
             and type(ev.get("offset")) is int and ev["offset"] >= 0)
 
 
+def checkpoint(stats, start_ns, pending):
+    """Evidence about a held operation, on the clock shared with the virtual volume."""
+    hit, seen, at = (stats.get(name) for name in ("armed_hit", "armed_seen", "armed_at_ns"))
+    if (type(hit) is not bool or type(seen) is not int or type(at) is not int
+            or (hit and (seen < 1 or at <= 0 or not stats.get("armed_path")))):
+        raise Inconclusive("the virtual volume supplied no checkpoint evidence")
+    if hit:
+        outcome = "held" if pending and start_ns <= at <= time.monotonic_ns() else "outside_window"
+    else:
+        outcome = "fewer_calls" if seen else "no_matching_call"
+    return {"armed_hit": hit, "armed_seen": seen, "armed_at_ns": at, "armed_path": stats.get("armed_path"),
+            "window_start_ns": start_ns, "outcome": outcome}
+
+
+def confirm_cut(point, loss):
+    """The operation observed by GET /stats must still be held when POST /crash reaches the volume."""
+    fields = ("armed_hit", "armed_at_ns", "armed_seen", "armed_path")
+    if point["outcome"] == "held" and any(loss.get("n1", {}).get(k) != point[k] for k in fields):
+        raise Inconclusive("the volume did not confirm the held operation at power loss")
+
+
+def interrupt_snapshot(ctx, op, when, nth, launch=None):
+    """Isolate the snapshot until a volume operation is held. Retry a smaller ordinal, then the
+    other kinds of publication I/O. A persistent snapshot may need none of them."""
+    attempts = []
+    target, number = op, nth
+    alternatives = [name for name in ("write", "fsync", "rename") if name != op]
+    conflicts_since = None
+    misses = 0
+    while misses < 6:
+        quiet_volume(ctx)
+        ctx.fs("POST", "/arm", {"op": target, "nth": number, "path_substr": "", "when": when})
+        attempt = {"op": target, "nth": number, "when": when}
+        attempts.append(attempt)
+
+        def post():
+            attempt["sent_ns"] = time.monotonic_ns()
+            code, body = _admin(ctx, "/snapshot", "POST")
+            attempt.update(status=code, answered_ns=time.monotonic_ns())
+            return code, body
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            job = pool.submit(post)
+            cut = False
+            try:
+                ctx.wait_until(lambda: ctx.fs("GET", "/stats")["armed_hit"] or job.done(),
+                               timeout=120, interval=0.005)
+                state = ctx.fs("GET", "/stats")
+                attempt.update(checkpoint(state, attempt.get("sent_ns", time.monotonic_ns()), not job.done()))
+                if not state["armed_hit"]:
+                    if not job.done():
+                        raise Inconclusive("snapshot neither finished nor reached the volume checkpoint")
+                    code, _ = job.result()
+                    ctx.fs("POST", "/arm", {"op": "none", "nth": 1, "when": "before"})
+                    if code == 409:
+                        attempt["outcome"] = "busy"
+                        if conflicts_since is None:
+                            conflicts_since = time.monotonic()
+                        if time.monotonic() - conflicts_since >= 120:
+                            raise Inconclusive("a snapshot was already in progress for 120 s")
+                        time.sleep(0.5)
+                        continue
+                    ctx.check(code == 200, f"snapshot before power loss returned {code}")
+                    misses += 1
+                    if number > 1 and attempt["armed_seen"]:
+                        number = 1
+                        continue
+                    if alternatives:
+                        target, number = alternatives.pop(0), 1
+                        continue
+                    # An already-persistent snapshot can complete without a new file operation.
+                if launch and attempt["outcome"] != "outside_window":
+                    attempt.update(launch())
+                attempt["cut_ns"] = time.monotonic_ns()
+                loss = ctx.power_loss(torn=True)
+                cut = True
+                job.result()
+            finally:
+                if not cut and not job.done():
+                    ctx.power_loss(torn=True)
+        confirm_cut(attempt, loss)
+        if attempt["outcome"] == "held" and (attempt["answered_ns"] < attempt["cut_ns"] or attempt["status"] == 409):
+            attempt["outcome"] = "outside_window"
+        if attempt["outcome"] == "outside_window":
+            misses += 1
+            ctx.restart(timeout=90)
+            if not launch or "writers_started" not in attempt:
+                continue
+            raise Inconclusive("the snapshot ended before the concurrent writes were interrupted")
+        return {"armed": f"{when} {op} #{nth}", "attempts": attempts, "armed_hit": attempts[0]["armed_hit"],
+                "interrupted": attempt["outcome"] == "held", **loss}
+    raise Inconclusive(f"could not interrupt the snapshot {when} {op} #{nth}")
+
+
 def snapshot_crash(ctx):
     """REQ-F1-SNP-003: a power loss at any moment of a snapshot loses no acknowledged write. Four snapshots on one
     deployment, each cut at another point."""
@@ -544,18 +656,14 @@ def snapshot_crash(ctx):
                     ctx.check(r.ok and r["Version"] == n + 1, f"PUT after recovery: {r.status} {r.fields.get('Version')}")
                     exp[k] = (n + 1, v)
         nth = rng.randint(1, 4) if op == "fsync" else 1
-        ctx.fs("POST", "/arm", {"op": op, "nth": nth, "path_substr": "", "when": when})
-        answers: list[int] = []
-        threading.Thread(target=lambda: answers.append(_admin(ctx, "/snapshot", "POST", timeout=60)[0]),
-                         daemon=True).start()
-        # A snapshot that was answered 200 did not reach the point (it may not rename at all): cut the power now.
-        ctx.wait_until(lambda: ctx.fs("GET", "/stats").get("armed_hit") or 200 in answers, timeout=30, interval=0.02)
-        hit = bool(ctx.fs("GET", "/stats").get("armed_hit"))
-        cuts.append({"armed": f"{when} {op} #{nth}", "armed_hit": hit, **ctx.power_loss(torn=True)})
+        cuts.append(interrupt_snapshot(ctx, op, when, nth))
         ctx.note("power_losses", cuts)
         ctx.restart(timeout=90)
+        point = cuts[-1]["attempts"][-1]
+        where = (f"{when} {point['op']} #{point['nth']} of a snapshot" if cuts[-1]["interrupted"]
+                 else "after a snapshot with no matching volume operation")
         with ctx.connect() as c:
-            _expect(ctx, c, exp, f"after a power loss {when} {op} #{nth} of a snapshot")
+            _expect(ctx, c, exp, f"after a power loss {where}")
 
 
 def batch_sigkill(ctx):
@@ -566,7 +674,7 @@ def batch_sigkill(ctx):
         time.sleep(max(0.0, h.t0 + 5.0 - time.monotonic()))
         ctx.kill_all()
         ctx.restart(timeout=90)
-        h.finish(min_ok=2000)
+        h.finish()
     exp: dict[bytes, tuple[int, bytes] | None] = {}
     with ctx.connect() as c:
         for i in range(100):

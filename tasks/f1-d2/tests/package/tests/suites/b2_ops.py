@@ -10,6 +10,7 @@ import threading
 import time
 
 from _b2_wire import RESPONSE_S, Wire, assert_value, poll, wait_to
+from _shutdown import EXIT_MS, signal_running, wait_for_exits
 
 
 def _status(ctx, ready):
@@ -155,31 +156,21 @@ def graceful_shutdown(ctx):
                   'REQ-F1-API-003)' % (BULK_GETS, begun))
         ctx.note('bulk_queued_at_signal', _flow_stopped(bulk, time.monotonic() + RESPONSE_S))
         running = [(node, service) for node, service in ctx.services() if service['state'] == 'running']
-        ctx.check(bool(running), 'no running server to signal')
-        deadlines, originals, signal_evidence = {}, {}, []
-        for node, service in running:
-            identity = (node.name, service['name'])
-            start = time.monotonic()
-            # Signal the registered server process itself. Its child shutdown
-            # ordering belongs to the implementation, not to the fault plan.
-            result = ctx.cluster.signal(service['name'], 'TERM', node=node, group=False)
-            deadlines[identity] = start + 5
-            originals[identity] = service
-            signal_evidence.append({'node': node.name, 'service': service['name'], 'at_monotonic': start,
-                                    'agent_result': result})
-        signalled.append(time.monotonic())   # every process has received SIGTERM by now
+        sent, matching_exits = signal_running(ctx, running)
+        signalled.append(time.monotonic())
+        drain_deadline = signalled[0] + EXIT_MS / 1000 + RESPONSE_S
         # Drain concurrently with exit polling: socket buffers can remain readable
         # after a successful process exit, so do not require peer EOF before exit.
         from concurrent.futures import ThreadPoolExecutor
 
         def drain():
-            deadline = max(deadlines.values()) + 5
+            deadline = drain_deadline
             while len(seen) < count:
                 receive(timeout=max(0.001, deadline - time.monotonic()))
 
         def drain_bulk():
             wait_to(signalled[0] + BULK_HOLD_S)
-            deadline = max(deadlines.values()) + 5
+            deadline = drain_deadline
             replies = []
             while True:
                 state = _next_state(bulk, deadline)
@@ -207,35 +198,23 @@ def graceful_shutdown(ctx):
                 stop_probes.wait(0.05)
             return probes, ready_ms
 
-        observed_exit = {}
+        def services_stopped():
+            # The node may publish an exit just before updating the service object.
+            stopped = {(n.name, s["name"]): s for n, s in ctx.services()}
+            for node, service in running:
+                current = stopped.get((node.name, service["name"]))
+                if (not current or current["restarts"] != service["restarts"] or
+                        current["state"] != "exited" or current["exit_code"] != 0):
+                    return False
+            return True
+
         with ThreadPoolExecutor(max_workers=3) as pool:
             future = pool.submit(drain)
             bulk_future = pool.submit(drain_bulk)
             probe_future = pool.submit(probe_ready)
             try:
-                pending = set(deadlines)
-                while pending:
-                    query_started = time.monotonic()
-                    snapshot = {(n.name, s['name']): s for n, s in ctx.services()}
-                    now = time.monotonic()
-                    for identity in list(pending):
-                        service = snapshot.get(identity)
-                        if service is None:
-                            from native_grader.context import Inconclusive
-                            raise Inconclusive('signalled service removed its registration before exit-code observation')
-                        ctx.check(service['restarts'] == originals[identity]['restarts'], 'SIGTERM caused restart')
-                        if service['state'] != 'running':
-                            ctx.check(service['state'] == 'exited' and service['exit_code'] == 0,
-                                      'SIGTERM did not produce clean exit code 0')
-                            if now > deadlines[identity]:
-                                from native_grader.context import Inconclusive
-                                raise Inconclusive('exit observation bracket straddled the 5000 ms deadline')
-                            observed_exit[str(identity)] = now - (deadlines[identity] - 5)
-                            pending.remove(identity)
-                        else:
-                            ctx.check(query_started < deadlines[identity], 'server still running 5000 ms after SIGTERM')
-                    if pending:
-                        time.sleep(0.01)
+                exits = wait_for_exits(ctx, sent, matching_exits)
+                ctx.check(poll(services_stopped, RESPONSE_S), "SIGTERM did not leave the service cleanly stopped")
                 future.result(timeout=10)
             finally:
                 stop_probes.set()
@@ -280,8 +259,8 @@ def graceful_shutdown(ctx):
             ctx.fail('KVP listener still accepting after clean shutdown')
         status, _ = ctx.http('admin', '/readyz', timeout=RESPONSE_S)
         ctx.check(status in (0, 503), 'stopped readiness endpoint must be absent or 503')
-        ctx.note('signal_evidence', signal_evidence)
-        ctx.note('exit_observed_s', observed_exit)
+        ctx.note('exit_observed_s', {e['service']: max(0, e['time_ms'] - sent[e['service'], e['pid']]) / 1000
+                                     for e in exits})
         ctx.note('fully_received_drained', count)
     finally:
         victim.close()

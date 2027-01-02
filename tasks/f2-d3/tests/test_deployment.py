@@ -87,6 +87,20 @@ class DeploymentTests(unittest.TestCase):
         self.assertIsNone(self.grader.cluster.premature_readiness)
         self.assertEqual(self.now, 30)
 
+    def test_entry_point_uses_the_declared_interpreter(self):
+        self.grader.backend = "namespace"
+        self.grader.app = self.grader.out = self.root
+        script = self.root / "deploy.sh"
+        for source in ('#!/usr/bin/env python3\nimport sys\nprint(sys.argv[1])\n',
+                       '#!/bin/bash\nprintf "%s\\n" "$1"\n'):
+            script.write_text(source)
+            script.chmod(0o755)
+            for action in ("build", "up", "status", "down"):
+                with self.subTest(action=action, interpreter=source.splitlines()[0]):
+                    result = run.Grader.deployer(self.grader, [action], timeout=5)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.decode().strip(), action)
+
     def test_a_deployment_that_never_becomes_ready(self):
         self.reply = (1, b'{"ready":false,"detail":"still loading"}\n')
         with self.assertRaisesRegex(run.DeployFailed, "never reported ready"):
@@ -175,7 +189,7 @@ class ResultTests(unittest.TestCase):
             (self.root / name).mkdir()
         for context in (patch.object(evaluate, "ROOT", self.root), patch.object(evaluate, "log"),
                         patch.dict(os.environ, CB_GRADE_TIMEOUT_S="43200"),
-                        patch.object(evaluate.os, "sched_setaffinity"), patch.object(evaluate.signal, "signal")):
+                        patch.object(evaluate.os, "sched_setaffinity", create=True), patch.object(evaluate.signal, "signal")):
             context.start()
             self.addCleanup(context.stop)
         self.grader = grader = object.__new__(evaluate.SingleHostGrader)

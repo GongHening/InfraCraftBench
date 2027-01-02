@@ -9,6 +9,7 @@ from common import InfraError
 
 SEQ_LAYOUT = struct.Struct("<QQQQQQIIIHH")
 TOKEN_LAYOUT = struct.Struct("<QQQQQIIIIQQ")
+STEP_LAYOUT = struct.Struct("<QQQ116xI8x")  # step, epoch, acceptance, flags
 
 
 def records(directory, prefix, magic, version, layout):
@@ -34,11 +35,18 @@ def sequences(directory, role, releases):
             elif line and not line.startswith("#"):
                 tag_id, value = line.split("\t", 1)
                 tags[incarnation, int(tag_id)] = value
-    tokens, last_token = Counter(), {}
+    # Bit 1 records an applied slowdown. Join by incarnation, epoch and step,
+    # so a fault affecting unrelated traffic cannot count as a slowed answer.
+    slow = {(inc, epoch, step): accepted for inc, (step, epoch, accepted, flags)
+            in records(directory, "step", b"SIMASTP1", 1, STEP_LAYOUT) if flags & 2}
+    tokens, first_token, last_token, slowed = Counter(), {}, {}, {}
     for inc, row in records(directory, "tok", b"SIMATOK1", 2, TOKEN_LAYOUT):
-        _, produced, sequence, epoch = row[:4]
+        step, produced, sequence, epoch = row[:4]
         key = inc, epoch, sequence
         tokens[key] += 1
+        first_token.setdefault(key, produced)
+        if (inc, epoch, step) in slow:
+            slowed.setdefault(key, slow[inc, epoch, step])
         last_token[key] = max(produced, last_token.get(key, 0))
     opened, closed = {}, {}
     for inc, row in records(directory, "seq", b"SIMASEQ1", 1, SEQ_LAYOUT):
@@ -50,7 +58,8 @@ def sequences(directory, role, releases):
         else:
             closed[key] = timestamp
     for key, row in sorted(opened.items()):
-        row.update(closed_ns=closed.get(key), tokens=tokens[key], last_token_ns=last_token.get(key), completed=key in closed,
+        row.update(closed_ns=closed.get(key), tokens=tokens[key], first_token_ns=first_token.get(key),
+                   last_token_ns=last_token.get(key), first_slow_step_ns=slowed.get(key), completed=key in closed,
                    model=releases.get(row["model_release"]))
         yield row
 

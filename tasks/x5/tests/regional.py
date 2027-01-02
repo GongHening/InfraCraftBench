@@ -460,7 +460,7 @@ class Driver:
             if self.simulator is not None:
                 from simaccel import SimAccel
                 simulator = SimAccel(self, raw, seed)
-                simulator.init()
+                simulator.init(family)
             platform_specs = {}
             setup_started = time.monotonic_ns()
             for region in REGIONS:
@@ -875,6 +875,8 @@ class Case:
                     catalog["beta"] = [("chat-small", "prod-small")]
                 if self.rebalance:
                     catalog[self.rebalance["tenant"]] = [("chat-small", "prod-small")]
+            if self.family == "recovery":
+                catalog["beta"] = [("chat-small", "prod-small")]
         jobs = [("alpha", self.job)] if self.job else []
         return self.client.snapshot(region, purpose, namespaces, catalog, jobs, {})
 
@@ -1390,22 +1392,29 @@ class Case:
         # timeout. Bound both sets of in-flight calls and never enqueue a backlog
         # of stale ticks. Only real HTTP sends count towards native coverage.
         iteration = 0
-        pending_reads, pending_writes = set(), set()
+        pending_reads, pending_writes = {}, set()
         coverage = {"planned": 0, "sent": 0, "saturated": 0, "no_route": 0, "no_target": 0}
         self.diagnostics[label] = coverage
+
+        def account(at, *, sent=0, saturated=0, no_route=0, no_target=0):
+            tick = dict(planned=12, sent=sent, saturated=saturated, no_route=no_route, no_target=no_target)
+            for key, value in tick.items():
+                coverage[key] += value
+            self.sink.append("transfer_ticks.jsonl", {"label": label, "at_ns": at, **tick})
 
         def drain(pending, *, finish=False):
             for future in tuple(pending):
                 if finish or future.done():
                     rows = future.result()
                     if pending is pending_reads:
+                        at = pending.pop(future)
                         if not rows:  # Both route polls failed. No HTTP inference was sent.
-                            coverage["no_route"] += 12
+                            account(at, no_route=12)
                         else:
                             sent = sum(row is not None for row in rows)
-                            coverage["sent"] += sent
-                            coverage["no_target"] += len(rows) - sent
-                    pending.remove(future)
+                            account(at, sent=sent, no_target=len(rows) - sent)
+                    else:
+                        pending.remove(future)
 
         with ThreadPoolExecutor(6) as bursts, ThreadPoolExecutor(48) as writers:
             while not stop.is_set():
@@ -1413,11 +1422,11 @@ class Case:
                 drain(pending_reads)
                 drain(pending_writes)
                 if self.serving:
-                    coverage["planned"] += 12
+                    at = time.monotonic_ns()
                     if len(pending_reads) < 6:
-                        pending_reads.add(bursts.submit(self.serving.burst, 12, skip_unavailable=True))
+                        pending_reads[bursts.submit(self.serving.burst, 12, skip_unavailable=True)] = at
                     else:
-                        coverage["saturated"] += 12
+                        account(at, saturated=12)
                 if len(pending_writes) <= 48 - 6:
                     for region in REGIONS:
                         for idx in range(3):
@@ -1427,7 +1436,10 @@ class Case:
                 stop.wait(max(0, tick - time.monotonic()))
             drain(pending_reads, finish=True)
             drain(pending_writes, finish=True)
-        coverage["complete"] = True
+        observed = coverage["planned"] - coverage["saturated"]
+        unavailable = coverage["no_route"] + coverage["no_target"]
+        coverage["selection_failure_fraction"] = unavailable / observed if observed else None
+        coverage["complete"] = coverage["sent"] == coverage["planned"] > 0
 
     def stale_epoch(self):
         stale = self.geo.preflight("west", 11, 15000)
@@ -1468,9 +1480,23 @@ class Case:
     def transfer(self):
         self.transfer_body = self.marker("east", "west", "before-transfer")
 
+        def observe(stop):
+            # The first resumed steps can finish before the first COMPLETED poll.
+            # Capture a drain checkpoint even if it retires before the snapshot.
+            while self.job and not stop.is_set():
+                self.job_observer.observe_groups("west", self.job)
+                stop.wait(.2)
+
         def move():
-            self.moved = self.geo.move("east", "west", 1, maximum_lag_ms=15000)
-            self.snapshot("west", "post-switchover")
+            stop = threading.Event()
+            with ThreadPoolExecutor(1) as watcher:
+                early = watcher.submit(observe, stop)
+                try:
+                    self.moved = self.geo.move("east", "west", 1, maximum_lag_ms=15000)
+                    self.snapshot("west", "post-switchover")
+                finally:
+                    stop.set()
+                early.result()
         if self.driver.bootstrap:
             move()
         else:
@@ -1654,14 +1680,33 @@ class Case:
         self.before_body = self.marker("east", "west", "before-fault")
 
     def promotion(self, blackout):
+        self.promotion_deadline = time.monotonic() + 180
         wait_for(lambda: self.role("west", "primary", 2), "automatic witness promotion", timeout=180)
-        if blackout:
-            self.observed(self.read("east", "before-fault", timeout=.4)[0]["transport"] == "timeout",
-                          "paused region accepted a read")
-        self.snapshot("west", "promotion")
+        self.timeline("promotion-observed", "west")
+        # The new-epoch probe uses a fresh key outside the pre-loss recovery obligations.
+        with ThreadPoolExecutor(2) as clients:
+            write = clients.submit(self.step, "survivor-write", self.survivor_write)
+            if blackout:
+                paused = clients.submit(self.read, "east", "before-fault", timeout=.4)
+            self.snapshot("west", "promotion")
+            write.result()
+            if blackout:
+                self.observed(paused.result()[0]["transport"] == "timeout", "paused region accepted a read")
 
     def survivor_write(self):
-        self.require(self.write("west", "after-promotion", b"new epoch")[0]["status"] == 200, "new primary refused a write")
+        attempt = 0
+
+        def probe():
+            nonlocal attempt
+            self.survivor_key = f"after-promotion-{attempt}"
+            attempt += 1
+            reply, _ = self.write("west", self.survivor_key, b"new epoch")
+            if reply["status"] in (421, 503):
+                return False
+            self.require(reply["status"] == 200 and not reply.get("transport"), "new primary refused a write")
+            return True
+
+        wait_for(probe, "first write in the new epoch", timeout=max(.15, self.promotion_deadline - time.monotonic()))
 
     def survivor_inference(self, loss_ns):
         # Use the proxy timestamp consumed by dr.loss(), independently of promotion and snapshot I/O.
@@ -1690,7 +1735,6 @@ class Case:
 
             injected = self.step("loss", lambda: self.inject_loss(blackout, schedule))
             promoted = self.step("promotion", lambda: self.promotion(blackout), "loss")
-            self.step("survivor-write", self.survivor_write, "promotion")
             self.step("survivor-data", lambda: self.visible("west", "before-fault", self.before_body),
                       "promotion", "before-fault")
             if promoted and self.serving and self.family == "regionloss":
@@ -1783,7 +1827,7 @@ class Case:
             return versions[0] is not None and versions[0] == versions[1] and versions[0] != prior
 
         wait_for(converged_objects, "reapplied version and discarded revision to converge", timeout=120)
-        self.visible("east", "after-promotion", b"new epoch")
+        self.visible("east", self.survivor_key, b"new epoch")
 
     def ledger_pair(self, tenants):
         self.ledger_reads(tenants)
@@ -1796,9 +1840,10 @@ class Case:
 
     def failback(self):
         wait_for(lambda: self.caught_up("west"), "west journal confirmation")
-        if self.family == "regionloss" and not self.driver.bootstrap:
+        if not self.driver.bootstrap:
             self.marker("west", "east", "before-failback")
             wait_for(lambda: self.caught_up("west"), "failback marker confirmation")
+        if self.family == "regionloss" and not self.driver.bootstrap:
             accepted, stop = threading.Event(), threading.Event()
 
             def probe_transfer():
@@ -2068,6 +2113,10 @@ class Case:
     def record_job(self):
         self.jobs = [self.job_history()]
 
+    def retention(self):
+        for region in REGIONS:
+            self.client.snapshot(region, "retention", {}, {}, [("alpha", self.job)], {})
+
     def run(self):
         started = time.monotonic_ns()
         if self.step("roles", self.initial_roles, "ready"):
@@ -2090,6 +2139,8 @@ class Case:
                 {"name": f"{region}-worker-{rank}", "role": "training"} for rank in (0, 1)]
         inventory = self.sink.put(json.dumps(inventory_data).encode())
         if self.job:
+            if self.family in ("switchover", "regionloss"):
+                self.step("retention", self.retention, "training-end")
             self.step("job-history", self.record_job)
         dump(self.sink.root / "case-index.json", {"family": self.family, "seed": self.seed,
              "started_ns": started, "ended_ns": ended, "phase_draw": self.phase,
@@ -2252,6 +2303,31 @@ def tree_problem(root):
     return None
 
 
+def case_concurrency(args):
+    """Keep the submission's resource ceiling for the whole pair, including reference retries."""
+    free = shutil.disk_usage(args.out).free
+    cpus = len(os.sched_getaffinity(0))
+    disk_ceiling = 3 if free >= 60 * 1024**3 else 2 if free >= 30 * 1024**3 else 1
+    ceiling = 2 if args.regional_only else 1 if args.bootstrap else disk_ceiling
+    capacity = min(ceiling, max(1, cpus // 12))
+    selected = capacity
+    side = os.environ.get("ICB_PAIR_SIDE")
+    if side:
+        shared = Path(os.environ["ICB_PAIR_DIR"]) / "x5-concurrency.json"
+        if side == "submission":
+            with shared.open("x") as out:
+                json.dump(selected, out)
+        elif side == "reference":
+            selected = json.loads(shared.read_text())
+        else:
+            raise RuntimeError("unknown pair side")
+    dump(args.out / "case-limits.json", {"free_bytes": free, "cpus": cpus, "capacity": capacity,
+                                        "concurrency": selected})
+    if type(selected) is not int or not 1 <= selected <= capacity:
+        raise Unprepared(f"cannot reproduce the pair's concurrency of {selected} with capacity {capacity}")
+    return selected
+
+
 def grade(driver, args, draws, local, observations, evidence):
     """Collect every verdict. The containers are extended in place, so what is saved survives an early end."""
     if args.submission is None:
@@ -2274,20 +2350,27 @@ def grade(driver, args, draws, local, observations, evidence):
         return
 
     def execute(draw):
+        started = time.monotonic_ns()
         row = collect_draw(driver, args.out, draw)
+        row.update(worker_start_ns=started, worker_end_ns=time.monotonic_ns())
         observations.append(row)
         evidence.append(row["evidence"])
 
-    free = shutil.disk_usage(args.out).free
-    disk_ceiling = 3 if free >= 60 * 1024**3 else 2 if free >= 30 * 1024**3 else 1
-    ceiling = 2 if args.regional_only else 1 if args.bootstrap else disk_ceiling
-    concurrency = min(ceiling, max(1, len(os.sched_getaffinity(0)) // 12))
+    try:
+        concurrency = case_concurrency(args)
+    finally:
+        if (args.out / "case-limits.json").is_file():
+            evidence.append("case-limits.json")
     pool = ThreadPoolExecutor(concurrency)
     try:
         for _ in interleaved_results(pool, execute, draws):
             pass
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
+    intervals = [(row["worker_start_ns"], row["worker_end_ns"]) for row in observations]
+    limits = args.out / "case-limits.json"
+    peak = max((sum(a <= start < b for a, b in intervals) for start, _ in intervals), default=0)
+    dump(limits, json.loads(limits.read_text()) | {"peak_concurrent_cases": peak})
 
 
 def report(args, profile, driver, local, observations, evidence):

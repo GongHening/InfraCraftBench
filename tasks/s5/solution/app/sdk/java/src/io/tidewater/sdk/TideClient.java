@@ -214,9 +214,9 @@ public final class TideClient {
 
     private static final class Stale extends RuntimeException { private static final long serialVersionUID = 1L; }
 
-    private static byte[] verified(HttpResponse<byte[]> response, int length) {
+    private static byte[] verified(HttpResponse<byte[]> response, int length, boolean canRefresh) {
         if (response == null) return null;
-        if (response.statusCode() == 410) throw new Stale();
+        if (response.statusCode() == 410 && canRefresh) throw new Stale();
         if (response.statusCode() == 200 && response.body().length == length &&
             response.headers().firstValue("x-tide-crc32c").orElse("").equals(crc(response.body()))) return response.body();
         return null;
@@ -244,12 +244,11 @@ public final class TideClient {
             int n = Math.min(result.length - copied, Json.toInt(chunk.get("length")) - within);
             if (n <= 0) throw new TideException("PROTOCOL", "invalid chunk length", false, false);
             try {
-                byte[] piece = readChunk(call, view, index, chunk, within, n);
+                byte[] piece = readChunk(call, view, index, chunk, within, n, refreshed < maxRefreshes);
                 if (piece == null) throw unavailable();
                 System.arraycopy(piece, 0, result, copied, n);
                 copied += n;
             } catch (Stale stale) {
-                if (refreshed >= maxRefreshes) throw unavailable();
                 refreshed++;
                 String id = Json.str(original.get("object_id"));
                 view = call.meta("GET", "/v1/objects/" + id + "/layout", null, Map.of());
@@ -265,13 +264,14 @@ public final class TideClient {
         return new TideException("DATA_UNAVAILABLE", "no verified chunk source", true, true);
     }
 
-    private byte[] readChunk(Call call, Map<String, Object> view, int index, Map<String, Object> chunk, int within, int n) {
+    private byte[] readChunk(Call call, Map<String, Object> view, int index, Map<String, Object> chunk,
+                             int within, int n, boolean canRefresh) {
         String id = Json.str(view.get("object_id"));
         String query = "offset=" + within + "&length=" + n;
         var replicas = Json.list(chunk.get("replicas"));
         for (Object entry : replicas) {
             String url = Json.str(Json.obj(entry).get("url")) + "/v1/chunks/" + id + "/" + index + "?" + query;
-            byte[] bytes = verified(call.send("GET", url, null, Map.of()), n);
+            byte[] bytes = verified(call.send("GET", url, null, Map.of()), n, canRefresh);
             if (bytes != null) return bytes;
         }
         if (!replicas.isEmpty()) return null;
@@ -285,7 +285,7 @@ public final class TideClient {
                 if (Json.toInt(holder.get("frag_index")) != pos) continue;
                 String url = Json.str(holder.get("url")) + "/v1/fragments/" + id + "/" + stripeIndex + "/" + pos
                              + "?generation=" + Json.str(stripe.get("generation")) + "&" + query;
-                byte[] bytes = verified(call.send("GET", url, null, Map.of()), n);
+                byte[] bytes = verified(call.send("GET", url, null, Map.of()), n, canRefresh);
                 if (bytes != null) return bytes;
             }
             var chunks = Json.list(view.get("chunks"));
@@ -301,7 +301,7 @@ public final class TideClient {
             for (var holder : holders) {
                 if (Json.toInt(holder.get("frag_index")) == pos) continue;
                 if (attempts++ == 2) break;
-                byte[] bytes = verified(call.send("POST", Json.str(holder.get("url")) + "/v1/reconstruct", request, Map.of()), n);
+                byte[] bytes = verified(call.send("POST", Json.str(holder.get("url")) + "/v1/reconstruct", request, Map.of()), n, canRefresh);
                 if (bytes != null) return bytes;
             }
             break;

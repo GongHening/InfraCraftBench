@@ -128,6 +128,27 @@ def main_trial(seed, plan):
     return calls
 
 
+# Long calls keep a replica busy past the scheduled control fault. Their length is a
+# workload parameter. There is no minimum duration for finishing a rollout.
+DRAIN_TOKENS = 1408
+DRAIN_VARIANTS = 128
+
+
+def drain_probe(call):
+    return call["phase"] == "rec-transition" and call["body"]["max_tokens"] == DRAIN_TOKENS
+
+
+def drain_body(body, variant):
+    """Successive int64 sampling seeds for the same prompt if the oracle stops early."""
+    seed = (body["seed"] + variant + 2**63) % 2**64 - 2**63
+    return dict(body, temperature=0.7, top_p=1, seed=seed)
+
+
+def cancellation_limit(planned, output_tokens):
+    """Cancel before the final token if possible, always before the finish event."""
+    return min(planned, max(1, output_tokens - 1))
+
+
 def subtrials(seed, plan):
     """Post-trial calls; offset_ms is relative to the start of each subtrial."""
     spec = PLANS[plan]
@@ -312,9 +333,15 @@ def subtrials(seed, plan):
         session, step = divmod(index, 3)
         turn("transition", "moving", session % 2, f"moving-{session}", session * 1000 + step * 2000,
              support if session % 5 == 4 else "sim-7b", stream=step != 1)
+    # Start one long stream from each SDK on the leaving release before the command.
+    # It is the old stable release on finalize and the high-weight target on rollback.
+    order = bound[2:] + bound[:2] if stable == "sim-7b-v1" else bound
     for index in range(16):
-        account, session, model = bound[index % 4]
-        turn("transition", "bound", account, session, 500 + index * 1500, model, stream=index % 3 == 0)
+        account, session, model = order[index % 4]
+        moving = turn("transition", "bound", account, session, 500 + index * 1500, model,
+                      tokens=DRAIN_TOKENS if index < 2 else 32, stream=index < 2 or index % 3 == 0)
+        if index < 2:
+            moving["body"] = drain_body(moving["body"], 0)
     turn("final", "final-fresh", 0, "final-0", stream=True)
     turn("final", "final-fresh", 1, "final-1", 200)
     for index, (account, session, model) in enumerate(bound):

@@ -19,6 +19,16 @@ def snapshot(**termination):
 
 
 class ReferenceReadinessTests(unittest.TestCase):
+    def test_only_purge_deletes_claims(self):
+        for args in ([], ["--purge"]):
+            with patch("sys.argv", ["deploy", "down", "--kubeconfig", "config", *args]), \
+                    patch.object(deploy.subprocess, "run") as run:
+                self.assertEqual(deploy.main(), 0)
+                command = run.call_args.args[0]
+                resources = command[command.index("delete") + 1].split(",")
+                self.assertEqual("pvc" in resources, bool(args))
+                self.assertIn("--ignore-not-found", command)
+
     def test_completed_check_before_pod_phase_transition(self):
         events = []
         statuses = iter([{"phase": "Pending"}, snapshot(exitCode=0, reason="Completed")])

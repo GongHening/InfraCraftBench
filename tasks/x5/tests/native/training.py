@@ -95,6 +95,9 @@ def checkpoint_groups(e, c):
                     and record.get("threads") == 1, "rank did not execute the immutable workload with Gloo")
         for checkpoint in rows(job, "checkpoints", 3):
             manifest = manifest_of(e, checkpoint)
+            manifest_member = checkpoint["members"]["manifest.json"]
+            require(manifest_member["artifact"]["sha256"] == manifest_member["sha256"],
+                    "checkpoint manifest differs from the listed digest")
             require(manifest["job_id"] == job["id"] and manifest["generation"] == checkpoint["generation"]
                     and manifest["step"] == checkpoint["step"] and manifest["attempt_id"] == checkpoint["attempt_id"],
                     "manifest identity differs from the checkpoint listing")
@@ -118,7 +121,7 @@ def checkpoint_groups(e, c):
 def complete_generations(snapshot, job_id):
     result = []
     for entry in snapshot.get("checkpoints", []):
-        if entry["job_id"] != job_id:
+        if entry["job_id"] != job_id or not entry["listed"]:
             continue
         members = entry["members"]
         if set(members) == set(MEMBERS) and all(m["present"] and m["sha256"] == m["expected_sha256"]
@@ -132,33 +135,81 @@ def moves(job):
     return [(a, b) for a, b in zip(attempts, attempts[1:]) if a["region"] != b["region"]]
 
 
+def check_retention(e, c, job, region):
+    """Judge the count once the job and any restore are finished, allowing cleanup during a move."""
+    final = e.snapshot(c, region, "retention")
+    states = {j["id"]: j["state"] for j in final["jobs"]}
+    coverage(states.get(job["id"]) == "SUCCEEDED", f"no settled checkpoint listing in {region}")
+    complete = complete_generations(final, job["id"])
+    listed = [g for g in final["checkpoints"] if g["job_id"] == job["id"] and g["listed"]]
+    require(len(complete) == len(listed), f"incomplete generation listed in {region}")
+    kept = {g["generation"]: g["step"] for g in complete}
+    limit = job["keep_last"]
+    require(len(kept) == len(complete) == limit, f"expected {limit} complete generations in {region}")
+    require(max(kept.values()) == job["max_steps"] - 1, f"final generation missing in {region}")
+    observed = {g["generation"]: g["step"] for g in job["checkpoints"] if g["region"] == region}
+    observed.update(kept)
+    require(sorted(kept.values(), reverse=True) == sorted(observed.values(), reverse=True)[:limit],
+            f"{region} did not retain its newest complete generations")
+
+
+def retired_source(job, snapshot, old, new, last):
+    """Recover prior target-side evidence only after observing a legal retirement."""
+    listed = [cp for cp in snapshot["checkpoints"] if cp["job_id"] == job["id"] and cp["listed"]
+              and cp["attempt_id"] == old["attempt_id"] and cp["step"] == last]
+    newer = {cp["generation"] for cp in complete_generations(snapshot, job["id"]) if cp["step"] > last}
+    if listed:
+        # A bad digest or malformed group cannot be explained by concurrent cleanup.
+        for cp in listed:
+            members = cp["members"]
+            require(set(members) == set(MEMBERS) and all(
+                not m["present"] or m["sha256"] == m["expected_sha256"] for m in members.values()),
+                "malformed drain checkpoint or mismatched content")
+        matches = [r for r in snapshot.get("checkpoint_rechecks", []) if r["job_id"] == job["id"]
+                   and r["generation"] == new["restore_generation"] and r["generation"] not in r["current"]]
+        newer = {g for r in matches for g, step in r["current"].items() if step > last}
+    require(len(newer) >= job["keep_last"], "missing drain checkpoint without enough newer generations")
+    captured = [cp for cp in job["checkpoints"] if cp["region"] == new["region"]
+                and cp["attempt_id"] == old["attempt_id"] and cp["step"] == last
+                and cp["first_listed_ns"] <= snapshot["end_ns"] and set(cp["members"]) == set(MEMBERS)
+                and all(m["artifact"]["sha256"] == m["sha256"] for m in cp["members"].values())]
+    coverage(captured, "the drain generation may have retired before its bytes were captured")
+    return captured
+
+
 def resume_source(e, c):
     """X5-TRN-002 (REQ-X5-TRN-002, REQ-X5-TRN-004)."""
     checked = 0
     for job in jobs(c):
         for old, new in moves(job):
-            if c["family"] == "switchover":
+            planned = c["family"] == "switchover"
+            purpose = "post-switchover" if planned else "promotion"
+            snapshot = e.snapshot(c, new["region"], purpose)
+            # Training can advance while the evaluator reads the snapshot. A generation
+            # from the resumed attempt could never have been its own restore source.
+            prior = {a["attempt_id"] for a in job["attempts"] if a["start_ns"] < new["start_ns"]}
+            complete = [cp for cp in complete_generations(snapshot, job["id"]) if cp["attempt_id"] in prior]
+            if planned:
                 done = completed_steps(job, old["attempt_id"])
                 coverage(done, "old attempt completed no step")
-                expected = [cp for cp in rows(job, "checkpoints") if cp["step"] == max(done)
-                            and cp["attempt_id"] == old["attempt_id"]]
-                require(expected and new["restore_generation"] == expected[0]["generation"],
-                        "switchover resumed from %r, not from the drain checkpoint" % (new["restore_generation"],))
-                snapshot = e.snapshot(c, new["region"], "post-switchover")
-            else:
-                snapshot = e.snapshot(c, new["region"], "promotion")
-            complete = complete_generations(snapshot, job["id"])
+                last = max(done)
+                require(new["first_step"] == last + 1, "new attempt did not resume at the drain step + 1")
+                complete = [cp for cp in complete if cp["attempt_id"] == old["attempt_id"] and cp["step"] == last]
+                if not complete:
+                    complete = retired_source(job, snapshot, old, new, last)
             if not complete:
                 require(new["restore_generation"] is None and new["first_step"] == 0,
                         "resumed from a generation that was not complete in the new primary")
             else:
                 best = max(complete, key=lambda cp: cp["step"])
-                require(new["restore_generation"] == best["generation"],
+                require(any(cp["generation"] == new["restore_generation"] and cp["step"] == best["step"]
+                            for cp in complete),
                         "resumed from %r; newest complete generation in the new primary was %s (step %d)" % (
                             new["restore_generation"], best["generation"], best["step"]))
                 require(new["first_step"] == best["step"] + 1, "first resumed step is not the checkpoint step + 1")
             checked += 1
         for region in REGIONS:
+            check_retention(e, c, job, region)
             ordered = sorted((s for s in rows(c, "snapshots") if s["region"] == region), key=lambda s: s["start_ns"])
             for earlier, later in zip(ordered, ordered[1:]):
                 states = {j["id"]: j["state"] for j in later.get("jobs", [])}

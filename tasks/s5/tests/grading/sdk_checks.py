@@ -351,6 +351,29 @@ def scenario_stale_persistent(rng, seed):
     return script, [meta], request, expected, verify, 30000
 
 
+def scenario_stale_then_replica(rng, seed):
+    """A stale first source persists through both refreshes. The next replica still works."""
+    script = Script()
+    obj = FakeObject(f"sdk/{seed}/mixed", f"mixed/{seed}", object_id_for(rng), rng.randint(1000, 65536), 4)
+    replicas = [(name, script.serve(name, chunk_server(obj, behavior)))
+                for name, behavior in (("s0", "stale"), ("s1", "good"), ("s2", "good"))]
+    view = obj.view("REPLICATED", replicas=[replicas])
+    meta = script.serve("m1", meta_server({"key": view, "object": view}))
+    request = {"op": "get", "key": obj.key}
+    expected = {"result": "ok", "object_id": obj.object_id, "version": obj.version, "size": str(obj.size),
+                "length": str(obj.size), "sha256": codec.digest(obj.bytes(0, obj.size))}
+
+    def verify(outcome, elapsed):
+        path = f"/v1/objects/{obj.object_id}/layout"
+        calls = script.requests()
+        require([r["server"] for r in calls] == ["m1", "s0", "m1", "s0", "m1", "s0", "s1"]
+                and calls[0]["path"].startswith("/v1/keys/")
+                and all(r["method"] == "GET" for r in calls)
+                and all(calls[i]["path"] == path for i in (2, 4)),
+                "refresh the original object twice, then try the next replica")
+    return script, [meta], request, expected, verify, 30000
+
+
 def scenario_not_primary(rng, seed):
     script = Script()
     obj = FakeObject(f"sdk/{seed}/hint", f"hint/{seed}", object_id_for(rng), rng.randint(1000, CHUNK), 8)
@@ -622,7 +645,7 @@ def scenario_all_corrupt(rng, seed):
 
 SEMANTICS = (scenario_not_found, scenario_stale_refresh, scenario_stale_persistent, scenario_not_primary,
              scenario_meta_unavailable, scenario_reconstruct, scenario_deadline, scenario_ambiguous_commit,
-             scenario_ranges, scenario_delete_retry, scenario_passthrough)
+             scenario_ranges, scenario_delete_retry, scenario_passthrough, scenario_stale_then_replica)
 VERIFICATION = (scenario_corrupt_replica, scenario_corrupt_reconstruct, scenario_all_corrupt)
 
 

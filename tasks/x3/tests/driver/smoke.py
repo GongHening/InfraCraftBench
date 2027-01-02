@@ -30,7 +30,7 @@ from listeners import collect as collect_listeners
 from offline_build import inventory
 from pod_policy import install as protect_participant_pods
 from proc_events import PodTransitions, ProcEvents
-from probes import TERMINAL, Probes, traverse
+from probes import TERMINAL, Probes, probe_retained, traverse
 from protected_access import ProtectedAccess, observed_accesses
 from tenant_faults import TenantFaults
 from trainer_faults import EventTail
@@ -620,6 +620,7 @@ def main():
                 workload_watcher = pool.submit(adaptive.watch, job, finished, deadline)
             endpoint = '/v1/jobs/' + job
             pending_probes = list(plan.get('generate_probes', []))
+            retained = plan.get('retained_probe')
             job_probes = dict(plan.get('job_probes', {}))
             if job_probes:
                 probes.jobs['J'] = {'job_id': job, 'tenant': token}
@@ -642,6 +643,9 @@ def main():
                 if status == 200 and body.get('state') in TERMINAL:
                     break
                 if running:
+                    if retained and probe_retained(http, endpoint, token, retained, spec['initial_version'],
+                                                   body['latest_published_version']):
+                        retained = None
                     probes_due = job_probes.pop('running', [])
                     applied = body.get('updates_applied')
                     if type(applied) is int and applied >= spec['total_updates'] // 2:

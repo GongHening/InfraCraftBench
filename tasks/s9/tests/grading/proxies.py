@@ -13,6 +13,7 @@ import socket
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HOP = {"connection", "keep-alive", "proxy-connection", "transfer-encoding", "te", "trailer", "upgrade", "host",
@@ -107,6 +108,7 @@ class Recorder:
         self.lock = threading.Lock()
         self.records = []
         self.bins = {}          # (src, dst) -> {bin index: bytes}
+        self.writes = []        # exact times for windows that cut through a response or a bin
         self.attempts = {}      # (src, dst, path) -> attempts so far
         self.sequence = 0
 
@@ -121,6 +123,17 @@ class Recorder:
             series = self.bins.setdefault((src, dst), {})
             index = int(t / BIN)
             series[index] = series.get(index, 0) + n
+            self.writes.append((t, dst, n))
+
+    def byte_window(self, start, end):
+        """Response bytes forwarded in the interval, including still-open requests."""
+        with self.lock:
+            through = self.clock.now()
+            by_server = {}
+            for t, dst, count in self.writes:
+                if start <= t <= end:
+                    by_server[dst] = by_server.get(dst, 0) + count
+            return dict(start=start, end=end, through=through, by_server=by_server)
 
     def add(self, record):
         with self.lock:
@@ -157,14 +170,28 @@ class Proxy:
             server.server_close()
 
 
-def client_closed(connection):
+def client_closed(connection, timeout=0):
     try:
-        readable, _, _ = select.select([connection], [], [], 0)
+        readable, _, _ = select.select([connection], [], [], timeout)
         if not readable:
             return False
-        return connection.recv(1, socket.MSG_PEEK) == b""
+        if connection.recv(1, socket.MSG_PEEK) == b"":
+            return True
+        time.sleep(timeout)  # the next request is already readable
+        return False
     except OSError:
         return True
+
+
+def watch_disconnect(connection, clock, record, deadline):
+    """Bound a client's close while the proxy independently drains the stalled upstream."""
+    lower = record["t_last"]
+    while (left := deadline - time.monotonic()) > 0:
+        checked = clock.now()
+        if client_closed(connection, min(.005, left)):
+            record.update(client_abort_not_before=lower, client_abort_t=clock.now())
+            return
+        lower = checked
 
 
 class ProxyHandler(BaseHTTPRequestHandler):
@@ -296,20 +323,18 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     # The origin has already started sending its response.
                     # Read it independently of the delayed client forwarding
                     # so origin egress and client ingress stay distinguishable.
-                    if buffered is None:
-                        delayed = tempfile.SpooledTemporaryFile(max_size=1 << 20)
-                        while upstream_bytes < total:
-                            tail = response.read(min(65536, total - upstream_bytes))
-                            if not tail:
-                                break
-                            delayed.write(tail)
-                            upstream_bytes += len(tail)
-                        delayed.seek(0)
-                    while time.monotonic() < deadline:
-                        if client_closed(self.connection):
-                            record["client_abort_t"] = proxy.clock.now()
-                            break
-                        time.sleep(0.05)
+                    with ThreadPoolExecutor(max_workers=1) as pool:
+                        watcher = pool.submit(watch_disconnect, self.connection, proxy.clock, record, deadline)
+                        if buffered is None:
+                            delayed = tempfile.SpooledTemporaryFile(max_size=1 << 20)
+                            while upstream_bytes < total:
+                                tail = response.read(min(65536, total - upstream_bytes))
+                                if not tail:
+                                    break
+                                delayed.write(tail)
+                                upstream_bytes += len(tail)
+                            delayed.seek(0)
+                        watcher.result()
                     if proxy.faults.stall_disconnect() or record["client_abort_t"] is not None:
                         self.close_connection = True
                         break

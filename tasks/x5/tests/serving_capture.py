@@ -4,9 +4,10 @@ import hashlib
 import itertools
 import json
 import random
-import secrets
 import string
 import time
+
+from private_draw import private_rng
 
 
 class Serving:
@@ -81,21 +82,23 @@ class Serving:
 
     def quota_round(self, plan, *, after_promotion):
         """A direct stream per region, with a barrier before probing the exhausted cap."""
-        rng = secrets.SystemRandom()
+        prefix = f"quota/{self.case.seed}"
         hot = self.region[plan["hot_region_index"]]
         duplicates = 2 * plan["overlap_pairs"]
 
-        def fresh():
+        def fresh(rng):
             content = "".join(rng.choice(string.digits if i % 2 else string.ascii_lowercase)
                               for i in range(plan["content_bytes"]))
-            return {"idempotency_key": secrets.token_hex(16),
+            return {"idempotency_key": rng.randbytes(16).hex(),
                     "body": {"model": "chat-small@1", "messages": [{"role": "user", "content": content}],
                              "max_tokens": 1, "seed": rng.getrandbits(31), "temperature": .65, "top_p": .9}}
 
-        shared = [] if after_promotion else [fresh() for _ in range(duplicates)]
+        overlap = private_rng(f"{prefix}/shared")
+        shared = [] if after_promotion else [fresh(overlap) for _ in range(duplicates)]
 
         def send(region, count, kind):
-            stream = shared + [fresh() for _ in range(count - len(shared))]
+            rng = private_rng(f"{prefix}/{kind}/{region}")
+            stream = shared + [fresh(rng) for _ in range(count - len(shared))]
             rng.shuffle(stream)
             for unit in stream:
                 self.request(rng.getrandbits(64), plan["tenant"], None, kind=kind, fixed=region, original=unit)

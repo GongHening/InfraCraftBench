@@ -72,12 +72,13 @@ class MeasurementChecks(unittest.TestCase):
         view = Row(initial=0, total=2, interval=1, job_id="job",
                    spec={"checkpoint": {"keep_last": 1}},
                    lineage=lambda: [Row(commit_done_ns=1), Row(commit_done_ns=3)])
-        context = Row(require_terminal=lambda *_: None, tenant_bucket=lambda *_: "bucket")
-        commits = [{"version": i, "updates_applied": i, "end_ns": i} for i in (1, 2)]
+        context = Row(require_terminal=lambda *_: None, tenant_bucket=lambda *_: "bucket",
+                      final_list=lambda *_: [dict(commits[1], manifest_key="k")], replay=lambda *_: {"state_at": {"2": {}}})
+        commits = [{"version": i, "updates_applied": i, "end_ns": i, "key": "k", "manifest_sha256": "h"} for i in (1, 2)]
         key = "jobs/job/checkpoints/0000000000000000001/checkpoint.json"
         put = dict(key=key, method="PUT", bucket="bucket", end_ns=1)
         writes = [put, dict(put, method="DELETE", end_ns=121_000_000_002)]
-        log = Row(writes=writes, checkpoints=lambda *_: commits)
+        log = Row(writes=writes, checkpoints=lambda *_: commits, check_retained=lambda *_: None)
         with patch.object(checks_rl, "_setup", return_value=({}, {"tenant": "orchid"}, view)), \
                 patch.object(checks_rl, "ObjectLog", return_value=log):
             self.assertEqual(checks_rl.checkpoint_cadence(context, 29)["checkpoint_gc_s"], 121)

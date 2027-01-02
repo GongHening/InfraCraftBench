@@ -39,11 +39,28 @@ def check_rejoined(ctx, end_ns):
               f"each replica must handle at least 10% of MIX device time after recovery: {charged}")
 
 
-def active_streams(ctx, pool, *, count=8, max_tokens=3072, observed=None):
-    """Pick a device that is producing for a live stream at a different node.
+def stream_shapes(ctx, count, max_tokens, colocated):
+    """Encourage cross-node work at a device ingress without assuming a routing policy."""
+    if colocated and count > 1:
+        # The prompts alone outgrow one device. Keep one full-length generation
+        # and leave room for the concurrent probes within the 2150-block limit.
+        share = ctx.params["device"]["kv_capacity_tokens"] // count
+        low, high = share + 16, share + 80
+        lengths = [max_tokens] + [min(max_tokens, 640)] * (count - 1)
+        ctx.rng.shuffle(lengths)
+    else:
+        low, high = 128, 384
+        lengths = [max_tokens] * count
+    if sum((high + n + 15) // 16 for n in lengths) > 2150:
+        raise InfraError("replica fault workload exceeds the two-replica KV budget")
+    return ((ctx.rng.randint(low, high), n) for n in lengths)
 
-    Prefer an ingress without a device if the server offers one. Otherwise try distinct
-    ingress nodes: a router may prefer its local device. No service name implies a role.
+
+def active_streams(ctx, pool, *, count=8, max_tokens=3072, observed=None):
+    """Pick a replica to interrupt while a surviving address has a live stream.
+
+    Prefer an ingress without a device, then a device producing for another node.
+    An ingress may serve its own traffic locally (FAQ-37, openai-subset.md Section 20).
     """
     nodes = {d.node: ctx.cluster.node(d.node) for d in ctx.devices}
     for node in nodes.values():
@@ -52,13 +69,13 @@ def active_streams(ctx, pool, *, count=8, max_tokens=3072, observed=None):
     ctx.rng.shuffle(addresses)
     by_host = {a.rsplit(":", 1)[0]: a for a in addresses}
     remote = [a for host, a in by_host.items() if host not in {n.address for n in nodes.values()}]
-    if count * ((384 + max_tokens + 15) // 16) > 2150:
-        raise InfraError("replica fault workload exceeds the two-replica KV budget")
     for address in remote[:1] or by_host.values():
-        bodies = [lasting(ctx, ctx.rng.randint(128, 384), max_tokens=max_tokens, stream=True,
+        shapes = stream_shapes(ctx, count, max_tokens, colocated=not remote)
+        bodies = [lasting(ctx, size, max_tokens=length, stream=True,
                           stream_options={"include_usage": True}, temperature=.7, seed=any_seed(ctx))
-                  for _ in range(count)]
+                  for size, length in shapes]
         streams, lock = {}, threading.Lock()
+        local_since = None
 
         def observe(response):
             if len(response.event_ns) == 2:  # role, first token (possibly empty)
@@ -72,23 +89,32 @@ def active_streams(ctx, pool, *, count=8, max_tokens=3072, observed=None):
                 tags = [tag for tag, r in streams.items() if not r.ended_ns and r.sent_complete_ns
                         and r.sent_complete_ns + TRANSIT <= now]
             if tags:
-                candidates = {}
+                candidates, local = {}, []
                 for device, rows in zip(ctx.devices, accounting(ctx, tags)):
                     node = nodes[device.node]
-                    if address in survivors(ctx, node):
-                        live = [tag for tag, row in zip(tags, rows) if int(row["seqs_open"])
-                                and 0 < int(row["tokens_produced"]) < max_tokens and not streams[tag].ended_ns]
-                        if live:
-                            candidates[node.name] = live
-                if candidates:
-                    target = ctx.rng.choice(list(candidates))
+                    live = [tag for tag, row in zip(tags, rows) if int(row["seqs_open"])
+                            and 0 < int(row["tokens_produced"]) < streams[tag].body.get("max_tokens", max_tokens)
+                            and not streams[tag].ended_ns]
+                    if live and address in survivors(ctx, node):
+                        candidates[node.name] = live
+                    elif live:
+                        local.extend(live)
+                if local and local_since is None:
+                    local_since = now
+                # Give a remote prefill time to reach its first token. If all live
+                # traffic remains local, still exercise loss of a different node.
+                if candidates or (local and now - local_since >= 2 * SECOND):
+                    peers = [name for name, node in nodes.items() if address in survivors(ctx, node)]
+                    target = ctx.rng.choice(list(candidates) or peers)
+                    interrupted = candidates.get(target, [])
                     if observed is not None:
-                        observed.update(candidates[target])
-                    ctx.note("active_streams", {"node": target, "address": address, "tags": candidates[target]})
+                        observed.update(interrupted)
+                    ctx.note("active_streams", {"node": target, "address": address, "tags": interrupted,
+                                                "local_tags": local})
                     return nodes[target], address, jobs
             time.sleep(.025)
         ctx.verify_many([job.result() for job in jobs])
-    raise Inconclusive("no device was observed generating a live stream at another node's address")
+    raise Inconclusive("no device was observed generating a live stream at a surviving address")
 
 
 def token_times(response):
@@ -121,6 +147,16 @@ def check_continuity(ctx, responses, start_ns, *, require_live=True):
     if require_live and not active:
         raise Inconclusive("no in-flight stream needed another token at the loss")
     return produced, active
+
+
+def interrupted_streams(ctx, node, produced, active, start_ns, observed):
+    """Confirm which surviving streams actually depended on the interrupted replica."""
+    interrupted = {tag: position for tag, position in active.items()
+                   if any(e["node"] == node.name and e["produced_ns"] <= start_ns for e in produced[tag])}
+    if observed and not observed.intersection(interrupted):
+        raise Inconclusive(f"no selected stream was active on {node.name} at the interruption")
+    ctx.note("interrupted_streams", list(interrupted))
+    return interrupted
 
 
 def check_transfer(ctx, node, produced, active, start_ns, end_ns):
@@ -172,7 +208,7 @@ def check_fencing(ctx, device, produced, stopped, resumed):
 
 def _pause(ctx, *, fence):
     hold = ctx.rng.randint(12, 16)
-    # Eight streams use at most 1728 blocks. Even with all probes outstanding
+    # Eight streams use at most 1856 blocks. Even with all probes outstanding
     # there are fewer than 2150 blocks of demand (openai-subset.md Section 20).
     prompts = (1024, 96, 512, 192, 256, 128, 192, 256)
     probes = [ctx.body(messages=ctx.prompt(size, prefix=f"{i} "), max_tokens=32, stream=i % 2 == 0)
@@ -205,8 +241,9 @@ def _pause(ctx, *, fence):
         responses = [job.result() for job in jobs]
     produced, active = check_continuity(ctx, responses, stopped)
     check_first_tokens(ctx, responses, stopped, resumed)
-    carried = {tag: position for tag, position in active.items() if tag in observed}
-    check_transfer(ctx, node, produced, carried, stopped, resumed)
+    carried = interrupted_streams(ctx, node, produced, active, stopped, observed)
+    if carried:
+        check_transfer(ctx, node, produced, carried, stopped, resumed)
     if fence:
         device = next(d for d in ctx.devices if d.node == node.name)
         check_fencing(ctx, device, produced, stopped, resumed)
@@ -388,9 +425,7 @@ def rolling_restart(ctx):
         responses = [job.result() for job in jobs + probes]
     produced, active = check_continuity(ctx, responses, started)
     check_gaps(ctx, responses, started, ready)
-    if not any(e["node"] == node.name and e["produced_ns"] <= started
-               for tag in observed.intersection(active) for e in produced[tag]):
-        raise Inconclusive("no stream was active on the node that received SIGTERM")
+    interrupted_streams(ctx, node, produced, active, started, observed)
     if not any(stopped <= r.sent_complete_ns <= restarting for r in responses[len(jobs):]):
         raise Inconclusive("no new request was sent with the target services stopped")
     check_rejoined(ctx, returned)

@@ -530,18 +530,23 @@ class Evidence:
                 rows.append(fault)
         return rows
 
-    def commits(self, case):
-        """Committed manifests keyed by step (the latest rename wins)."""
-        key = (case["id"], "commits")
+    def publications(self, case):
+        """Every archived publication, including earlier attempts at a recomputed step."""
+        key = (case["id"], "publications")
         if key not in self._cache:
-            out = {}
+            out = []
             for row in sorted(need(case, "commits"), key=lambda r: need(r, "rename_ns")):
-                manifest = self.copied_json(need(row, "manifest_copy"), f"{case['id']} manifest step {row['step']}")
-                out[need(row, "step")] = {**row, "manifest": manifest}
+                step = need(row, "step")
+                manifest = self.copied_json(need(row, "manifest_copy"), f"{case['id']} manifest step {step}")
+                out.append({**row, "manifest": manifest})
             require(out or self.plan(case)["expect_terminal"] != "SUCCEEDED",
                     f"{case['id']}: no checkpoint was committed")
             self._cache[key] = out
         return self._cache[key]
+
+    def commits(self, case):
+        """The final version of each step, for catalog and retention checks."""
+        return {row["step"]: row for row in self.publications(case)}
 
     # numerical reference ---------------------------------------------------
     def reference(self, case):

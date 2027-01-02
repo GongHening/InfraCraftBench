@@ -8,12 +8,13 @@ import threading
 import time
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 APP = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(APP / "bramble"), str(APP / "loader")]
 
 from common import Metrics
-from transfer import BROKEN, Transfer, backoff
+from transfer import BROKEN, RetrySchedule, Transfer, backoff
 
 DATA = b"weights" * 50_000
 CHUNK, OTHER = hashlib.sha256(DATA).hexdigest(), "0" * 64
@@ -44,8 +45,10 @@ class TransferTest(unittest.TestCase):
         self.addCleanup(self.peer.shutdown)
         self.quarantined = []
         url = f"http://127.0.0.1:{self.peer.server_port}/prefix"
+        cache = SimpleNamespace(staging=Path("/nonexistent"), state={}, lock=threading.RLock(),
+                                save=lambda: None, flush=lambda: None)
         self.node = SimpleNamespace(
-            id="n1", cache=SimpleNamespace(staging=Path("/nonexistent")), metrics=Metrics(),
+            id="n1", cache=cache, metrics=Metrics(), retries=RetrySchedule(cache),
             quarantined=lambda peer: False, quarantine=lambda peer, rollouts: self.quarantined.append(peer),
             sources={"n2": url, "origin": url})
         self.transfer = Transfer(self.node, "root")
@@ -80,7 +83,11 @@ class TransferTest(unittest.TestCase):
         self.transfer.request(CHUNK, "n2")
         self.assertNotIn(b"retries", self.node.metrics.render())
         self.peer.answer = 404, 0
-        self.transfer.request(CHUNK, "n2")
+        other = Transfer(self.node, "another-root")
+        self.assertIsNone(other.request(CHUNK, "n2"))
+        self.assertEqual(len(self.peer.requests), 1)
+        with patch("transfer.time.time", return_value=time.time() + 1):
+            self.transfer.request(CHUNK, "n2")
         self.transfer.request(CHUNK, "n2")
         self.assertIn(b'retries_total{node="n1",target="peer"} 1\n', self.node.metrics.render())
 

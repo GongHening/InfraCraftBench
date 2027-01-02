@@ -370,7 +370,7 @@ class Run(unittest.TestCase):
         steps = range(1, 12, 2)
         cases = [dict(c, outcome="collected", job_id=JOB,
                       faults=[dict(c["faults"][0], at_ns=6 * NS + 1, effective=True)],
-                      operations=[dict(op="controller_start", ready=True, settled_ns=8 * NS - 1)],
+                      operations=[dict(op="controller_start", ready=True, at_ns=8 * NS - 2, settled_ns=8 * NS - 1)],
                       commits=[dict(step=s, rename_ns=(s + 1) * NS, manifest_copy=str(s)) for s in steps],
                       events_before_controller_kill=[1], events_after_controller_restart=[1, 2],
                       checkpoint_views=[dict(at_ns=13 * NS, status=200,
@@ -383,6 +383,7 @@ class Run(unittest.TestCase):
             # Use the real schedule and restart predicates on synthetic capture records.
             event = dict(first_seen_ns=8 * NS, event=dict(details=dict(step=7)))
             with patch.multiple(Evidence, attempts=lambda *_: [dict(processes=[])], events_of=lambda *_: [],
+                                audit=lambda *_: [dict(at_ns=7 * NS, event="step_end")], jsonl=lambda *_: [],
                                 final_events=lambda *_: [1, 2], observed_events=lambda *_: [event],
                                 copied_json=lambda *_: dict(attempt_id="a"),
                                 completed_steps=lambda *_: {("a", s): s * NS for s in steps}), \

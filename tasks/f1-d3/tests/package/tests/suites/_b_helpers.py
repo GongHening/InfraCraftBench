@@ -357,7 +357,7 @@ def snapshot(ctx, acknowledged=0, name="snapshot", observation_s=120):
 
 
 def load_args(ctx, name, workload, *, rate=None, window=None, warmup=None,
-              no_load=False, slo=None, seed=None, fill=False):
+              no_load=False, slo=None, seed=None, fill=False, verify_keys=False, load_versions=None):
     out = Path(ctx.out) / f"{name}.json"
     args = ["idload", "fill" if fill else "run", "--kvp", ctx.kvp_json(),
             "--endpoints", ctx.endpoints_file(), "--workload", ctx.workload(workload),
@@ -367,6 +367,10 @@ def load_args(ctx, name, workload, *, rate=None, window=None, warmup=None,
             args += [option, str(value)]
     if no_load:
         args.append("--no-load-phase")
+    if verify_keys:
+        args.append("--verify-keys")
+    if load_versions is not None:
+        args += ["--load-versions", str(load_versions)]
     return args
 
 

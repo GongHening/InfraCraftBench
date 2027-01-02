@@ -11,7 +11,7 @@ import tempfile
 import threading
 import time
 
-_CALLBACK = C.CFUNCTYPE(C.c_int, C.c_int, C.c_uint, C.c_char_p, C.c_char_p, C.c_char_p, C.c_long)
+_CALLBACK = C.CFUNCTYPE(C.c_int, C.c_int, C.c_uint, C.c_char_p, C.c_char_p, C.c_char_p, C.c_long, C.c_int64)
 
 
 # Run as the actual controller UID before starting any submission process.
@@ -92,13 +92,15 @@ class Device:
         self.claims = claims or Claims()
         self.rows = []
         self.pending = []
+        self.prior_readers = ()
         self.lock = threading.Lock()
 
-    def configure(self, rules):
+    def configure(self, rules, prior_readers=()):
         with self.lock:
             self.pending = list(rules)
+            self.prior_readers = prior_readers
 
-    def observe(self, op, path, other, size, pid, uid):
+    def observe(self, op, path, other, size, pid, uid, offset=None):
         def emit(action, value, **detail):
             now = time.monotonic_ns()
             self.rows.append({**dict(ts=now, observed_ns=now, op=action, size=value, path=path,
@@ -109,11 +111,13 @@ class Device:
             return 0
         phase, subject = op.removeprefix("before-"), path
         if phase == op:
-            emit(op, size)
+            emit(op, size, **({"offset": offset} if op == "write" else {}))
             if op not in ("write", "rename"):
                 return 0
             phase, subject = ("written", path) if op == "write" else ("renamed", other)
         with self.lock:
+            if phase == "read" and pid in self.prior_readers:
+                return 0
             rule = next((r for r in self.pending if r.phase == phase and re.fullmatch(r.path, subject)), None)
             if rule is None:
                 return 0
@@ -170,7 +174,7 @@ class CheckpointFS:
         if self.lib.checkpoint_loop(self.handle):
             self.failures.append("checkpoint filesystem loop failed")
 
-    def observe(self, tid, uid, op, path, other, size):
+    def observe(self, tid, uid, op, path, other, size, offset):
         # The kernel supplies the requesting thread, including for non-libc I/O.
         # Resolve its thread group for comparison with the rank audit connection.
         try:
@@ -182,7 +186,7 @@ class CheckpointFS:
             pid = int((proc / "status").read_text().split("Tgid:", 1)[1].split()[0])
             return self.devices[node].observe(op.decode(), "/shared" + os.fsdecode(path),
                                               "/shared" + os.fsdecode(other) if other else "",
-                                              size, pid, uid)
+                                              size, pid, uid, offset)
         except Exception as exc:
             if not Path("/proc", str(tid)).exists():
                 return -errno.EIO  # the requesting thread was killed, nobody receives this result

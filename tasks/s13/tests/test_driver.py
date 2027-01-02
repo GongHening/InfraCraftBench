@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import socket
 import subprocess
 import sys
 import tempfile
@@ -48,6 +49,20 @@ class ResultTests(unittest.TestCase):
             self.assertEqual(DRIVER["main"](), 3)
         self.assertFalse((self.out / "o/result.json").exists())
         self.assertEqual(messages.getvalue().splitlines()[-1], "S13 host check failed: no avx2")
+
+    def test_device_salt_depends_on_pair_plan_and_seed_only(self):
+        salt = DRIVER["device_salt"]
+        with patch.dict(os.environ, ICB_PAIR_SEED="a" * 64, ICB_PAIR_SIDE="submission"):
+            sample = salt("canary-rollback", 1)
+            self.assertEqual(len(sample), 16)
+            os.environ["ICB_PAIR_SIDE"] = "reference"
+            self.assertEqual(sample, salt("canary-rollback", 1))
+            self.assertNotEqual(sample, salt("full-rollout-slow", 1))
+            self.assertNotEqual(sample, salt("canary-rollback", 2))
+            os.environ["ICB_PAIR_SEED"] = "b" * 64
+            self.assertNotEqual(sample, salt("canary-rollback", 1))
+            del os.environ["ICB_PAIR_SEED"]
+            self.assertNotEqual(salt("canary-rollback", 1), salt("canary-rollback", 1))
 
     def test_fallback_keeps_the_offline_results(self):
         self.assertEqual(DRIVER["fallback"](self.out, "scoring stopped"), 2)
@@ -161,9 +176,9 @@ ANSWER = 'print(json.dumps({"id": command["id"], "sdk_result": {"result": "ok"}}
 
 
 class AdapterTests(unittest.TestCase):
-    def run_load(self, submit):
+    def run_load(self, submit, abort=None):
         Local.program = LOAD.replace("SUBMIT", submit)
-        rows = [dict(id=str(i), key="k", request_id="r", session="s", scheduled_ms=0, abort_after_events=None,
+        rows = [dict(id=str(i), key="k", request_id="r", session="s", scheduled_ms=0, abort_after_events=abort,
                      sdk_result=None, body=dict(model="m", seed=1)) for i in range(3)]
         with tempfile.TemporaryDirectory() as directory, \
                 patch.dict(sys.modules, cb_sandbox=types.SimpleNamespace(Processes=Local)), \
@@ -177,6 +192,11 @@ class AdapterTests(unittest.TestCase):
 
     def test_compliant_adapter(self):
         self.assertEqual(self.run_load(ANSWER), ([True] * 3, None))
+
+    def test_cancelled_load_requires_cancellation_result(self):
+        reply = ANSWER.replace('"ok"', '"error", "code": "cancelled"')
+        self.assertEqual(self.run_load(reply, 4), ([True] * 3, None))
+        self.assertIn("did not report cancellation", self.run_load(ANSWER, 4)[1])
 
     def test_lost_calls_are_reported_and_do_not_stop_the_trial(self):
         for name, submit, answered, expected in (
@@ -199,6 +219,59 @@ class AdapterTests(unittest.TestCase):
             self.assertIsNone(capture.document(raw))
         self.assertEqual(capture.document(b'[{"a": 1}]'), [{"a": 1}])
         self.assertIsNone(capture.mapping(b"[]"))
+
+
+class StreamTests(unittest.TestCase):
+    def test_first_role_and_cancellation_across_read_boundaries(self):
+        role = b'data: {"choices":[{"delta":{"role":"assistant"}}],"halyard":{}}\r\n\r\n'
+        token = b'data: {"choices":[{"delta":{"content":""}}]}\n\n'
+        prefix = role + token * 4
+        full = prefix + token + b'data: [DONE]\n\n'
+        for size in (1, 13, len(role), len(prefix), len(full)):
+            tap = capture.StreamTap(4)
+            observed = b""
+            for i in range(0, len(full), size):
+                chunk, stopped = tap.forward(full[i:i+size])
+                observed += chunk
+                self.assertEqual(tap.begun, len(observed) >= len(role))
+                if stopped:
+                    break
+            self.assertTrue(stopped)
+            self.assertEqual(observed, prefix)
+        tap = capture.StreamTap(7)
+        self.assertEqual(tap.forward(full), (full, False))
+        tap = capture.StreamTap(None)
+        tap.forward(token + role)
+        self.assertFalse(tap.begun)
+
+    def test_client_close_requires_peer_eof(self):
+        ingress, sdk = socket.socketpair()
+        with ingress, sdk:
+            self.assertFalse(capture.client_closed(ingress, 0))
+            sdk.shutdown(socket.SHUT_WR)
+            self.assertTrue(capture.client_closed(ingress, 1))
+
+    def test_early_stop_shortens_only_the_affected_probe(self):
+        collector = trial.Trial.__new__(trial.Trial)
+        collector.plan = "canary-rollback"
+        leaving = trial.LEAVING
+        target = trial.WORKLOAD.DRAIN_TOKENS
+
+        def oracle(calls, only_release=None):
+            for call in calls:
+                length = call["length"] if only_release is None else (1 if call["body"]["seed"] == 1 else target)
+                call["oracle"][leaving] = dict(release=leaving, token_ids=list(range(length)))
+
+        collector.oracle = oracle
+        calls = [dict(id=str(i), phase="billing-retry", abort_after_events=12, length=n)
+                 for i, n in enumerate((1, 7, 12, 22))]
+        collector.prepare_cancellations(calls)
+        self.assertEqual([c["abort_after_events"] for c in calls], [1, 6, 11, 12])
+        calls = [dict(id=str(i), phase="rec-transition", body=dict(seed=1, max_tokens=n))
+                 for i, n in enumerate((32, target))]
+        collector.prepare_drains(calls)
+        self.assertNotIn("drain_variant", calls[0])
+        self.assertEqual((calls[1]["body"]["seed"], calls[1]["drain_variant"]), (2, 1))
 
 
 class BillingRecoveryTests(unittest.TestCase):

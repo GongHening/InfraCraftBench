@@ -140,7 +140,7 @@
     "id": "REQ-S18-CKP-001",
     "level": "MUST",
     "section": "5.3",
-    "text": "Every due checkpoint (each step s with (s+1) mod interval_steps = 0, the final step, and every stop/resize step) MUST be committed in osprey-ckpt-v2 by default or osprey-ckpt-v3 for xor-v1: zero-padded step directory, one shard file per rank of the saving attempt with the packed 128-byte header and valid CRC-32C, per-block SHA-256 index matching the data, float32 little-endian sections, and manifest and job-state documents valid against their schemas.",
+    "text": "Every due checkpoint (each step s with (s+1) mod interval_steps = 0, the final step, and every stop/resize step) MUST be committed in osprey-ckpt-v2 by default or osprey-ckpt-v3 for xor-v1: zero-padded step directory, one shard file per rank of the saving attempt with the packed 128-byte header and valid CRC-32C, per-block SHA-256 index matching the data, float32 little-endian sections, and manifest and job-state documents valid against their schemas. REQ-S18-RSH-004 permits abandoning an in-flight periodic save without a manifest when a later step is committed for the resize.",
     "checks": [
       "S18-CKP-001"
     ],

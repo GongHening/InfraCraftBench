@@ -6,12 +6,52 @@ import os
 import pathlib
 import socket
 import sys
+import threading
 import time
+import weakref
 
 CHECKPOINT_ROOT = "/shared/ckpt/"
 
 
+def transport_identity(dist, operation, args, kwargs):
+    """Read the arguments following tensor in send, isend and recv."""
+    field = "src" if operation == "recv" else "dst"
+    peer = kwargs.get(field, args[0] if args else None)
+    group = kwargs.get("group", args[1] if len(args) > 1 else None)
+    tag = kwargs.get("tag", args[2] if len(args) > 2 else 0)
+    relative = kwargs.get("group_" + field)
+    if peer is None and relative is not None:
+        peer = relative if group is None else dist.get_global_rank(group, relative)
+    return peer, getattr(group if group is not None else dist.group.WORLD, "group_name", None), tag
+
+
+def observe_model(torch, stage_class, current, report):
+    """Observe model work on the same FIFO as the stage's audit boundaries."""
+    forward = stage_class.forward
+    watched = weakref.WeakSet()
+
+    @functools.wraps(forward)
+    def observed(stage, value, *args, **kwargs):
+        if stage.training:
+            rank = stage.index
+            if stage not in watched:
+                # This gradient is computed near the end of backward in both
+                # checkpoint modes. No activation or gradient is retained.
+                weight = stage.blocks[str(rank)].norm1.weight
+                if weight.requires_grad:
+                    weight.register_hook(lambda grad: report("model_backward", rank=rank, **current))
+                    watched.add(stage)
+            # Non-reentrant checkpointing can stop a replay before forward
+            # returns. Its entry still precedes the parameter gradient above.
+            report("model_forward", rank=rank, rows=value.shape[0], grad_enabled=torch.is_grad_enabled(),
+                   seed=torch.initial_seed(), **current)
+        return forward(stage, value, *args, **kwargs)
+
+    stage_class.forward = observed
+
+
 def install():
+    import torch
     import torch.distributed as dist
     import safetensors.torch as safetensors
 
@@ -53,6 +93,7 @@ def install():
         def wrapper(*args, **kwargs):
             # A real network partition can fence a stage inside rendezvous.
             record_imports()
+            report("group_begin", rendezvous_id=kwargs["init_method"])
             result = function(*args, **kwargs)
             record_imports()
             state["group"] = kwargs["init_method"]
@@ -65,8 +106,7 @@ def install():
     def transport(operation, function):
         @functools.wraps(function)
         def wrapper(tensor, *args, **kwargs):
-            field = "src" if operation == "recv" else "dst"
-            peer = kwargs.get(field, args[0] if args else None)
+            peer, group_name, tag = transport_identity(dist, operation, args, kwargs)
             rule = control()
             if peer is not None and sorted((rank, peer)) == rule.get("link"):
                 if rule.get("delay") and operation != "recv":
@@ -74,15 +114,18 @@ def install():
                     time.sleep(rule["delay"])
                     report("link_delayed", peer=peer, duration_ns=time.monotonic_ns() - start)
             size = tensor.numel() * tensor.element_size()
-            meta = {"dtype": str(tensor.dtype), "shape": list(tensor.shape)}
+            meta = {"dtype": str(tensor.dtype), "shape": list(tensor.shape), "tag": tag,
+                    "rendezvous_id": state["group"], "group_name": group_name}
             if local:
-                meta.update(rendezvous_id=state["group"], contiguous=tensor.is_contiguous())
+                meta.update(contiguous=tensor.is_contiguous())
             if operation != "recv":
                 report("send", peer=peer, bytes=size, **meta)
+            else:
+                report("recv_begin", peer=peer, tag=tag, rendezvous_id=state["group"])
             started = time.monotonic_ns()
             result = function(tensor, *args, **kwargs)
             if operation == "recv":
-                report("recv", peer=peer, bytes=size, started_ns=started, **meta)
+                report("recv", peer=result if peer is None else peer, bytes=size, started_ns=started, **meta)
             return result
         return wrapper
 
@@ -160,14 +203,26 @@ def install():
 
     safetensors.load_file = load_file
     sys.addaudithook(opened)
-    # The audit collector runs independently of the telemetry reader. Mirror
-    # only training boundaries on the same FIFO as Gloo sends and receives.
-    # The evaluator checks these against the unmodified audit records by seq.
+    # The audit collector runs independently of the telemetry reader. Bind
+    # transfers and computations to the unmodified audit records by sequence.
     from heron_workload.audit import Audit
+    from heron_workload.model import Stage
+    current = {}
+    compute = {}
+    observe_model(torch, Stage, current, report)
     emit = Audit.emit
 
     @functools.wraps(emit)
     def observed_emit(client, event, **payload):
+        if event in ("fwd_begin", "bwd_begin"):
+            current.update(event=event, step=payload["step"], mb=payload["mb"], seq=client.sequence)
+            compute.update(started_ns=time.monotonic_ns(), thread=threading.get_ident(), cpu=time.thread_time_ns())
+        elif event in ("fwd_end", "bwd_end"):
+            if compute.get("thread") == threading.get_ident():
+                report("compute_span", started_ns=compute["started_ns"], cpu_ns=time.thread_time_ns() - compute["cpu"],
+                       **current)
+            current.clear()
+            compute.clear()
         if event == "step_end" or (event == "fwd_begin" and payload.get("mb") == 0):
             report("audit_boundary", event=event, step=payload["step"], seq=client.sequence)
         return emit(client, event, **payload)

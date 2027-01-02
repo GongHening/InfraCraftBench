@@ -115,7 +115,7 @@ func (a *Internal) AdmitPlacement(req PlacementRequest, out *PlacementReply) err
 					remaining = append(remaining, candidate.ID)
 				}
 			}
-			if node.State != "active" || len(remaining) < 3 || !s.zones(remaining) {
+			if node.State != "active" || !s.retirementFeasible(remaining, len(table.Shards)) {
 				*out = placementFailure(http.StatusConflict, "retirement would violate placement")
 				return nil
 			}

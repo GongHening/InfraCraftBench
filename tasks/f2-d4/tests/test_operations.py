@@ -52,11 +52,13 @@ def fault_context(*devices):
 
 
 class IdleDeviceFaultTests(unittest.TestCase):
-    def burst(self, effect_ns, status=200):
+    def burst(self, effect_ns, status=200, *, proof=None, epoch=2):
         events = []
         device = Mock(node='n1')
-        device.inject.side_effect = lambda kind: events.append('inject') or {'id': 42}
-        device.fault_effect.return_value = {'first_effect_ns': effect_ns, 'applied_ns': 100, 'ended_ns': 999}
+        device.inject.side_effect = lambda kind: events.append('inject') or {'id': 42, 'applied_ns': 100}
+        device.stats.side_effect = [{'epoch': 1}, {'epoch': epoch, 'state': 'DEVICE_STATE_READY'}]
+        device.fault_effect.return_value = {'first_effect_ns': effect_ns, 'applied_ns': 100, 'ended_ns': 999,
+                                            **(proof or {})}
         ctx = fault_context(device)
 
         def send(body, **options):
@@ -81,6 +83,22 @@ class IdleDeviceFaultTests(unittest.TestCase):
     def test_missing_device_effect_is_still_an_error(self):
         with self.assertRaisesRegex(operations.InfraError, 'did not affect'):
             self.burst(0)
+
+    def test_idle_fault_can_be_detected_by_polling_and_reset(self):
+        proof = dict(id=42, kind='FAULT_DEVICE_ERROR', phase='FAULT_ENDED', ended_by='FAULT_END_RESET')
+        events, ctx = self.burst(0, proof=proof)
+        self.assertEqual(events, ['prepare', 'inject'] + ['send'] * 24)
+        self.assertEqual(ctx.verify.call_count, 24)
+        self.assertEqual(ctx.faults, [[100, 999]])
+        ctx.note.assert_any_call('fault_reset', {'previous_epoch': 1, 'epoch': 2})
+        with self.assertRaises(operations.TestFailure):
+            self.burst(0, 503, proof=proof)
+        with self.assertRaises(operations.InfraError):
+            self.burst(0, proof=proof, epoch=1)
+        for wrong in ({'id': 43}, {'kind': 'FAULT_SLOW'}, {'ended_ns': 99}, {'applied_ns': 0},
+                      {'ended_by': 'FAULT_END_CLEARED'}):
+            with self.subTest(wrong=wrong), self.assertRaises(operations.InfraError):
+                self.burst(0, proof={**proof, **wrong})
 
     def test_new_requests_have_no_grace_period(self):
         for status in (500, 503):
@@ -131,14 +149,33 @@ class RepeatedDeviceFaultTests(unittest.TestCase):
     def test_spacing_starts_only_after_reset_and_load(self):
         device = Mock()
         device.fault_effect.side_effect = [{'ended_ns': 0}, {'ended_ns': 21}, {'ended_ns': 21}]
-        device.rpc.side_effect = [{'item': []}, {'item': [{'release': 'm', 'state': 'LOADED_LOADED'}]}]
+        device.rpc.side_effect = [{'item': []}, {'item': [{'release': 'm', 'state': 'LOADED_LOADED',
+                                                           't_load_end_ns': 32}]}]
         ctx = fault_context(device)
         ctx.faults.append([10, None])
-        with patch.object(operations.time, 'sleep') as sleep:
+        with patch.object(operations.time, 'sleep') as sleep, patch.object(operations, 'wait_until_ns') as wait, \
+                patch.object(operations.replicas, 'check_rejoined') as rejoin:
             operations.wait_between_faults(ctx, device, {'id': 1})
-        self.assertEqual([x.args[0] for x in sleep.call_args_list], [.25, .25, 60])
-        self.assertEqual(ctx.faults, [[10, 21]])
+        self.assertEqual([x.args[0] for x in sleep.call_args_list], [.25, .25])
+        self.assertEqual(ctx.faults, [[10, 32]])
+        rejoin.assert_called_once_with(ctx, 32)
+        wait.assert_called_once_with(32 + 60 * operations.SECOND)
         ctx.chat.assert_called_once()
+
+    def test_retained_model_rejoins_from_reset_and_must_take_mix_work(self):
+        device = Mock()
+        device.fault_effect.return_value = {'ended_ns': 90}
+        device.rpc.return_value = {'item': [{'release': 'm', 'state': 'LOADED_LOADED', 't_load_end_ns': 5}]}
+        ctx = fault_context(device)
+        ctx.faults.append([10, None])
+        ctx.charged.return_value = [0, 50, 50]
+        with patch.object(operations.replicas, 'wait_until') as wait, \
+                patch.object(operations.replicas, 'closed', return_value=[wire.Response(tag='mixed')]) as run, \
+                patch.object(operations, 'wait_until_ns'), self.assertRaisesRegex(operations.TestFailure, '10%'):
+            operations.wait_between_faults(ctx, device, {'id': 1})
+        wait.assert_called_once_with(90 + 30 * operations.SECOND)
+        run.assert_called_once_with(ctx, 'MIX', 12, 6, full_window=True)
+        ctx.charged.assert_called_once_with(['mixed'])
 
 
 class ContinuityTests(unittest.TestCase):

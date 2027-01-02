@@ -4,7 +4,8 @@ from __future__ import annotations
 import json
 
 from common import NS, REGIONS, REUNITED_S, coverage, decimal, need, other, require, rows
-from dr import STATE_ORDER, mutations, normalize_conflict, planned_outcome, switchover_record
+from dr import (STATE_ORDER, mutations, normalize_conflict, planned_outcome, readback_index, require_put,
+                require_readback, switchover_record)
 from ledger import feasible_completions, quiescent_reads, units
 from platform_checks import validate
 from serving import final_record, served
@@ -32,11 +33,13 @@ def refusal(e, c, record, code, what):
 def require_kept(e, c, snapshot, acknowledged, region):
     """Each of these acknowledged objects is in the snapshot with its content and version. Returns how many."""
     objects, count = e.objects(snapshot), 0
+    reads = readback_index(snapshot)
     for write, ack in acknowledged:
         entry = objects.get((write["tenant"], write["namespace"], write["key"]), {})
         version = (e.json_body(c, ack) or {}).get("version_id")
         require((entry.get("sha256"), entry.get("version_id")) == (write["sha256"], version),
                 "acknowledged %s is missing or changed in %s" % (write["key"], region))
+        require_put(e, c, snapshot, reads, write, version)
         count += 1
     return count
 
@@ -143,13 +146,15 @@ def kills_during(e, c, attempts):
 
 def acknowledged_state(e, c, answers):
     """What acknowledged mutations leave: {key: (version_id, sha256)}, {version number: record}, alias record."""
-    objects, versions, alias = {}, {}, None
+    objects, versions, alias, deleted = {}, {}, None, set()
     for operation, answer in answers:
         body, kind = e.json_body(c, answer) or {}, operation["kind"]
         if kind == "put":
             objects[operation["key"]] = body.get("version_id"), operation["sha256"]
+            deleted.discard(operation["key"])
         elif kind == "delete":
             version, _ = objects.pop(operation["key"])
+            deleted.add(operation["key"])
             require(body.get("deleted_version_id") == version,
                     "DELETE of %s names another version than the acknowledged one" % operation["key"])
         elif kind == "version":
@@ -159,12 +164,12 @@ def acknowledged_state(e, c, answers):
             require(alias is None or decimal(body.get("seq")) == decimal(alias["seq"]) + 1,
                     "an acknowledged alias update was lost or applied twice: seq %s" % body.get("seq"))
             alias = body
-    return objects, versions, alias
+    return objects, versions, alias, deleted
 
 
 def require_state(e, c, read, state):
     """A region shows exactly what the acknowledged mutations leave."""
-    objects, versions, alias = state
+    objects, versions, alias, deleted = state
     region = read["region"]
     pages = [e.json_body(c, e.http(c, identity)) or {} for identity in rows(read, "object_http_ids")]
     entries = [(item["key"], (item["version_id"], item["sha256"])) for page in pages for item in page["objects"]]
@@ -175,6 +180,10 @@ def require_state(e, c, read, state):
         len(lost), region, sorted(lost)[:1]))
     require(not extra, "%s has %d objects that no acknowledged mutation left, e.g. %s" % (
         region, len(extra), sorted(extra)[:1]))
+    reads = readback_index(read)
+    for key in objects.keys() | deleted:
+        version, digest = objects.get(key, (None, None))
+        require_readback(e, c, read, reads, ("alpha", read["namespace"], key), version, digest)
     found = (e.json_body(c, e.http(c, read["versions_http_id"])) or {}).get("versions", [])
     listed_versions = {row.get("version"): row for row in found}
     require(len(found) == len(versions) and listed_versions == versions,
@@ -275,7 +284,11 @@ def crash_billing(e, c):
             require(tokens == (prompt + billed[2], 0),
                     "the quota in %s has %d tokens used and %d reserved, %d were charged" % (
                         region, *tokens, prompt + billed[2]))
-    return {"units": count, "repeated_attempts": len(attempts) - len(asked)}
+    # The device does not report whether the platform received the last sample
+    # before a kill. Retain distinct executions independently of the charge count.
+    repeated = sum(len(u["completed_regions"]) - len(set(u["completed_regions"])) for u in charges)
+    return {"units": count, "repeated_attempts": len(attempts) - len(asked),
+            "extra_complete_same_region_sequences": repeated}
 
 
 def listed_conflicts(e, c, record):

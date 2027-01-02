@@ -1,4 +1,5 @@
 """Offline regressions for paired F1 measurements, without a server or a load process."""
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -49,7 +50,9 @@ def load(limit=4.7):
             "measured": 2000, "rate": 24000, "connections": 64, "warmup_s": 60,
             "window_s": 60, "load_phase_s": 3, "broken_connections": 0,
             "loader_ok": True, "loader_problems": [], "seed": Context.seed,
-            "put_witness_key": "k000000000000123", "put_witness_version": 4}
+            "put_witness_key": "k000000000000123", "put_witness_version": 4,
+            "key_errors": 0, "verified_keys": [{"key": "k000000000000147", "version": 4,
+                                                "sha256": hashlib.sha256(b"x" * 1024).hexdigest()}]}
 
 
 class BoundTest(unittest.TestCase):
@@ -99,11 +102,12 @@ class WorkloadTest(unittest.TestCase):
                 (b2_slo.idle_slowloris if idle else b2_slo.baseline)(ctx)
                 args = run.call_args.args[1]
                 self.assertNotIn("--no-load-phase", args)
+                self.assertIn("--verify-keys", args)
                 for flag, key in (("--rate", "rate"), ("--window", "window_s"),
                                   ("--warmup", "warmup_s"), ("--seed", "seed")):
                     self.assertEqual(args[args.index(flag) + 1], str(data[key]))
                 self.assertEqual(c.scan.call_count, 3)
-                c.get.assert_called_with(data["put_witness_key"].encode())
+                c.get.assert_any_call(data["put_witness_key"].encode())
                 if idle:
                     injection.check.assert_called_once()
             return ctx.notes
@@ -142,7 +146,7 @@ class WorkloadTest(unittest.TestCase):
             data["classes"][op]["statuses"] = {"OK": 999, "NOT_FOUND": 1}
             with self.subTest(op=op), self.assertRaisesRegex(TestFailure, "preloaded"):
                 self.run_load(data)
-        with self.assertRaisesRegex(TestFailure, "not visible"):
+        with self.assertRaisesRegex(TestFailure, "last write"):
             self.run_load(load(), stored_version=3)
         with self.assertRaises(Inconclusive):
             self.run_load(dict(load(), loader_ok=False))
@@ -150,6 +154,16 @@ class WorkloadTest(unittest.TestCase):
                        {"load_phase_s": 0}, {"seed": 99}, {"put_witness_key": None}):
             with self.subTest(change=change), self.assertRaises(TestFailure):
                 self.run_load(dict(load(), **change))
+
+    def test_wrong_key_or_version_during_load_and_afterwards(self):
+        for idle, limit in ((False, 4.7), (True, 9.4)):
+            data = load(limit)
+            witness = data["verified_keys"][0]
+            for change in ({"key_errors": 1}, {"key_errors": None}, {"verified_keys": []},
+                           {"verified_keys": [dict(witness, version=3)]},
+                           {"verified_keys": [dict(witness, sha256=hashlib.sha256(b"y" * 1024).hexdigest())]}):
+                with self.subTest(idle=idle, change=change), self.assertRaises(TestFailure):
+                    self.run_load(dict(data, **change), idle)
 
     def test_plan_does_not_depend_on_observed_latency_or_write_order(self):
         before = self.run_load(load())

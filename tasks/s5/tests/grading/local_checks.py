@@ -443,10 +443,10 @@ def migrate_and_wait(ctx, object_id, timeout_s=180):
     return view, seen
 
 
-def require_synced(dep, object_id):
-    """Acknowledged containers were fsynced (container-format.md section 1)."""
+def check_allocation(dep, object_id):
+    """Delayed allocation contradicts a successful fsync. Allocation alone cannot prove one."""
     waiting = [unallocated(r["path"]) for r in dep.scan({object_id}) if r.get("valid")]
-    require(True not in waiting, f"{waiting.count(True)} acknowledged containers of object {object_id} were never fsynced")
+    require(True not in waiting, f"{waiting.count(True)} acknowledged containers of object {object_id} await allocation")
     return waiting.count(False)
 
 
@@ -455,6 +455,30 @@ def ensure_running(ctx):
 
 
 # -- checks -------------------------------------------------------------------------------
+def verify_overwrite(cluster, key, original, old_bytes, replacement):
+    """A rejected manifest must leave the old version current and the new upload open."""
+    plan = cluster.begin(key, len(replacement), client.token()).json()
+    sums = cluster.store_chunks(plan, replacement)
+    require(len(sums) == len(original["sums"]) and sums != original["sums"], "need a different, same-length manifest")
+    refused = cluster.commit(plan["upload_id"], original["sums"], expect=None)
+    error = refused.json()
+    require(refused.status == 409 and error.get("code") == "UPLOAD_INCOMPLETE"
+            and error.get("definite") is True and error.get("retryable") is False,
+            f"wrong chunk checksums must be refused with UPLOAD_INCOMPLETE, got HTTP {refused.status}")
+    previous = cluster.view(key).json()
+    require(previous["object_id"] == str(original["object_id"]) and previous["version"] == str(original["version"])
+            and cluster.read_range(previous, 0, len(old_bytes)) == old_bytes, "bad manifest superseded the live version")
+    committed = cluster.commit(plan["upload_id"], sums).json()
+    again = cluster.commit(plan["upload_id"], sums).json()
+    current = cluster.view(key).json()
+    require(committed == again and current["version"] == committed["version"]
+            and int(current["version"]) > int(original["version"])
+            and current["object_id"] == committed["object_id"] == plan["object_id"] != previous["object_id"]
+            and cluster.read_range(current, 0, len(replacement)) == replacement,
+            "corrected commit or its retry did not publish exactly one new version")
+    return int(current["object_id"])
+
+
 def regression(ctx):
     dep, cluster, seed = ctx.dep, ctx.cluster, ctx.seed
     prefix = f"reg/{seed}/"
@@ -478,6 +502,10 @@ def regression(ctx):
                 "repeated upload begin is not idempotent or lacks committed/version")
         commit = cluster.meta("POST", f"/v1/uploads/{result['upload_id']}/commit", {"chunks": result["sums"]}).json()
         require(str(commit["version"]) == str(result["version"]), "retried commit created a new version")
+    key = prefix + "a b+c"
+    original, previous = results[key]
+    replacement = bytes([previous[0] ^ 1]) + previous[1:]
+    dep.ledger[key] = (verify_overwrite(cluster, key, original, previous, replacement), len(replacement))
     multi = prefix + "multi"
     view = cluster.view(multi).json()
     data = results[multi][1]
@@ -569,9 +597,9 @@ def codec_format(ctx):
     for name, size in sizes.items():
         result, data = ctx.put(prefix + name, size)
         object_id = result["object_id"]
-        synced = require_synced(ctx.dep, object_id)
+        allocated = check_allocation(ctx.dep, object_id)
         view, seen = migrate_and_wait(ctx, object_id)
-        synced += require_synced(ctx.dep, object_id)
+        allocated += check_allocation(ctx.dep, object_id)
         check_view(view, size)
         check_stripe_layout(view)
         require(all(not c["replicas"] for c in view["chunks"]), "REPLICAS_RECLAIMED view still lists replicas")
@@ -579,7 +607,7 @@ def codec_format(ctx):
         wait_no_containers(ctx.dep, object_id, "r", 60)
         require(ctx.cluster.read_range(view, 0, size) == data, "object bytes differ after migration")
         detail[name] = {"object_id": str(object_id), "states": seen, "stripes": len(view["stripes"]),
-                        "synced_containers": synced}
+                        "allocated_containers": allocated}
     return detail
 
 

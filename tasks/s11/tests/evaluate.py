@@ -280,11 +280,16 @@ def collect_plans(args, app, config, config_path, infra):
     import paced_observe
 
     directory = args.out / "evidence"
+    private = args.scratch / "grading/pair-seed"
+    pair = private.read_bytes() if private.exists() else secrets.token_bytes(32)
+    private.unlink(missing_ok=True)
     for plan in evidence.PLANS:
         collector = paced_observe if plan == "mixed" else observe
         for seed in evidence.SEEDS:
             run_id = f"{plan}-{seed}"
-            native_arm(collector.measure, SimpleNamespace(app=app, config=config_path, out=directory, plan=plan, seed=seed),
+            salt = hashlib.sha256(f"S11:{plan}:{seed}:".encode() + pair).digest()[:16]
+            native_arm(collector.measure, SimpleNamespace(app=app, config=config_path, out=directory,
+                                                         plan=plan, seed=seed, salt=salt),
                        directory, run_id, directory / "runs" / f"{run_id}.json", infra)
     pacing = attempt(infra, "pacing", pacing_receipts, args.out, *config["client_cpus"]) or []
     dump(args.out / "pacing-observations.json", pacing)

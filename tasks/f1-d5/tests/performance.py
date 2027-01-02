@@ -1,6 +1,7 @@
 """Deterministic scaled D5 workloads and same-host calibration."""
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
+import random
 import json
 import os
 from pathlib import Path
@@ -64,7 +65,7 @@ def plans_for(descriptor, scenario, seed):
 
     # At seed 17, B needs 13 windows for 106 PUTs. A and its variants need two.
     # The single warmup is never pooled into a measured percentile.
-    return [plan(WARMUP_S, seed + 101)] + [
+    return [plan(WARMUP_S, seed if scenario == "W" else seed + 101)] + [
         plan(WINDOW_S, seed if scenario == "W" else seed + i) for i in range(WINDOWS[scenario])]
 
 
@@ -75,7 +76,7 @@ def workload_digest(scenario, descriptor, plans):
                 "target": "leader" if scenario == "B" else "router",
                 "value_generator": "tagged-overwrites-v1"}
     if scenario == "W":
-        workload["key_sequence"] = "rank=(client+iteration)%key_count"
+        workload["key_sequence"] = "continuous-client-zipf-v1"
     if scenario == "idle":
         workload.update(idle_connections=24, partial_greetings=2)
     if scenario in ("snapshot", "disk_bound"):
@@ -111,37 +112,80 @@ def check_arrivals(rows, plan, start_ns):
         require(all(indices), "closed-loop client sent no requests")
 
 
+def perform(connection, item, descriptor, prefix, window):
+    operation = item["op"]
+    suffix = dec(item["key"])
+    key = prefix + suffix
+    fields = {"Key": key}
+    row = dict(item)
+    if operation == "PUT":
+        value = value_for(suffix, window, item["id"], item["value_bytes"])
+        fields["Value"] = value
+        row["value_sha256"] = hashlib.sha256(value).hexdigest()
+    if operation == "SCAN":
+        fields = {"Start": key, "End": prefix + b"\xff", "Limit": descriptor["scan_limit"], "Cursor": b""}
+    row["start_ns"] = time.monotonic_ns()
+    try:
+        response = connection.call(operation, fields)
+    except (OSError, ValueError) as error:
+        row.update(end_ns=time.monotonic_ns(), status="transport_error", exception=repr(error))
+    else:
+        row.update(end_ns=time.monotonic_ns(), status=response.status)
+        require(response.message == operation, "workload response has the wrong opcode")
+        if response.ok and operation in ("GET", "PUT"):
+            row["version"] = response["Version"]
+            if operation == "GET":
+                row["value_sha256"] = hashlib.sha256(response["Value"]).hexdigest()
+    return row
+
+
+def closed_keys(descriptor, seed, client):
+    """A continuous, independent Zipf stream per connection, including warm-up."""
+    rng = random.Random(f"{seed}/{client}")
+    keys = [enc(b"kvload00" + rank.to_bytes(8, "big")) for rank in range(descriptor["key_count"])]
+    weights = [(rank + 1) ** -descriptor["zipf_theta"] for rank in range(len(keys))]
+    while True:
+        yield from rng.choices(keys, weights=weights, k=256)
+
+
+def run_closed_windows(probe, descriptor, plans, prefix, endpoint, timing):
+    """Classify by dispatch time. A late reply never delays the next window boundary."""
+    runs = [[] for plan in plans]
+
+    def begin():
+        start = time.monotonic_ns()
+        for plan in plans:
+            end = start + plan["seconds"] * 1_000_000_000
+            timing.append({"seed": plan["seed"], "start_ns": start, "end_ns": end})
+            start = end
+
+    ready = threading.Barrier(CLIENTS, action=begin, timeout=10)
+
+    def serve(client):
+        keys = closed_keys(descriptor, plans[0]["seed"], client)
+        with probe.conn(endpoint) as conn:
+            ready.wait()
+            for window, bounds in enumerate(timing):
+                index = 0
+                while (now := time.monotonic_ns()) < bounds["end_ns"]:
+                    item = {"id": f"{client}-{index}", "client": client, "key": next(keys),
+                            "op": "PUT", "scheduled_ns": now, "value_bytes": descriptor["value_bytes"]}
+                    runs[window].append(perform(conn, item, descriptor, prefix, window))
+                    index += 1
+
+    with ThreadPoolExecutor(max_workers=CLIENTS) as pool:
+        list(pool.map(serve, range(CLIENTS)))
+    for rows, plan, bounds in zip(runs, plans, timing, strict=True):
+        rows.sort(key=lambda row: (row["scheduled_ns"], row["id"]))
+        check_arrivals(rows, plan, bounds["start_ns"])
+    return runs
+
+
 def run_window(probe, descriptor, plan, prefix, endpoint, window, timing):
     start = time.monotonic_ns() + 200_000_000
     rows = []
     end = start + plan["seconds"] * 1_000_000_000
     timing.append({"seed": plan["seed"], "start_ns": start, "end_ns": end})
-
-    def perform(connection, item):
-        operation = item["op"]
-        suffix = dec(item["key"])
-        key = prefix + suffix
-        fields = {"Key": key}
-        row = dict(item)
-        if operation == "PUT":
-            value = value_for(suffix, window, item["id"], item["value_bytes"])
-            fields["Value"] = value
-            row["value_sha256"] = hashlib.sha256(value).hexdigest()
-        if operation == "SCAN":
-            fields = {"Start": key, "End": prefix + b"\xff", "Limit": descriptor["scan_limit"], "Cursor": b""}
-        row["start_ns"] = time.monotonic_ns()
-        try:
-            response = connection.call(operation, fields)
-        except (OSError, ValueError) as error:
-            row.update(end_ns=time.monotonic_ns(), status="transport_error", exception=repr(error))
-        else:
-            row.update(end_ns=time.monotonic_ns(), status=response.status)
-            require(response.message == operation, "workload response has the wrong opcode")
-            if response.ok and operation in ("GET", "PUT"):
-                row["version"] = response["Version"]
-                if operation == "GET":
-                    row["value_sha256"] = hashlib.sha256(response["Value"]).hexdigest()
-        return row
 
     def open_loop(items):
         with probe.conn(endpoint) as conn:
@@ -150,25 +194,11 @@ def run_window(probe, descriptor, plan, prefix, endpoint, window, timing):
                 delay = (scheduled - time.monotonic_ns()) / 1e9
                 if delay > 0:
                     time.sleep(delay)
-                rows.append(perform(conn, dict(item, scheduled_ns=scheduled)))
-
-    def closed_loop(client):
-        with probe.conn(endpoint) as conn:
-            time.sleep(max(0, (start - time.monotonic_ns()) / 1e9))
-            index = 0
-            while (now := time.monotonic_ns()) < end:
-                key = b"kvload00" + ((index + client) % KEY_COUNT).to_bytes(8, "big")
-                item = {"id": f"{client}-{index}", "client": client, "key": enc(key),
-                        "op": "PUT", "scheduled_ns": now, "value_bytes": descriptor["value_bytes"]}
-                rows.append(perform(conn, item))
-                index += 1
+                rows.append(perform(conn, dict(item, scheduled_ns=scheduled), descriptor, prefix, window))
 
     with ThreadPoolExecutor(max_workers=CLIENTS) as pool:
-        if plan["arrivals"] is not None:
-            requests = plan["arrivals"]
-            list(pool.map(open_loop, [requests[index::CLIENTS] for index in range(CLIENTS)]))
-        else:
-            list(pool.map(closed_loop, range(CLIENTS)))
+        requests = plan["arrivals"]
+        list(pool.map(open_loop, [requests[index::CLIENTS] for index in range(CLIENTS)]))
     rows.sort(key=lambda row: (row["scheduled_ns"], row["id"]))
     check_arrivals(rows, plan, start)
     return rows
@@ -365,9 +395,12 @@ def performance(probe, storage, scenario, trial):
             task = background.submit(snapshot_loop, shard["id"], admin)
             before = {role: storage.disk(role, "stats") for role in shard["replicas"]}
         timing = []
-        warmup = run_window(probe, descriptor, plans[0], prefix, endpoint, 0, timing)
-        runs = [run_window(probe, descriptor, plan, prefix, endpoint, i, timing)
-                for i, plan in enumerate(plans[1:], 1)]
+        if scenario == "W":
+            warmup, *runs = run_closed_windows(probe, descriptor, plans, prefix, endpoint, timing)
+        else:
+            warmup = run_window(probe, descriptor, plans[0], prefix, endpoint, 0, timing)
+            runs = [run_window(probe, descriptor, plan, prefix, endpoint, i, timing)
+                    for i, plan in enumerate(plans[1:], 1)]
     finally:
         stop.set()
         if background is not None:

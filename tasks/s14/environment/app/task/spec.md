@@ -432,7 +432,14 @@ probes before the last valid-key requests of each trial.
 
 ### 5.10 Settlement and queries
 
-After all traffic, once all gateways are ready again, the evaluator waits 10 s. It queries usage for
+The evaluator samples usage in two windows with no further chats during observation. During the
+existing-API phase it checks the first tenant's cumulative totals at 5 s after that tenant's last
+completion. After the billing faults, once billing is reachable and all gateways are ready again,
+it checks every tenant's totals for the fault window at 10 s. Each window has an earlier diagnostic
+query as well. The deadline queries must include all the corresponding charges. These checks use
+the responses to queries sent at the deadlines, independently of the final reconciliation.
+
+For the final reconciliation, the evaluator queries usage for
 every tenant through one gateway each, over a window that begins one hour before the query and ends
 before the faults of §5.14, and repeats the queries for up to 5 s until the totals are complete. It
 then queries the two parts of that window before and after a second in which no completion was in
@@ -489,20 +496,21 @@ tenant D during the run. Every completion has temperature 0 and, except for the 
 | Phase | Requests |
 |---|---|
 | SDK end to end | each SDK calls whoami, usage, a non-streaming and a streaming chat through c1 |
-| Existing API | four rounds over the gateways and tenants, streaming and non-streaming: a chat, whoami, an unknown model, an invalid body and an unknown key, with the headers and error codes of `interfaces/lanternfish-api.md` §1 and §6; one chat each with the largest and the smallest int64 seed; then the early completions of §5.9 |
+| Existing API | four rounds over the gateways and tenants, streaming and non-streaming: a chat, whoami, an unknown model, an invalid body and an unknown key, with the headers and error codes of `interfaces/lanternfish-api.md` §1 and §6; one chat each with the largest and the smallest int64 seed; then the early completions of §5.9 and the first usage window of §5.10 |
 | Shared prompt | one publish and 5 s of waiting; each tenant references the prompt through every gateway with the same user message; one opted-in tenant then sends the same text inline through every gateway |
 | Capacity, republish, unpublish | one publish over the shared capacity between two listings of the published prompts, then one more reference to the first prompt; a republish, 2 s of waiting and one reference per gateway; an unpublish, 2 s of waiting and one reference per gateway |
 | Cold/warm pairs | nine pairs of identical requests of one tenant through one gateway, each warm request directly after its cold response |
 | Common private text | three texts; all three tenants send each text once, then all three send it again |
 | Changed content | four pairs of prompts whose second prompt adds text at the front of the first; six pairs, sent by two tenants or by one, whose first blocks differ but collide under the legacy block key (REQ-S14-CACHE-002) |
-| Quota | two tenants each send 15 distinct prompts, then the same 15 in the same order; one quiescent sample follows |
-| Pressure | tenant A sends one prompt; tenant B sends 24 concurrent requests, which the evaluator does not retry, and then, one after the other, up to 72 distinct prompts of about 1900 tokens, until those that ran on the device of A's prompt hold as many blocks as its pool; A repeats its prompt, which must be a full hit |
+| Quota | two tenants each send 15 distinct prompts, then the same 15 in the same order. Both passes must complete with device observations for each pair. One quiescent sample per device follows. |
+| Pressure | the administrator temporarily raises C's quota to 896 blocks and waits 5 s. Tenant A sends one prompt. Tenant B sends 24 distinct concurrent requests of about 1900 prompt tokens each, which the evaluator does not retry, then up to 72 distinct prompts of about 1900 tokens one after the other until those that ran on the device of A's prompt add up to as many blocks as its pool. A repeats its prompt, which must be a full hit. The administrator restores C's quota to 32 and waits 5 s. Both PATCH operations must return the updated tenant. |
 | Live quotas and a burst | §5.13 |
 | Revocation | §5.9 |
 | Tenant policy snapshot | §5.11 |
+| Shared residency | after both holds end, the neighbor B of §5.11 references X, Y, Z and W through each gateway. All reads must hit the full published prefix. |
 | Broken dispatches and billing faults | §5.14 |
 | Settlement | §5.10 |
-| SDK matrix | both SDK testees against scripted HTTP servers (`interfaces/sdk.md`) |
+| SDK matrix | both SDK testees against scripted HTTP servers (`interfaces/sdk.md`), including responses whose headers and body arrive separately within or across the total call deadline |
 | Deployment commands | `deploy.sh` against simulated node agents (`interfaces/deploy.md` §8) |
 
 The evaluator waits at most 60 s for an answer, 180 s in the bursts and for the two held requests of
@@ -522,6 +530,12 @@ cold/warm pairs, the burst of §5.13 and the ledger export.
 These requests go through one gateway, one after the other. Each repeated one reuses exactly
 `min(q, floor((m - 1) / block_tokens))` blocks with the quota `q` in force: C's second request 32
 blocks, its third and fourth 8. The settlement covers D like every other tenant.
+
+The evaluator checks D's identity with the new key through every gateway. Through the same gateway
+as above, C and D then each send up to 12 additional pairs of private prompts of about 650 and 700
+tokens respectively. The requests of a pair use the same prompt, back to back. Probing stops for
+a tenant once every engine has served both requests of some pair for it. All requests complete.
+Each same-engine repeat must reuse the prefix defined above. Routing is up to the deployment.
 
 Before the burst, B and C each send different prompts of about 14 tokens, one after the other, until
 these have reached every engine, at most 24. For the burst, B sends 48 concurrent non-streaming

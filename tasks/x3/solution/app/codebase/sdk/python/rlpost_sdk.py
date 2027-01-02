@@ -17,7 +17,7 @@ SDK_VERSION = "1.0.0-dev"
 INTEGER_FIELDS = {"seed", "initial_version", "total_updates", "versions", "publish_every_updates", "rollout_workers",
                   "interval_updates", "keep_last", "max_samples", "prompt_id", "sample_index", "version", "limit",
                   "after", "after_seq", "max_active_jobs", "max_rollout_workers", "max_buffered_samples",
-                  "max_inflight_generate"}
+                  "max_inflight_generate", "prefetch_groups"}
 OPERATIONS = {
     "submit": {"job", "idempotency_key"}, "get_job": {"job_id"}, "list_jobs": {"cursor", "limit", "all_pages"},
     "cancel": {"job_id"}, "resume": {"job_id"}, "versions": {"job_id", "after", "limit", "all_pages"},

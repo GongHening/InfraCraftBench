@@ -195,10 +195,8 @@ class Cluster:
                                   "shards": [[f"shard-{i}-{j}:7070" for j in range(2)] for i in range(4)],
                                   "generators": ["generator-w5:7070", "generator-w6:7070"]})
         self.settings.chmod(0o444)
-        salt, proof = self.control / "salt", self.control / "proof"
-        fd = os.open(salt, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o400)
-        with os.fdopen(fd, "wb") as stream:
-            stream.write(secrets.token_bytes(16))
+        salt = Path(os.environ["CB_X2_SCRATCH"]) / f"salt-{self.seed}"
+        proof = self.control / "proof"
         # A simulator directory that `prepare` built is the whole SimAccel tree. The Docker Hub release
         # unpacks the built artifacts only; the oracle package and the tokenizer sources are then the
         # checkout's, which the artifacts were built from (CB_X2_SOURCE_REVISION).

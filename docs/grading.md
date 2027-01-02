@@ -36,6 +36,10 @@ The working directory is the root of the checkout. The environment is the caller
 
 For a pair, the supervisor clears any `ICB_PAIR_*` variables passed in from outside and gives the trusted adapter the pair's own `ICB_PAIR_SEED` and `ICB_PAIR_DIR`, and the `ICB_PAIR_SIDE` of this side (`submission` or `reference`). Corresponding workloads within one pair share the private random conditions, and F2-D3 also shares the trusted clock calibration. The adapter must not pass these variables, the private seed or the directory to the submission. The receipt records only the digest of the random conditions.
 
+For SimAccel workloads, corresponding devices on the two sides use the same sampling conditions.
+An independent pair receives fresh conditions. S14 explicitly uses the fixed development device
+described in its [scoring guide](../tasks/s14/environment/app/SCORING.md).
+
 ### Runtime dependencies
 
 The `[runtime]` table in `task.toml` selects the dependencies described in [images/catalog.toml](../images/catalog.toml)
@@ -47,9 +51,11 @@ and [assets](../assets/README.md) for the names and overrides.
 ### F1 load generator
 
 F1-D2, F1-D3 and F1-D4 request the [idload package](../infrastructure/loadgen/Dockerfile) in `task.toml`.
-The [installer](../infrastructure/loadgen/install-paired-idload) places it beside the kit's `idnode`, `idcheck`
-and `idfs` in each private run. Refresh the local package with `./icb build loadgen` after editing the Go tool.
-An unpacked `CB_IDLOAD_DIR` or a prepared `CB_ASSET_DIR/idload` takes precedence over the local image.
+The [installer](../infrastructure/loadgen/install-paired-idload) uses the package's `idload` and `idcheck`
+with the kit's `idnode` on both sides of the comparison. F1-D3 and F1-D4 also use the package's `idfs`
+for the persistent volume. F1-D2 keeps the kit's volume tool. Rebuild the package with `./icb build loadgen`
+after editing the Go sources. An unpacked `CB_IDLOAD_DIR` or a prepared `CB_ASSET_DIR/idload` takes precedence
+over the local image. Replace all three executables together when using either override.
 
 ### Process isolation for local checks
 
@@ -74,7 +80,7 @@ The summarizer first checks the rubric, the task configurations, the receipts an
 ## Same-host reference and evidence
 
 - **Standalone reference.** Without `--submission`, only the reference solution and its evidence are verified, and usable measurements are kept. A successful standalone run does not mean that a pair has been completed. A missing required reference measurement makes the corresponding pair invalid.
-- **F1/F2.** Each of the 21 SLOs becomes eligible for comparison by its own hard requirements and case evidence. If at least one item is eligible, the supervisor runs a live reference. The default plan is complete. `checks` keeps the hard verdicts, and `tests` gives the combined verdicts. An ID earns its assigned weight only when all of its applicable metrics pass. The W workload of F1-D5 is judged jointly over windows in the same order; see the [scoring rules](scoring.md).
+- **F1/F2.** Each of the 20 SLOs becomes eligible for comparison by its own hard requirements and case evidence. If at least one item is eligible, the supervisor runs a live reference. The default plan is complete. `checks` keeps the hard verdicts, and `tests` gives the combined verdicts. An ID earns its assigned weight only when all of its applicable metrics pass. The W workload of F1-D5 is judged jointly over windows in the same order; see the [scoring rules](scoring.md).
 - **S/X.** The reference runs only after all required functional checks pass, and performance scores separately as `perf:<ID>`. Without eligibility the performance status is `NOT_RUN` and the performance score is zero. F3 does not use formal performance pairing.
 - **Comparison.** The submission and the reference run one after the other on the same dedicated host in the same grading environment. `tests/performance.json` maps each metric to a check ID (`check`) and a direction (`direction`). With submission value C and reference value R, `higher` requires `100 × C ≥ 95 × R` and `lower` requires `95 × C ≤ 100 × R`. If the submission lacks a required value or a value is invalid, the item is FAIL. `optional: true` waives the comparison only when the reference side provides explicit evidence that the event did not occur.
 - **Reruns.** If the reference does not pass a hard check, lacks a required measurement, or does not match in pairing conditions or amount of work, the reference is retried once. If it is still invalid, the receipt is kept, the exit code is 2, and the task must be rerun. Each side has its own adapter timeout budget, so an external scheduler must reserve time for the submission, the reference and one possible retry of the reference. After troubleshooting, run the complete pair again in a new output directory.

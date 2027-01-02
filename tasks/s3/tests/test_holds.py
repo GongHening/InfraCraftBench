@@ -138,6 +138,17 @@ class HoldTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no installed remote"):
             self.observer.capture_adopted(row)
 
+    def test_interrupted_manifest_capture_uses_the_writers_staging_path(self):
+        row = dict(job="job", attempt="a", step=15, path="/shared/ckpt/job/.stage")
+        observer = self.observer
+        observer.capture = Mock()
+        observer.manifest_sources = {("a", 15): row}
+        observer.capture_installation("job/15/manifest.json", 1, 12)
+        observer.capture.assert_called_once_with(row, store=self.stage.parent, observed_ns=12, installation=True)
+        observer.capture_installation("job/15/manifest.json", 2, 13)
+        observer.capture.assert_called_once()
+        self.assertEqual(read_lines(self.trace.path)[-1]["op"], "installation_error")
+
 
 class GenerationTest(unittest.TestCase):
     """The driver's readers and the damage it does, with real files and locks in both tiers."""

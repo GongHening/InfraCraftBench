@@ -8,6 +8,7 @@ import safetensors_lite
 import schedule_model as model
 from evidence import (PAYLOAD_MIN_BYTES, Failure, Missing, beneath, compare_trajectory, incident_free,
                       micro_sizes, need, require, sut)
+from oracle_workload.heron_workload.sampling import dropout_seed
 
 ONE_F_ONE_B_KINDS = tuple(kind for kind in SIMPLE_KINDS if kind != "gpipe")
 SUCCEEDED_KINDS = tuple(kind for kind in SIMPLE_KINDS if kind not in EXPECT_TERMINAL)
@@ -106,6 +107,8 @@ def _hook_position(hooks, msg, side, peer, kind):
     if (row["kind"], row["attempt_id"], row["stage"], row["pid"], row.get("peer"), row.get("bytes")) != (
             kind, msg["attempt_id"], msg[side + "_stage"], msg[side + "_pid"], msg[peer + "_stage"], msg["bytes"]):
         raise Missing("paired message disagrees with its transport hook")
+    if need(row, "tag") != need(msg, "tag") or any(row.get(k) != msg.get(k) for k in ("rendezvous_id", "group_name")):
+        raise Missing("paired message disagrees with its process group or tag")
     return index
 
 
@@ -233,13 +236,54 @@ def global_clipping(e, seed):
     return f"{checked} steps clip with the canonical global norm"
 
 
+def model_execution(e, case):
+    """Bind immutable model calls and gradients to the compute audit of each process."""
+    spec = e.spec(case)
+    recompute = spec["activation_recompute"]
+    fields = ("node", "pid", "attempt_id", "stage", "seq", "event", "step", "mb")
+    observed = defaultdict(list)
+    for row in e.jsonl(case, "hooks_path"):
+        if row["kind"] in ("model_forward", "model_backward"):
+            require(row.get("event") in ("fwd_begin", "bwd_begin"),
+                    f"{case['id']}: training outside a compute operation")
+            observed[tuple(need(row, field) for field in fields)].append(row)
+    if not observed:
+        raise Missing(f"{case['id']}: no immutable model observations")
+    counts = defaultdict(int)
+    for op in e.audit(case):
+        if op["event"] not in ("fwd_begin", "bwd_begin"):
+            continue
+        ident = tuple(need(op, field) for field in fields)
+        rows = observed.pop(ident, [])
+        backward = op["event"] == "bwd_begin"
+        counts[op["stage"], op["step"], op["mb"], op["event"]] += 1
+        expected = ["model_forward"] if not backward or recompute else []
+        if backward:
+            expected.append("model_backward")
+        where = f"{case['id']}: stage {op['stage']} step {op['step']} micro-batch {op['mb']} {op['event']}"
+        require([r["kind"] for r in rows] == expected and all(need(r, "rank") == op["stage"] for r in rows),
+                f"{where} expected model operations {expected}, got {[r['kind'] for r in rows]}")
+        if backward:
+            require(op.get("recompute") is recompute, f"{where} wrong recomputation flag")
+        if rows[0]["kind"] == "model_forward":
+            first = rows[0]
+            require(need(first, "rows") == op["rows"] and need(first, "seed") == dropout_seed(
+                spec["seed"], op["step"], op["mb"], op["stage"]), f"{where} model batch or dropout seed differs")
+            # The initial forward can run with gradients enabled under
+            # non-reentrant checkpointing. The replay must build gradients.
+            if backward or not recompute:
+                require(need(first, "grad_enabled") is True, f"{where} forward disabled gradients")
+    require(not observed, f"{case['id']}: model operations do not match the audit stream")
+    require(all(counts[stage, step, mb, event] == 1 for stage in range(4)
+                for step in range(spec["max_steps"]) for mb in range(spec["micro_batches"])
+                for event in ("fwd_begin", "bwd_begin")), f"{case['id']}: missing or repeated model operation")
+
+
 def recompute_equivalence(e, seed):
     for case_id in (f"recompute-{seed}", f"long-{seed}"):
         case = e.case(case_id)
         e.require_terminal(case, "SUCCEEDED")
-        backward = [op for ops in e.compute_ops(case).values() for op in ops if op["kind"] == "B"]
-        require(backward and all(op["recompute"] is True for op in backward),
-                f"{case_id}: backward operations were not recomputed")
+        model_execution(e, case)
         compare_trajectory(e, case, require_complete=True)
         reference = e.reference(case)["steps"]
         for (attempt, stage, step), ops in e.compute_ops(case).items():
@@ -293,6 +337,7 @@ def memory_budget(e, seed):
     case = e.case(f"long-{seed}")
     e.require_terminal(case, "SUCCEEDED")
     require(e.spec(case)["activation_recompute"] is True, "long case submitted without recomputation")
+    model_execution(e, case)
     nodes = {proc["node"] for proc in e.stage_processes(case)}
     require(len(nodes) == 4, f"{case['id']}: stages ran on {sorted(nodes)}")
     memory = {need(row, "node"): row for row in need(case, "memory")}

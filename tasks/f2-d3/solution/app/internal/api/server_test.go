@@ -812,6 +812,8 @@ func TestPanicInTheHandler(t *testing.T) {
 	if r := h.post(userBody("Hi", "")); r.status != 200 {
 		t.Errorf("the next request: %d", r.status)
 	}
+	// The 200 body is flushed before the handler's deferred release. Wait for it to return.
+	h.ts.Close()
 	if h.srv.InFlight() != 0 {
 		t.Errorf("in flight: %d", h.srv.InFlight())
 	}

@@ -135,52 +135,72 @@ def last_token_stops(ctx):
 
 
 def probe_startup(ctx, previous, finished):
-    """Follow `deploy.sh up`: when the endpoints file is valid, when its addresses accept TCP, and the first answers."""
-    schema=json.loads((ctx.pkg/'task/interfaces/endpoints.schema.json').read_text())
-    seen={'listening_ns':0,'readyz':[],'chat':[]}
-    endpoints=None
-    while not finished.wait(.05):
-        cluster=ctx.cluster
-        if cluster is None or cluster is previous:
-            continue
-        try:
+    """Observe endpoint publication, TCP listeners and early replies during deploy.sh up."""
+    schema = json.loads((ctx.pkg / 'task/interfaces/endpoints.schema.json').read_text())
+    seen = {'listening_ns': 0, 'last_missing_ns': 0, 'readyz': [], 'chat': []}
+    endpoints = None
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        while not finished.wait(.05):
+            cluster = ctx.cluster
+            if cluster is None or cluster is previous:
+                continue
             if endpoints is None:
-                doc=json.loads((cluster.deploy_dir/'endpoints.json').read_text())
-                jsonschema.validate(doc,schema)
-                endpoints=doc['services']
+                checked = time.monotonic_ns()
+                try:
+                    doc = json.loads((cluster.deploy_dir / 'endpoints.json').read_text())
+                    jsonschema.validate(doc, schema)
+                    endpoints = doc['services']
+                except (OSError, ValueError, jsonschema.ValidationError):
+                    seen['last_missing_ns'] = checked
+                    continue
+
+            # A slow readiness response must not consume the whole pre-load chat window.
+            key = cluster.tenants['bench']['api_key']
+            chats = []
+            for i, address in enumerate(endpoints['llm'], start=len(seen['chat'])):
+                headers = [('Authorization', 'Bearer ' + key),
+                           (ctx.params['headers']['request_id'], f'startup-{ctx.seed:x}-{i}')]
+                chats.append(pool.submit(wire.request, address, '/v1/chat/completions',
+                                         ctx.body(max_tokens=1), headers=headers, timeout=5))
+            ready = [pool.submit(wire.request, address, '/readyz', method='GET', timeout=5)
+                     for address in endpoints['admin']]
             if not seen['listening_ns']:
-                for address in {a for addresses in endpoints.values() for a in addresses}:
-                    host,port=address.rsplit(':',1)
-                    socket.create_connection((host,int(port)),timeout=1).close()
-                seen['listening_ns']=time.monotonic_ns()
-        except (OSError,ValueError,jsonschema.ValidationError):
-            continue
-        key=cluster.tenants['bench']['api_key']
-        for address in endpoints['admin']:
-            seen['readyz'].append(wire.request(address,'/readyz',method='GET',timeout=5))
-        for address in endpoints['llm']:
-            headers=[('Authorization','Bearer '+key),
-                     (ctx.params['headers']['request_id'],f'startup-{ctx.seed:x}-{len(seen["chat"])}')]
-            seen['chat'].append(wire.request(address,'/v1/chat/completions',ctx.body(max_tokens=1),headers=headers,timeout=5))
-        if any(r.status==200 for r in seen['readyz']):
-            break
+                try:
+                    for address in {a for addresses in endpoints.values() for a in addresses}:
+                        host, port = address.rsplit(':', 1)
+                        checked = time.monotonic_ns()
+                        socket.create_connection((host, int(port)), timeout=1).close()
+                    seen['listening_ns'] = time.monotonic_ns()
+                except (OSError, ValueError):
+                    seen['last_missing_ns'] = checked
+            seen['chat'].extend(job.result() for job in chats)
+            seen['readyz'].extend(job.result() for job in ready)
+            if seen['listening_ns'] and any(r.status == 200 for r in seen['readyz']):
+                break
     return seen
 
 
 def judge_startup(ctx, seen, first_load_ns):
     """Before the first LoadModel returns: a listening server, no /readyz 200, and 503 for a valid request."""
-    ctx.check(0<seen['listening_ns']<first_load_ns,
+    last_missing = seen.get('last_missing_ns', 0)
+    ctx.check(last_missing < first_load_ns,
               'the endpoints file with listening addresses came after the first model load')
-    readyz=[r for r in seen['readyz'] if r.ended_ns<first_load_ns]
-    ctx.check(all(r.status!=200 for r in readyz),'/readyz answered 200 with no model loaded')
-    chats=[r for r in seen['chat'] if r.sent_complete_ns and r.sent_complete_ns+1_000_000_000<=first_load_ns]
+    readyz = [r for r in seen['readyz'] if 0 < r.ended_ns < first_load_ns]
+    ctx.check(all(r.status != 200 for r in readyz), '/readyz answered 200 with no model loaded')
+    # A complete reply before the load is observable even in a sub-second window.
+    # A request whose deadline expired before the load still counts if it answered late.
+    chats = [r for r in seen['chat'] if r.sent_complete_ns and (
+        r.sent_complete_ns <= r.ended_ns < first_load_ns or r.sent_complete_ns + 1_000_000_000 <= first_load_ns)]
     for response in chats:
-        wire.error_response(response,503,ctx.params['errors']['overloaded'])
-        ctx.check(response.ended_ns-response.sent_complete_ns<=1_000_000_000,
+        wire.error_response(response, 503, ctx.params['errors']['overloaded'])
+        ctx.check(response.ended_ns - response.sent_complete_ns <= 1_000_000_000,
                   'a request before the model load was not answered within 1000 ms')
-    ctx.note('startup_probes',{'readyz':len(readyz),'chat':len(chats)})
-    if not readyz or not chats:
-        raise Inconclusive('no probe ran while no model was loaded')
+    ctx.note('startup_probes', {'readyz': len(readyz), 'chat': len(chats), 'first_load_ns': first_load_ns,
+                                'listening_ns': seen['listening_ns'], 'last_missing_ns': last_missing})
+    if not 0 < seen['listening_ns'] < first_load_ns or not readyz or not chats:
+        # An observation after the boundary alone cannot date publication. Retry
+        # collection on a fresh deployment, keeping the evidence requirement.
+        raise InfraError('missing a pre-load observation of listeners, readiness or chat')
 
 
 @check('COMP-011')
@@ -398,6 +418,37 @@ def background_prefill(ctx):
     return sum(int(t['prefill_tokens']) for d in ctx.devices for t in d.all_tags() if t['tag'].startswith(('sys:','spec:')))
 
 
+def prefill_overlap(ctx, short, long):
+    """Diagnostic only. Count short requests per long prompt and prefill device."""
+    lengths = {r.tag: r.expected['prompt_tokens'] for r in long}
+    spans = {}
+    with ctx.sealed_reads():
+        produced = ctx.produced([r.tag for r in short])
+        for device in ctx.devices:
+            for tag, _, step, entry in device.completed_entries(lengths):
+                if entry[4] & 1 and entry[2] < lengths[tag]:
+                    spans.setdefault((tag, device.node), []).append((step[2], step[4]))
+    pairs = waiting = same = other = 0
+    longest = None
+    for (_, node), intervals in spans.items():
+        begin, end = min(t[0] for t in intervals), max(t[1] for t in intervals)
+        for r in short:
+            if not any(r.sent_complete_ns < stop and start < r.ended_ns for start, stop in intervals):
+                continue
+            pairs += 1
+            waiting += r.event_ns[1] >= end
+            # Include mixed Steps and short decodes between chunks of this prompt.
+            devices = {e['node'] for e in produced[r.tag] if begin < e['produced_ns'] <= end}
+            same += node in devices
+            other += bool(devices) and node not in devices
+            for left, right in zip(r.event_ns[1:-2], r.event_ns[2:-1]):
+                if any(left < stop and start < right for start, stop in intervals):
+                    longest = max(longest or 0, right - left)
+    return {'prefill_spans': len(spans), 'overlap_pairs': pairs, 'first_token_after_prefill': waiting,
+            'same_device_progress': same, 'other_device_progress_only': other,
+            'max_intersecting_gap_ms': None if longest is None else longest / 1e6}
+
+
 def record_longmix(ctx, measured, scheduled, plan):
     """Measure short-stream gaps only when long and short requests were in flight together."""
     if any(not r.body.get('stream') or not 0 < r.sent_complete_ns <= r.ended_ns for r in measured):
@@ -422,6 +473,10 @@ def record_longmix(ctx, measured, scheduled, plan):
                          'absolute_limit_ms': ctx.cal['chk_gap_ms'], 'absolute_pass': p99 <= limit})
     ctx.note('performance_metrics', {'slo_005_gap_p99_ms': p99 / 1_000_000})
     ctx.note('performance_workload', workload_digest(ctx, scheduled, plan=plan))
+    try:
+        ctx.note('longmix_prefill', prefill_overlap(ctx, short, long))
+    except InfraError as exc:
+        ctx.note('longmix_prefill', {'unavailable': str(exc)})
 
 
 def judge_shared_routing(ctx, responses):

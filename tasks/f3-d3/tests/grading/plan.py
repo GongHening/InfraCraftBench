@@ -65,11 +65,11 @@ def cases():
                        "actions": ["cancel_pending", "cancel_running", "cancel_again", "resume_cancelled",
                                    "resume_running_rejected", "cancel_blocked", "resume_blocked",
                                    "resume_succeeded_rejected", "cancel_succeeded_rejected"]})
-        # Rank zero stops responding between the flush of a manifest and the publication; later it is killed
-        # while it writes a shard.
+        # Hold rank zero at the manifest flush twice: first stop the writer, then kill a peer.
+        # Finally kill the writer during a shard write.
         result.append({"id": f"rank-kill-{seed}-0", "kind": "rank_kill", "job": job(seed),
                        "faults": [*signals((0, "before_publish", 39), kind="SIGSTOP"),
-                                  *signals((0, "shard_write", 59))]})
+                                  *signals((2, "before_publish", 49), (0, "shard_write", 59))]})
         for mode, hold, terminal in (("late", 45, "SUCCEEDED"), ("absent", 75, "FAILED"), ("capacity", 0, "FAILED")):
             config = job(seed)
             if mode == "capacity":
@@ -127,7 +127,8 @@ def recovery_trials():
     """One two-rank job on the probe deployment: its ranks lose each other, later every checkpoint is corrupt."""
     config = job(steps=41)
     config["world_size"] = 2
-    return {"job": config, "trigger_seconds": 120,
+    # One partition and one mutation of all commits. Both share a single job budget.
+    return {"job": config, "trigger_seconds": CASE_TIMEOUT + 2 * FAULT_EXTENSION,
             "fault": {"kind": "partition", "rank": 1, "trigger_step": 11, "duration_seconds": 20}}
 
 

@@ -40,8 +40,19 @@ export type Completion = {
 const RETRY_STATUSES = new Set([409, 503]);
 const BACKOFF_MS = 250;
 
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function delay(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    signal.throwIfAborted();
+    const cancel = () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", cancel);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", cancel, { once: true });
+  });
 }
 
 export function newRequestId(): string {
@@ -102,13 +113,13 @@ export class FennelClient {
     };
   }
 
-  async send(body: ChatBody, requestId?: string): Promise<Opened> {
+  async send(body: ChatBody, requestId?: string, controller = new AbortController()): Promise<Opened> {
     let attempts = 0;
     const rid = requestId ?? newRequestId();
     const payload = toWire(body);
     for (;;) {
       attempts += 1;
-      const controller = new AbortController();
+      controller.signal.throwIfAborted();
       const timer = setTimeout(() => controller.abort(), this.timeoutMs);
       try {
         const response = await fetch(this.baseUrl + "/v1/chat/completions", {
@@ -139,7 +150,8 @@ export class FennelClient {
         const after = response.headers.get("Retry-After") ?? "";
         const retryAfterMs = /^\d+$/.test(after) ? Number(after) * 1000 : null;
         if (definite && RETRY_STATUSES.has(response.status) && attempts <= this.maxRetries) {
-          await delay(Math.max(BACKOFF_MS, retryAfterMs ?? 0));
+          clearTimeout(timer);
+          await delay(Math.max(BACKOFF_MS, retryAfterMs ?? 0), controller.signal);
           continue;
         }
         throw new APIError(response.status, code, message, definite, retryAfterMs, attempts);
@@ -188,7 +200,7 @@ export class ChatStream implements AsyncIterable<string> {
   attempts = 0;
   requestId: string | null;
   private cancelled = false;
-  private controller?: AbortController;
+  private readonly controller = new AbortController();
 
   constructor(private readonly client: FennelClient, private readonly body: ChatBody, requestId?: string) {
     this.requestId = requestId ?? null;
@@ -196,13 +208,19 @@ export class ChatStream implements AsyncIterable<string> {
 
   cancel(): void {
     this.cancelled = true;
-    this.controller?.abort();
+    this.controller.abort();
   }
 
   async *[Symbol.asyncIterator](): AsyncIterator<string> {
     if (this.cancelled) return;
-    const opened = await this.client.send({ ...this.body, stream: true }, this.requestId ?? undefined);
-    this.controller = opened.controller;
+    let opened: Opened;
+    try {
+      opened = await this.client.send({ ...this.body, stream: true }, this.requestId ?? undefined, this.controller);
+    } catch (error) {
+      if (this.cancelled) return;
+      throw error;
+    }
+    if (this.cancelled) return;
     this.attempts = opened.attempts;
     this.requestId = opened.requestId;
     const reader = opened.response.body?.getReader();

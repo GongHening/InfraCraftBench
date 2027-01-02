@@ -27,8 +27,11 @@ def ok(reply):
     return reply.values
 
 
-def write_token(testee, path, token, length, active=None):
-    fd, = ok(testee.call("open", path, "w"))
+def write_token(testee, path, token, length, active=None, attempt=None):
+    opened = testee.call("open", path, "w")
+    if attempt is not None:
+        attempt["open"] = opened.outcome
+    fd, = ok(opened)
     if active is not None:
         active.set()
     for offset in range(0, length, MIB):
@@ -36,7 +39,10 @@ def write_token(testee, path, token, length, active=None):
         written, = ok(testee.call("pwrite", fd, offset, n, token))
         if int(written) != n:
             raise RuntimeError(f"short write {written} for {path}")
-    ok(testee.call("close", fd))
+    closed = testee.call("close", fd)
+    if attempt is not None:
+        attempt["close"] = closed.outcome
+    ok(closed)
 
 
 def signal(cluster, process, sig, origin):
@@ -133,7 +139,7 @@ def trial(cluster, seed, subplan):
     setup = clients.testee("py", "top-fixtures")
     data = base + "/data"
     ok(setup.call("mkdir", data))
-    token_map = {}
+    attempts = {}
     writes = [clients.testee("py", f"data-{k}", rotate=k) for k in range(3)]
     holder_info = []
     for k in range(2):
@@ -164,9 +170,11 @@ def trial(cluster, seed, subplan):
             path = f"{data}/w{k}-{sequence}"
             sequence += 1
             token = randomizer.getrandbits(48)
-            token_map[path] = token
+            length = randomizer.randint(MIB, 4 * MIB)
+            attempt = {"path": path, "token": token, "size": length, "close": "not-issued"}
+            attempts[path] = attempt
             try:
-                write_token(actor, path, token, randomizer.randint(MIB, 4 * MIB), active=writing[k])
+                write_token(actor, path, token, length, active=writing[k], attempt=attempt)
             except RuntimeError as error:
                 errors.append({"actor": actor.name, "path": path, "error": str(error)})
             finally:
@@ -278,14 +286,15 @@ def trial(cluster, seed, subplan):
     files = []
     for row in observed["files"]:
         path = "/" + row["path"]
-        if path not in token_map and row["size"] != 0:
+        if path not in attempts and row["size"] != 0:
             raise RuntimeError(f"found non-empty file outside the known workload {path}")
-        files.append({**row, "path": path, "token": token_map.get(path, 0)})
+        files.append({**row, "path": path, "token": attempts.get(path, {}).get("token", 0)})
     (cluster.work / "data-errors.json").write_text(json.dumps(errors, indent=2) + "\n")
     signal(cluster, "gc-1", "SIGSTOP", origin)
     history = history_rows(cells, origin)
     trial = {"plan": "topology-faults", "sub_plan": subplan, "seed": seed, "faults": faults,
-             "cells": history, "held_reads": held, "final_files": files, "scans": raw_volumes(cluster)}
+             "cells": history, "held_reads": held, "write_attempts": list(attempts.values()),
+             "final_files": files, "scans": raw_volumes(cluster)}
     if abandoned_token is not None:
         trial["abandoned_token"] = abandoned_token
     return trial, alignment

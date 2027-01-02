@@ -1,5 +1,6 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 """Public load/checker integration; artifacts are retained in ctx.out."""
+import hashlib
 import json
 import subprocess
 import time
@@ -57,6 +58,23 @@ def exact_bound(ctx, stats, *, ok_only=False):
     return bound
 
 
+def verify_keys(ctx, summary, get):
+    """Check idload's in-window verdict and read back final PUT values."""
+    samples = summary.get('verified_keys')
+    ctx.check(summary.get('key_errors') == 0 and isinstance(samples, list) and samples,
+              'missing or failed per-key workload validation')
+    for sample in samples:
+        key = sample['key']
+        ctx.check(isinstance(key, str) and len(key) == 16 and key.startswith('k')
+                  and key.isascii() and key[1:].isdigit() and int(key[1:]) < 1000000
+                  and type(sample['version']) is int and sample['version'] > 0,
+                  'invalid per-key readback sample')
+        reply = get(key.encode('ascii'))
+        ctx.check(reply is not None and reply.status == 'OK' and reply['Version'] == sample['version']
+                  and hashlib.sha256(reply['Value']).hexdigest() == sample['sha256'],
+                  f'wrong final value or version for {key}')
+
+
 def verify_put_witness(ctx, summary, *, preloaded=True):
     """Read back the key with the highest acknowledged PUT version after writers stop."""
     key, version = summary.get('put_witness_key'), summary.get('put_witness_version')
@@ -68,6 +86,7 @@ def verify_put_witness(ctx, summary, *, preloaded=True):
         written = c.get(key.encode('ascii'))
         ctx.check(written['Version'] >= version and len(written['Value']) == 1024,
                   'acknowledged workload PUT not visible after the load')
+        verify_keys(ctx, summary, c.get)
 
 
 def judge_load(ctx, summary, thresholds=None, require_no_errors=True):

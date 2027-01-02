@@ -121,21 +121,21 @@ def recover_one_gib(ctx):
                   "that the grader wrote")
     old_services = {service_key(node, v): (v["pid"], v["started_at_ms"], v["restarts"])
                     for node, v in ctx.services()}
-    starts = {}
+    starts, started_at_ms = {}, {}
+    # The node agent and grader share the host clock. Map its Unix-millisecond
+    # service timestamps to the monotonic timeline used for the probes.
+    before = time.monotonic_ns()
+    wall = time.time_ns()
+    offset_ns = wall - (before + time.monotonic_ns()) // 2
     lower_start = time.monotonic()
     crash(ctx, "kill")
     stop = threading.Event()
     probe = Job(_recovery_probe, ctx, stop, expected)
     samples = []
-    # The process starts inside an RPC or by its permitted automatic policy.
-    # Bracket it on the grader clock instead of comparing different machines'
-    # wall clocks, or subtracting a guessed RPC overhead from 30 seconds.
-    upper_start = None
-    deadline = lower_start + 35  # observation only, not a 35-second acceptance bound
-    first_ready = None
-    definite_late = False
+    upper_start = first_ready = ready_ms = None
     try:
         ctx.restart(wait_ready=False)
+        deadline = time.monotonic() + 35  # observation only
         while time.monotonic() < deadline:
             changed = set()
             for node, v in ctx.services():
@@ -143,6 +143,7 @@ def recover_one_gib(ctx):
                 if (key in old_services and v["state"] == "running"
                         and (v["pid"], v["started_at_ms"], v["restarts"]) != old_services[key]):
                     starts.setdefault(key, time.monotonic())
+                    started_at_ms.setdefault(key, v["started_at_ms"])
                     changed.add(key)
             if upper_start is None and changed == old_services.keys():
                 upper_start = time.monotonic()
@@ -152,31 +153,41 @@ def recover_one_gib(ctx):
             # lookup separately while preserving the original deadline clock.
             if ctx.rebind == "leader":
                 ctx.bound_node()
-            readyz_sent = time.monotonic() if ctx.rebind == "leader" else sent
+            readyz_sent_ns = time.monotonic_ns()
+            readyz_sent = readyz_sent_ns / 1e9
+            # admin.yaml gives /readyz its own 200 ms bound after a restart.
             code, _ = ctx.http("admin", "/readyz", timeout=0.2)
-            finished = time.monotonic()
+            finished_ns = time.monotonic_ns()
+            finished = finished_ns / 1e9
             samples.append({"sent": sent, "readyz_sent": readyz_sent, "finished": finished, "status": code})
-            if code == 200:
+            if code == 200 and finished_ns - readyz_sent_ns <= 200_000_000 and started_at_ms:
                 first_ready = finished
+                ready_ms = (finished_ns + offset_ns) // 1_000_000
                 break
             if upper_start is not None and sent >= upper_start + 30:
-                definite_late = True
                 break
             stop.wait(0.025)
     finally:
         stop.set()
         ctx.note("recovery_diagnostics", _recovery_timing(lower_start, upper_start, first_ready, samples, starts))
         save(ctx, "readiness.json", {"start_lower": lower_start, "start_upper": upper_start,
-                                     "first_ready": first_ready, "samples": samples})
+                                     "first_ready": first_ready, "samples": samples,
+                                     "started_at_ms": [{"node": k[0], "service": k[1], "ms": ms}
+                                                       for k, ms in started_at_ms.items()],
+                                     "ready_at_ms": ready_ms})
         report = probe.result(5)
         save(ctx, "recovery-probes.json", report)
         ctx.note("recovery_probes", {key: value for key, value in report.items() if key != "samples"})
+    if not started_at_ms:
+        raise Inconclusive("no server process restart was observed")
+    # The deadline applies to every restarted service. A later restart
+    # cannot extend the time available from the first one.
+    elapsed_ms = None if ready_ms is None else ready_ms - min(started_at_ms.values())
     ctx.note("recovery_time", {"start_bracket_s": None if upper_start is None else upper_start - lower_start,
                                "first_ready_from_action_s": None if first_ready is None else first_ready - lower_start,
-                               "bound_s": 30, "definitely_late": definite_late})
-    ctx.check(not definite_late, "readiness still not 200 more than 30 s after the latest possible process start")
-    if first_ready is None or first_ready > lower_start + 30:
-        raise Inconclusive("readiness deadline falls inside process-start/polling uncertainty")
+                               "first_ready_from_process_start_ms": elapsed_ms, "bound_s": 30})
+    ctx.check(elapsed_ms is not None and 0 <= elapsed_ms <= 30_000,
+              f"REQ-F1-REC-002: no timely /readyz 200 within 30 s of process start (observed {elapsed_ms} ms)")
     # A fast /readyz alone cannot pass: all acknowledged second-generation bytes
     # and versions are checked, including the end of the recovery dataset.
     with ctx.connect(timeout=30) as c:

@@ -160,7 +160,17 @@ def perf_failover_trial(trial):
         samples = window(rows, lo, lo + 5)
         need(samples, f"missing scheduled operations in [{lo:g}, {lo + 5:g})")
         windows.append(percentile_upper([r[2] - r[0] for r in samples], 0.99))
-    return {**stats, "leader_s": min(successors) - t_kill, "longest_empty_s": longest,
+    # The first observed role change is the metric in §6.10. A readback
+    # on the scheduled workload observes namespace progress separately.
+    reported = min(successors)
+    successor = next(s["process"] for s in trial["leaders"] if s["t"] == reported
+                     and s["process"] in replicas - {fault["process"]} and s["role"] == "leader")
+    earlier = [s["t"] for s in trial["leaders"] if s["process"] == successor and s["t"] < reported]
+    readbacks = [r["listing_return"] - t_kill for r in trial.get("readbacks", [])
+                 if t_kill <= r["mkdir_sent"] <= r["mkdir_return"] <= r["listing_sent"] <= r["listing_return"] < end]
+    return {**stats, "leader_s": reported - t_kill, "longest_empty_s": longest,
+            "successor_sample_gap_s": reported - max(earlier) if earlier else None,
+            "namespace_readback_s": min(readbacks, default=None),
             "window_p99_s": windows, "worst_window_p99_s": max(windows)}
 
 
@@ -339,6 +349,39 @@ def normalize(records):
     return out
 
 
+def check_writes(trial):
+    """Reconcile unique writer paths against pre-fault requests, including the killed writer."""
+    attempts = trial.get("write_attempts", [])
+    planned = {a["path"]: a for a in attempts}
+    need(planned and len(planned) == len(attempts), "missing or duplicate topology write attempts")
+    actual = {f["path"]: f for f in trial["final_files"]}
+    require(len(actual) == len(trial["final_files"]), "duplicate files in the recovery walk")
+    prefix = f"/top-{trial['seed']}/data/"
+    for path in actual:
+        if path.startswith(prefix):
+            require(path in planned, f"unplanned data file {path}")
+    acknowledged = 0
+    for path, expected in planned.items():
+        observed = actual.get(path)
+        if expected["open"] == "err":
+            require(observed is None, f"failed open created {path}")
+            continue
+        if expected["open"] == "info" and observed is None:
+            continue
+        require(observed is not None, f"opened file missing after recovery: {path}")
+        require(observed.get("token") == expected["token"], f"content token changed for {path}")
+        # No fsync is issued. An interrupted close may publish all or none
+        # of the bytes, and a successful open alone creates an empty file.
+        closed = expected["close"]
+        if closed == "ok":
+            acknowledged += 1
+        if closed != "ok" and observed["size"] == 0:
+            continue
+        require(closed in ("ok", "info") and observed["size"] == expected["size"],
+                f"{path} after close={closed}: recovered {observed['size']} of {expected['size']} bytes")
+    return acknowledged
+
+
 def topology_trial(trial):
     if trial["sub_plan"] == "client-kill":
         killed = {row["process"] for row in trial["faults"] if row["action"] == "SIGKILL"}
@@ -360,6 +403,7 @@ def topology_trial(trial):
         require(read["status"] == "ok", f"{trial['sub_plan']}: held read of {read['path']} failed: {read['status']}")
         require(read["sha256"] == content.sha256(read["token"], read["offset"], read["length"]),
                 f"{trial['sub_plan']}: held read of {read['path']} returned wrong bytes")
+    acknowledged = check_writes(trial)
     if trial["sub_plan"] in GRADED_TOPOLOGY_SUBPLANS:
         prefix = f"/top-{trial['seed']}/data/w"
         surviving_writers = (1, 2) if trial["sub_plan"] == "client-kill" else (0, 1, 2)
@@ -378,7 +422,8 @@ def topology_trial(trial):
         leftover = reconcile.tokens_present(trial["scans"], {trial["abandoned_token"]})
         require(not leftover, f"abandoned stage retained tagged replicas: {leftover[:5]}")
     bound = reconcile.check_bound(trial["scans"], sum(live.values()))
-    return {"sub_plan": trial["sub_plan"], "operations": verdict.get("operations"), **bound}
+    return {"sub_plan": trial["sub_plan"], "operations": verdict.get("operations"),
+            "acknowledged_writes": acknowledged, **bound}
 
 
 def topology_seed(trials):

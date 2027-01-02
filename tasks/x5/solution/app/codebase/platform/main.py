@@ -72,7 +72,9 @@ class Platform:
         self.ledger = Ledger(self.journal, config, self.replica) if "quotas" in config else None
         if config.get("simaccel_socket"):
             from inference import Inference
+            from completions import recover
             self.inference = Inference(self.journal, self.store, config)
+            recover(self.ledger, self.inference.tokenizer)
             self.replica.serving = lambda: self.inference.ready
         self.jobs = Jobs(self.journal, self.lease, self.replica, self.store, config)
         if config.get("training_image"):
@@ -277,10 +279,9 @@ class Platform:
         forwarded = hmac.compare_digest(headers.get("x-twl-forwarded", ""), self.forwarding_key)
         parent = headers.get("traceparent") if forwarded else self.telemetry.context(gateway)
         serve_span = self.telemetry.open("twl.inference.serve", parent)
+
         try:
-            result = self.inference.complete(tenant, rid, parsed, version)
-            if self.ledger is not None:
-                self.ledger.complete(tenant, unit, fingerprint, result)
+            result = self.inference.complete(tenant, rid, parsed, version, self.ledger, unit, fingerprint)
         except BaseException as error:
             if self.ledger is not None:
                 self.ledger.abort(tenant, unit)

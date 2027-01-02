@@ -97,6 +97,7 @@ def diagnostic_calls(rows, completions, facility, origin_ns):
         if 'case' in fixture:
             identity['case'] = fixture['case']
         yield {**identity, 'phase': phase, 'scheduled_ms': fixture['at_ms'],
+               'submitted': completion.get('submitted', True),
                'started_ms': started_ms, 'finished_ms': clock_ms(completion['received_ns'], origin_ns),
                'sdk_result': json.dumps(completion['sdk_result'], allow_nan=False),
                'oracle': {'prompt_tokens': expected['prompt_tokens'], 'token_ids': expected['tokens'],

@@ -37,7 +37,7 @@ def build(build_server=None):
         build_server(out/'bin/server')
     launcher(out/'sdk/python/sdk-testee','#!/bin/sh\nexec python3 "$(dirname "$0")/testee.py" "$@"\n')
     env=dict(os.environ, GOPROXY='off', GOSUMDB='off', GOTOOLCHAIN='local')
-    subprocess.run(['go','build','-trimpath','-o',str(out/'sdk/go/sdk-testee'),'.'],cwd=ROOT/'sdk/go',env=env,check=True)
+    subprocess.run(['go','build','-trimpath','-o',str(out/'sdk/go/sdk-testee'),'./cmd/sdk-testee'],cwd=ROOT/'sdk/go',env=env,check=True)
     subprocess.run(['tsc','--project','sdk/typescript/tsconfig.json','--outDir',str(out/'sdk/typescript')],cwd=ROOT,check=True)
     launcher(out/'sdk/typescript/sdk-testee','#!/bin/sh\nexec node "$(dirname "$0")/testee.js" "$@"\n')
     (out/'sdk/manifest.json').write_text(json.dumps({'sdks':[{'language':x,'executable':f'sdk/{x}/sdk-testee'} for x in ('python','go','typescript')]}))

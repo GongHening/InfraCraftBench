@@ -17,6 +17,17 @@ from driver.wire import Capture, ConnectionWorkers
 
 
 class CaptureTest(unittest.TestCase):
+    def test_acknowledgment_clock_starts_with_the_loss(self):
+        capture = Capture(None, 0, '.')
+        first = dict(id='a', layer='settlement', method='POST', path='/internal/usage', sent_ms=50, ended_ms=100,
+                     status=200, request_body='{"tenant":"bench","key":"unit"}', ack_suppressed=True)
+        second = dict(first, id='b', sent_ms=15100, ended_ms=15101, ack_suppressed=False)
+        capture.rows.extend([first, second])
+        with patch.object(capture, 'elapsed', return_value=60_000):
+            self.assertIn('bench', capture.settlement_replays(['bench']))
+            second['sent_ms'] += .001
+            self.assertEqual(capture.settlement_replays(['bench']), {})
+
     def test_finish_includes_records_arriving_after_idle_before_shutdown(self):
         with patch.object(sys, 'path', [str(Path(__file__).parent / 'driver'), *sys.path]):
             import capture_process

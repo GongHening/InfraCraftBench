@@ -46,7 +46,7 @@ from cbtools.protocols import kvp
 from native_grader import results
 from cbtools.runtime import canary
 from cbtools.runtime.namespace import LocalCluster, parse_cpus
-from cbtools.runtime.containers import BASE, ContainerCluster
+from cbtools.runtime.containers import BASE, DEPLOY_COMMAND, ContainerCluster
 from native_grader.validation import submission as static
 from native_grader.context import Inconclusive, InfraError, TestFailure
 from cbtools.paths import IMPORT_ROOT, repository_root
@@ -118,7 +118,7 @@ def docker_build(sub: Path, out: Path, app_mount: str | None = None, shared: Pat
     if shared is not None:
         args += ['-v',f'{shared}:/opt/infracraftbench:ro','-e','LD_LIBRARY_PATH=/opt/infracraftbench/lib',
                  '-e','PYTHONPATH=/opt/infracraftbench/python']
-    args += [BUILD_IMAGE, "bash", "-c", 'mkdir -p "$HOME" && exec bash ./deploy.sh build']
+    args += [BUILD_IMAGE, *DEPLOY_COMMAND, "build"]
     image_id = subprocess.run([*engine, "image", "inspect", "-f", "{{.Id}}", BUILD_IMAGE], capture_output=True,
                               text=True, stdin=subprocess.DEVNULL, timeout=60).stdout.strip()
     t0 = time.monotonic()
@@ -285,7 +285,7 @@ class Grader:
             return False
         with open(self.out / "build.log", "wb") as bl:
             try:
-                p = subprocess.run(["bash", "./deploy.sh", "build"], cwd=self.app, env=env, stdout=bl,
+                p = subprocess.run([*DEPLOY_COMMAND, "build"], cwd=self.app, env=env, stdout=bl,
                                    stderr=subprocess.STDOUT, timeout=LIMITS["build"])
             except subprocess.TimeoutExpired:
                 log(self.logf, "build failed: timeout")
@@ -306,7 +306,7 @@ class Grader:
         env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": str(self.out / "deployer-home"), "LANG": "C.UTF-8",
                "IDD_APP_DIR": str(self.app)}
         (self.out / "deployer-home").mkdir(exist_ok=True)
-        return subprocess.run(["bash", "./deploy.sh", *args], cwd=self.app, env=env, capture_output=True,
+        return subprocess.run([*DEPLOY_COMMAND, *args], cwd=self.app, env=env, capture_output=True,
                               timeout=timeout)
 
     def provision(self) -> None:

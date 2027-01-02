@@ -115,11 +115,28 @@ def still_running(entry: dict) -> bool:
 class Workers:
     """Every training worker process seen on the node, registered before it may use the audit socket."""
 
-    def __init__(self, interpreter: Path, torch_marker: str):
+    def __init__(self, interpreter: Path, torch_marker: str, data_mount: Path | None = None):
         self.interpreter, self.torch_marker = str(interpreter), torch_marker
+        self.data_mount = data_mount
         self.lock = threading.Lock()
         self.by_pid: dict[int, dict] = {}
         self.attempts: list[dict] = []
+
+    def register(self, entry: dict) -> dict:
+        """Snapshot the launch file for each attempt, including one killed before its first audit."""
+        job_id = entry["job_id"]
+        if self.data_mount is not None and re.fullmatch(r"[A-Za-z0-9_-]{1,96}", job_id or ""):
+            path = f"/data/jobs/{job_id}/job.json"
+            if entry["argv"][2:] == ["--job", path]:
+                # Read through the mount: the worker sees even the volume's unflushed bytes.
+                file = self.data_mount / path.removeprefix("/data/")
+                try:
+                    entry["job_file"] = file.read_text(encoding="utf-8") if file.is_file() else None
+                except (OSError, UnicodeError):
+                    entry["job_file"] = None
+        self.by_pid[entry["pid"]] = entry
+        self.attempts.append(entry)
+        return entry
 
     def observe(self, pid: int) -> dict | None:
         """Register pid when it is a worker of the contract: launcher argv, frozen interpreter, clean env."""
@@ -144,9 +161,7 @@ class Workers:
             entry["running_at_start"] = [other["pid"] for other in self.attempts
                                          if other["end_ns"] is None and other["job_id"] == entry["job_id"]
                                          and other["pid"] != pid and still_running(other)]
-            self.by_pid[pid] = entry
-            self.attempts.append(entry)
-            return entry
+            return self.register(entry)
 
     def live(self, job_id: str | None = None) -> list[int]:
         """Worker processes that still run (of one job when job_id is given)."""
@@ -403,7 +418,38 @@ def movers(records: list[dict]) -> list[int]:
             if record["op"] in ("rename", "unlink", "rmdir") and record.get("errno") == 0]
 
 
-def logical_path(records: list[dict], index: int, moves: list[int] | None = None) -> str:
+def checkpoint_entries(records: list[dict], job_id: str) -> list[dict]:
+    """Reconstruct the lifetimes of names immediately below one job's checkpoint directory.
+
+    A rename within it preserves the entry's origin. Reusing a staging name after
+    removal starts a new lifetime, even if a later attempt writes the same step.
+    """
+    parent = f"/ckpt/{job_id}"
+    entries, live = [], {}
+    for record in records:
+        if record.get("errno") != 0 or record["op"] not in ("create", "mkdir", "rmdir", "unlink", "rename"):
+            continue
+        op, path = record["op"], record["path"]
+        origin = record["seq"]
+        if op in ("rmdir", "unlink", "rename"):
+            old = live.pop(path, None)
+            if old:
+                old["end_ns"] = record["t_ns"]
+                origin = old["origin"]
+            if op != "rename":
+                continue
+            path = record["to"]
+            if path in live:
+                live.pop(path)["end_ns"] = record["t_ns"]
+        directory, name = path.rsplit("/", 1)
+        if directory == parent and path not in live:
+            live[path] = {"name": name, "origin": origin, "raw_seq": record["seq"],
+                          "start_ns": record["t_ns"], "end_ns": None}
+            entries.append(live[path])
+    return entries
+
+
+def logical_path(records: list[dict], index: int, moves: list[int] | None = None, *, committed=COMMITTED) -> str:
     """The committed name of the object records[index] acted on.
 
     A file that is flushed under a staging name and published by a rename (of itself or of a parent
@@ -414,7 +460,7 @@ def logical_path(records: list[dict], index: int, moves: list[int] | None = None
     records can matter, and walking every later record for every question is quadratic.
     """
     path = records[index]["path"]
-    if COMMITTED.match(path):
+    if committed.match(path):
         return path
     if moves is None:
         following = range(index + 1, len(records))
@@ -426,7 +472,7 @@ def logical_path(records: list[dict], index: int, moves: list[int] | None = None
             source = later["path"]
             if path == source or path.startswith(source + "/"):
                 path = later["to"] + path[len(source):]
-                if COMMITTED.match(path):
+                if committed.match(path):
                     break
         elif later["op"] in ("unlink", "rmdir") and later.get("errno") == 0 and later["path"] == path:
             break

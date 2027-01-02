@@ -74,7 +74,7 @@ func TestCutStreamsKeepTheirBodyAndSessions(t *testing.T) {
 	s := openStore(t, dir, now)
 	for i, session := range []string{"a", "b", "a"} {
 		u := begin(t, s, "body", now, i+1)
-		if err := s.announce(u, &route.Binding{Session: session, Release: "sim-7b-v2", Seen: now}); err != nil {
+		if err := s.announce(u, tuple{Release: "sim-7b-v2"}, &route.Binding{Session: session, Release: "sim-7b-v2", Seen: now}); err != nil {
 			t.Fatal(err)
 		}
 		s = openStore(t, dir, now) // the router has crashed during the attempt

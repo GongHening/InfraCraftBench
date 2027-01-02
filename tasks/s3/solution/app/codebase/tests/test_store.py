@@ -52,15 +52,16 @@ class StoreTest(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        limits = patch.multiple(juniper_store, PAD_BYTES=4096, RANK_BYTES=1024, MANIFEST_BYTES=0, JOURNAL_BYTES=0)
+        limits = patch.multiple(juniper_store, PAD_BYTES=4096, RANK_BYTES=1024)
         limits.start()
         self.addCleanup(limits.stop)
         self.pool = ThreadPoolExecutor(max_workers=4)
         self.addCleanup(self.pool.shutdown)
         self.root, self.blob = Path(directory.name), MemoryBlob()
         self.store = Store(self.root / "ckpt", self.root / "data", self.blob)
-        # A generation takes about 18 kB in both tiers, so the quota holds three and not four.
-        self.spec = {"max_steps": 100, "ckpt_quota_gb": .00006, "checkpoint": {"keep_last": 2}}
+        # Include the fixed allowances and room for three small generations with their journal.
+        budget = (1 << 20) + (128 << 10) + 65_000
+        self.spec = {"max_steps": 100, "ckpt_quota_gb": budget / 1e9, "checkpoint": {"keep_last": 2}}
         self.store.switch("job", "a", self.spec)
 
     def declare(self, step):

@@ -185,7 +185,10 @@ class PredicateTests(unittest.TestCase):
                 return dict(label=label, status=status, sent_ms=0, ended_ms=1, path="p", request_body={},
                             response_body={"error": {"code": code}} if code else body)
 
-            created = dict(family="sim-7b", from_release=V1, to_release=V2, weight=25, state="active", id="a", accepted_at_ms=0)
+            transitions = [dict(state="active", weight=25, at_ms=0), dict(state="active", weight=100, at_ms=100),
+                           dict(state="finalizing", weight=100, at_ms=200), dict(state="finalized", weight=100, at_ms=250)]
+            created = dict(family="sim-7b", from_release=V1, to_release=V2, weight=25, state="active", id="a",
+                           accepted_at_ms=0, transitions=transitions[:1])
             v = view()
             v.plan = "full-rollout-slow"
             v.run["placement"][0]["body"]["stable"] = V2
@@ -194,13 +197,34 @@ class PredicateTests(unittest.TestCase):
                 row("probe-stable-release", 400, "invalid_release"), row("probe-list-after-invalid", 200, data=[]),
                 row("create", 201, **created), row("create-replay", 201, **created),
                 row("create-conflict", 409, "rollout_conflict"), row("weight-invalid", 400, "invalid_weight"),
-                row("weight", 200, weight=100, state="active"), row("finalize", 202, state="finalizing"),
-                row("get-unknown", 404, "not_found"), row("status", 200, state="finalized"),
+                row("weight", 200, weight=100, state="active", accepted_at_ms=100, transitions=transitions[:2]),
+                row("finalize", 202, state="finalizing", accepted_at_ms=200, transitions=transitions[:3]),
+                row("get-unknown", 404, "not_found"),
+                row("status", 200, state="finalized", id="a", accepted_at_ms=200, transitions=transitions),
                 row("post-terminal-rollback", 409, "invalid_state"), row("post-terminal-finalize", 409, "invalid_state"),
                 row("next-create", 201, **rollout), row("early-finalize", 409, "invalid_state")]
+            for command in v.run["control"]:
+                at = {"weight": 100, "finalize": 200, "status": 300}.get(command["label"], 0)
+                command.update(sent_ms=at, ended_ms=at+1)
             return v
 
         predicates.control_api(exchanges())
+        v = exchanges()
+        predicates.control(v, "status")[0]["response_body"]["accepted_at_ms"] = 250
+        predicates.control_api(v)
+        for label in ("weight", "finalize", "status"):
+            for value in (0, None, 500):
+                v = exchanges()
+                command = predicates.control(v, label)[0]
+                command["response_body"]["accepted_at_ms"] = value
+                with self.subTest(label=label, value=value), self.assertRaises(Violation):
+                    predicates.control_api(v)
+        v = exchanges()
+        latest = predicates.control(v, "status")[0]["response_body"]
+        latest["transitions"] = deepcopy(latest["transitions"])
+        latest["transitions"][1]["at_ms"] += 1
+        with self.assertRaises(Violation):
+            predicates.control_api(v)
         for label in ("unauthorized", "probe_stable_release", "post_terminal_rollback", "post_terminal_finalize", "early_finalize"):
             with self.subTest(label), self.assertRaises(Violation):
                 predicates.control_api(exchanges(**{label: (202, None)}))
@@ -209,10 +233,10 @@ class PredicateTests(unittest.TestCase):
 
     def test_usage_event_needs_the_option(self):
         call = dict(id="c", body=dict(stream=True, stream_options=dict(include_usage=False)))
-        leg = dict(text="", finish="stop", stream=True, events=[], usage=None, replay=True)
+        leg = dict(text="", finish="stop", stream=True, events=[], usage=None, replay=False)
         v = SimpleNamespace(served=lambda c: (V1, None, "t"), catalog=SimpleNamespace(releases=[V1]), final=lambda c: None,
                             oracle=lambda *args: dict(text="", finish_reason="stop", events=[], token_ids=[2]),
-                            parsed=lambda _: leg, prompt=lambda *args: [1],
+                            parsed=lambda _: leg, prompt=lambda *args: [1], sequences=lambda _: [dict(tokens=[[0, 2, 1]])],
                             sdk_result=lambda c: dict(value=dict(text="", finish_reason="stop")))
         predicates.compare_output(v, call)
         leg["usage"] = dict(prompt_tokens=1)
@@ -246,14 +270,20 @@ class PredicateTests(unittest.TestCase):
         with self.assertRaises(Missing):
             predicates.naming(names(view(), 99))
 
-        def ledger(code):
+        def ledger(code, witnessed=20):
             v = view()
             calls = [dict(transport="sdk", tenant="t", key=str(i // 2), phase="billing-retry", abort_after_events=1,
                           finished_ms=0) for i in range(100)]
+            for i, call in enumerate(calls):
+                call.update(witnessed=i < witnessed, abort_after_events=1 if i < 24 else None)
+            calls.extend(dict(calls[0], phase="rec-outage", key="edge") for _ in range(2))
             v.run.update(calls=calls, probes=[], ledger_snapshots=[dict(label="final", exit_code=code, at_ms=0, rows=[])])
-            with patch.object(predicates, "unit_bounds", lambda *args: None):
+            with patch.object(predicates, "unit_bounds", lambda *args: None), \
+                    patch.object(predicates, "cancelled", lambda v, call: call["witnessed"]):
                 predicates.billing(v)
 
+        with self.assertRaisesRegex(Missing, "billing-retry subtrial incomplete"):
+            ledger(0, witnessed=19)
         with self.assertRaisesRegex(Missing, "before settling"):
             ledger(0)
         with self.assertRaisesRegex(Violation, "export ended with status 2"):
@@ -414,8 +444,13 @@ class GapTests(unittest.TestCase):
                 continue
             start = 0 if phase == "main" else starts.setdefault(phase, 720000 + 10000 * len(starts))
             at = call["scheduled_ms"] if phase == "main" else start + call["offset_ms"]
+            # The cancellation rule uses only the oracle length of the serving release.
+            stops = {r: dict(release=r, token_ids=[1] * 64) for r in (V1, V2)} if call.get("abort_after_events") else {}
+            if evidence.WORKLOAD.drain_probe(call):
+                call["extra"] = {"drain_variant": 0}
+                stops[V1] = dict(release=V1, token_ids=[1] * evidence.WORKLOAD.DRAIN_TOKENS)
             calls.append(dict(call, scheduled_ms=at, started_ms=at, finished_ms=at, transport=call.get("transport", "sdk"),
-                              abort_after_events=call.get("abort_after_events"), sdk_result=None, http_result={}, oracle={}))
+                              abort_after_events=call.get("abort_after_events"), sdk_result=None, http_result={}, oracle=stops))
         kill = 1 + seed % 4
         profile = dict(hbm_bytes=evidence.HBM_BYTES, block_tokens=16, lora_slots=8, kv_transfer=False, simaccel_version="0.3")
         names = ("edge", "r1", "r2", "r3", "r4")
@@ -437,7 +472,8 @@ class GapTests(unittest.TestCase):
                            dict(scope="control-recovery", kind="SIGKILL", target="controller", signal=9, pid=10, started_ms=940000),
                            dict(scope="control-recovery", kind="SIGKILL", target="r1", signal=9, pid=11, started_ms=941000)],
                    router_restarts=[dict(scope="durable-replay"), *[dict(scope="edge-recovery", status=200)] * 2],
-                   control=[dict(label=label, sent_ms=at, ended_ms=at, status=0, response_body=None)
+                   control=[dict(label=label, sent_ms=at, ended_ms=at, status=201 if label == "create" else 200,
+                                 response_body=dict(accepted_at_ms=at))
                             for label, at in evidence.TRANSITIONS[plan]]
                    + [dict(label=evidence.ENDING[plan], sent_ms=935000, ended_ms=935000, status=202, response_body=None)])
         return run
@@ -464,6 +500,18 @@ class GapTests(unittest.TestCase):
         run = self.run_without()
         run["engine_starts"][0]["pid"] = 9
         self.assertEqual(self.missing(run), {"S13-DRN-001", "S13-RST-001", "S13-CTL-002"})
+
+    def test_invalid_acceptance_windows_have_no_fallback(self):
+        for label, affected in (("create", {"S13-SPL-001", "S13-DRN-001"}), ("weight", {"S13-SPL-001"}),
+                                ("rollback", {"S13-SPL-001", "S13-STK-001", "S13-RBK-001",
+                                              "S13-UNL-001", "S13-DIAG-002"})):
+            run = self.run_without()
+            row = next(r for r in run["control"] if r["label"] == label)
+            row["response_body"]["accepted_at_ms"] += 5
+            self.assertEqual(evidence.accepted_time(row, 0), row["ended_ms"] + 5)
+            row["response_body"]["accepted_at_ms"] += 1
+            with self.subTest(label=label):
+                self.assertEqual(self.missing(run), affected)
 
     def test_recovery_evidence(self):
         edge, control = {"S13-RTR-001", "S13-BIL-003"}, {"S13-CTL-002", "S13-BIL-001"}

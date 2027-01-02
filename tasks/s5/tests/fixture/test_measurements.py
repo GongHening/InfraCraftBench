@@ -71,6 +71,17 @@ class MeasurementsTest(unittest.TestCase):
         obj.update(size="8", state="ENCODING")
         self.assertFalse(migration(["cold"], ledger, sample, 1)[0])
 
+    def test_encode_overlap_is_diagnostic_and_keeps_all_latency_samples(self):
+        ops = [{"class": "healthy", "op": k, "invoke": i, "return": i + .5, "status": "ok"}
+               for k in ("range", "get", "put") for i in range(12)]
+        windows = [{"encode": "c01", "begin": 101.25, "end": 103, "status": 200},
+                   {"encode": "c02", "begin": 103, "end": 110, "status": 503}]
+        for origin, count in ((100, 2), (0, 0)):
+            passed, detail = foreground(ops, windows, origin)
+            self.assertTrue(passed)
+            self.assertEqual(detail["overlap_with_encoding"], {"range": count, "get": count, "put": count})
+            self.assertEqual(detail["p99_seconds"], {"range": .5, "get": .5, "put": .5})
+
     def test_repair_net_time_is_diagnostic_only(self):
         seeds = (1, 2, 3)
         trials = {f"node-loss/{s}": {"S5-RPR-001": {"status": "PASS", "observed":
@@ -119,12 +130,20 @@ class MeasurementsTest(unittest.TestCase):
             for status, delay in ((503, -20), (204, 0)):
                 alerts.append(dict(sha256=state, alert=body, time=received + delay, status=status))
 
-        def observe():
-            return verify_alerts("node-loss", alerts, 0, 0, None, "c01", None, {}, [], None)
+        def observe(interval=(330, 331)):
+            return verify_alerts("node-loss", alerts, 0, 0, None, "c01", None, {}, [], None, interval)
 
         ok, times = observe()
         self.assertTrue(ok)
         self.assertEqual(times["max_retry_s"], 20)
+        self.assertEqual(times["resolution_s"], 1900 - 331)
+        self.assertIsNone(observe(None)[0])
+        for stamp, interval, passed in ((299, (297, 298), True), (299, (298, 301), True), (310, (329, 330), False)):
+            alerts[-2]["time"], alerts[-1]["time"] = stamp - .5, stamp
+            verdict, detail = observe(interval)
+            self.assertIs(verdict, passed)
+            if passed:
+                self.assertEqual(detail["resolution_s"], max(0, stamp - interval[1]))
         alerts[-1]["sha256"] = "different"
         self.assertFalse(observe()[0])
         alerts[-1].update(sha256="resolved", time=250)

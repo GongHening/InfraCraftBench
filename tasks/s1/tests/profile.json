@@ -1,6 +1,6 @@
 {
   "task": "S1",
-  "profile": "single-host-v5",
+  "profile": "single-host-v6",
   "seeds": [
     352091,
     230343,

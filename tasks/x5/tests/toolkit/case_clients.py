@@ -151,11 +151,68 @@ class Client:
                 return
         raise Refused(f"listing {namespace} repeated cursor {cursor!r}")
 
+    def readbacks(self, region, keys):
+        """Read current objects independently of LIST metadata, including expected absences."""
+        def read(item):
+            tenant, namespace, key = item
+            path = f"/api/v1/objects/{namespace}/{key}"
+            wire, _ = self.call(region, "api", self.tenants[tenant], "GET", path, name="object-readback")
+            return {"tenant": tenant, "namespace": namespace, "key": key, "http_id": wire["id"]}
+
+        with ThreadPoolExecutor(6) as pool:
+            return list(pool.map(read, keys))
+
     def snapshot(self, region, purpose, regions_objects, catalogue, job_ids, known_groups):
         result = {"id": uuid.uuid4().hex, "region": region, "purpose": purpose, "start_ns": time.monotonic_ns(),
                   "http_ids": [], "objects": [], "aliases": [], "versions": [], "jobs": [], "checkpoints": []}
         http_ids = result["http_ids"]
         visible = {}
+        # Read the handoff before the slower object and registry scans. The resumed job
+        # may retire the source generation after publishing its next keep_last groups.
+        for tenant, identity in job_ids:
+            association = f"/api/v1/jobs/{identity}"
+            scope = self.tenants[tenant]
+            record, data = self.json(region, "api", scope, association, name="snapshot")
+            http_ids.append(record["id"])
+            result["jobs"].append({k: data[k] for k in ("id", "state", "region", "attempt_id")})
+            record, checkpoints = self.json(region, "api", scope, association+"/checkpoints", name="snapshot")
+            http_ids.append(record["id"])
+            for checkpoint in sorted(checkpoints["checkpoints"], key=lambda item: item["step"], reverse=True):
+                generation = checkpoint["generation"]
+                visible[(tenant, identity, generation)] = {**checkpoint, "list_http_id": record["id"],
+                                                           "first_listed_ns": record["end_ns"]}
+        for (tenant, identity, generation), expected in (known_groups | visible).items():
+            scope = self.tenants[tenant]
+            members = {}
+            for name, member in expected["members"].items():
+                query = urlencode({"version_id": member["version_id"]})
+                path = "/api/v1/objects/checkpoints/" + member["key"] + "?" + query
+                record, body = self.call(region, "api", scope, "GET", path, name="snapshot")
+                present = record["status"] != 404
+                if present:
+                    expect(record, 200, f"the checkpoint member {name} in {region}")
+                members[name] = {"key": member["key"], "expected_sha256": member["sha256"],
+                                 "present": present, "sha256": hashlib.sha256(body).hexdigest() if present else None,
+                                 "get_http_id": record["id"], "artifact": record["response_body"]}
+            if (purpose in ("promotion", "post-switchover", "retention")
+                    and (tenant, identity, generation) in visible and all(m["present"] for m in members.values())):
+                self.sink.append("checkpoints.jsonl", {
+                    "region": region, "generation": generation, "step": expected["step"],
+                    "attempt_id": expected["attempt_id"], "list_http_id": expected["list_http_id"],
+                    "first_listed_ns": expected["first_listed_ns"],
+                    "members": {name: {**expected["members"][name], "artifact": value["artifact"],
+                                       "get_http_id": value["get_http_id"]} for name, value in members.items()}})
+            result["checkpoints"].append({"job_id": identity, "generation": generation, "step": expected["step"],
+                                          "attempt_id": expected["attempt_id"], "members": members,
+                                          "listed": (tenant, identity, generation) in visible})
+            if purpose == "post-switchover" and any(not m["present"] for m in members.values()):
+                # A restore source can retire between the LIST and a pinned GET.
+                record, latest = self.json(region, "api", scope, f"/api/v1/jobs/{identity}/checkpoints",
+                                           name="checkpoint-recheck")
+                http_ids.append(record["id"])
+                result.setdefault("checkpoint_rechecks", []).append({
+                    "job_id": identity, "generation": generation, "http_id": record["id"],
+                    "current": {item["generation"]: item["step"] for item in latest["checkpoints"]}})
         for tenant, names in regions_objects.items():
             for namespace in names:
                 result["objects"].extend(self.listing(region, tenant, namespace, http_ids))
@@ -176,32 +233,11 @@ class Client:
                     expect(http, 200, f"the alias {alias} in {region}")
                     row = json.loads(raw)
                     result["aliases"].append({"tenant": tenant, **{k: row[k] for k in ("alias", "ref", "seq", "epoch")}})
-        for tenant, identity in job_ids:
-            association = f"/api/v1/jobs/{identity}"
-            scope = self.tenants[tenant]
-            record, data = self.json(region, "api", scope, association, name="snapshot")
-            http_ids.append(record["id"])
-            result["jobs"].append({k: data[k] for k in ("id", "state", "region", "attempt_id")})
-            record, checkpoints = self.json(region, "api", scope, association+"/checkpoints", name="snapshot")
-            http_ids.append(record["id"])
-            for checkpoint in checkpoints["checkpoints"]:
-                generation = checkpoint["generation"]
-                visible[(tenant, identity, generation)] = checkpoint
-        for (tenant, identity, generation), expected in (known_groups | visible).items():
-            scope = self.tenants[tenant]
-            members = {}
-            for name, member in expected["members"].items():
-                record, body = self.call(region, "api", scope, "GET", "/api/v1/objects/checkpoints/"+member["key"],
-                                         name="snapshot")
-                present = record["status"] != 404
-                if present:
-                    expect(record, 200, f"the checkpoint member {name} in {region}")
-                members[name] = {"key": member["key"], "expected_sha256": member["sha256"],
-                                 "present": present, "sha256": hashlib.sha256(body).hexdigest() if present else None,
-                                 "get_http_id": record["id"]}
-            result["checkpoints"].append({"job_id": identity, "generation": generation, "step": expected["step"],
-                                          "attempt_id": expected["attempt_id"], "members": members,
-                                          "listed": (tenant, identity, generation) in visible})
+        if purpose in ("promotion", "post-switchover", "post-drill", "post-failback", "after-interruption",
+                       "witness-loss"):
+            result["readbacks"] = self.readbacks(region, (
+                (row["tenant"], row["namespace"], row["key"]) for row in result["objects"]
+                if row["namespace"] in ("objects", "markers")))
         result["end_ns"] = time.monotonic_ns()
         self.sink.append("snapshots.jsonl", result)
         return result

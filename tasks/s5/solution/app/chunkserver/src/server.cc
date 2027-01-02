@@ -332,6 +332,25 @@ Response ChunkServer::put_chunk(const Request& req, uint64_t object_id, uint32_t
     }
     collect();
   }
+  if (!ordered && !failed && stored.size() == 3) {
+    // A holder can disappear between the upload acknowledgement and commit.
+    // Preserve the successful fan-out and its checksum in replicated metadata.
+    const auto receipt = "{\"upload_id\":" + json::quote(req.header("x-tide-upload-id")) +
+                         ",\"object_id\":" + json::quote(std::to_string(object_id)) +
+                         ",\"size\":" + json::quote(std::to_string(object_size)) +
+                         ",\"index\":" + std::to_string(index) +
+                         ",\"crc32c\":" + json::quote(crc_hex(expected)) +
+                         ",\"nodes\":" + node_list_json(stored) + "}";
+    failed = true;
+    for (const auto& meta : inventory_.with_role("meta")) {
+      auto reply = http_call("POST", meta.url + "/internal/v1/chunk-stored",
+                             {{"Content-Type", "application/json"}}, receipt, 5000);
+      if (reply.status == 204) {
+        failed = false;
+        break;
+      }
+    }
+  }
   if (failed) {
     return Response::json(502, "{\"code\":\"REPLICATION_FAILED\",\"message\":\"replica fan-out failed\",\"retryable\":true,"
                                "\"definite\":false,\"stored\":" + node_list_json(stored) + "}");

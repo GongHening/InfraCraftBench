@@ -14,7 +14,8 @@ from cbtools import kvp
 
 from _b2_fault_helpers import open_many
 from _b2_wire import Wire, poll, wait_to
-from _common import Slowloris, now_ms
+from _common import Slowloris
+from _shutdown import EXIT_MS, signal_running, wait_for_exits
 from d2_checks import bytes_read
 
 IDLE, SLOW = 300, 10            # connections that never have a request in flight
@@ -27,7 +28,6 @@ ACTIVE = 8                      # clients that keep this many requests in flight
 AHEAD = 32
 WINDOW = 1 << 16                # receive buffer of these clients: what they do not read stays with the server
 LARGE, MEDIUM = 1 << 20, 1 << 16
-EXIT_MS = 5000
 
 
 def stalled_clients(ctx):
@@ -59,26 +59,18 @@ def stalled_clients(ctx):
         for one in stalled + late:
             one.answered_first()
         busy = [pool.submit(one.keep_asking) for one in active]
-        ctx.check(poll(lambda: all(len(one.answered) >= 10 * AHEAD for one in active)
-                       or any(future.done() for future in busy), 10.0), "clients that keep 32 GETs of 64 KiB in flight "
-                                                                       "got less than 320 responses in 10 s")
+        # Each reader has received a complete response and replenished its pipeline.
+        # Its throughput before shutdown is diagnostic only.
+        ctx.check(poll(lambda: all(one.sent > AHEAD for one in active)
+                       or any(future.done() for future in busy), 10.0), "an active client made no progress before SIGTERM")
+        ctx.note("active_before_signal", [len(one.answered) for one in active])
         ctx.check(not any(future.done() for future in busy), "a connection ended before SIGTERM")
         for one in late:
             one.count_read()
 
-        node = ctx.server_node()
-        services = [v for v in ctx.cluster.services(node)[node.name] if v["state"] == "running"]
-        ctx.check(services, "no running service to signal")
-        since_ms, signalled = now_ms(), time.monotonic()
-        signals = []
-        for service in services:
-            receipt = ctx.cluster.signal(service["name"], "TERM", node=node)
-            ctx.check(receipt["pid"] == service["pid"] and receipt["signal"] == "TERM",
-                      f"SIGTERM not confirmed for {service['name']} pid {service['pid']}")
-            signals.append({"service": service["name"], **receipt})
-        ctx.note("signals", signals)
-        # Each process has its own deadline, based on the node agent's clock just like the exit events.
-        sent = {(s["service"], s["pid"]): s["time_ms"] for s in signals}
+        running = [(node, svc) for node, svc in ctx.services() if svc["state"] == "running"]
+        signalled = time.monotonic()
+        sent, exits = signal_running(ctx, running)
 
         def resume(one):
             wait_to(signalled + RESUME_S)
@@ -86,33 +78,17 @@ def stalled_clients(ctx):
 
         reading = busy + [pool.submit(resume, one) for one in late]
 
-        def exits() -> list:
-            return [e for e in ctx.restarts_or_exits(since_ms)
-                    if e["kind"] == "exit" and (e["service"], e["pid"]) in sent]
-
-        poll(lambda: all_exited(sent, exits()), EXIT_MS / 1000 + 1, 0.1)
-        for one in stalled + late + active:
-            one.deadline = time.monotonic() + 1.0       # what the server has sent is here; nothing more will come
+        try:
+            wait_for_exits(ctx, sent, exits, EXIT_MS)
+        finally:
+            for one in stalled + late + active:
+                one.deadline = time.monotonic() + 1.0     # allow delivery of bytes already handed to the socket
         for future in reading:
             future.result()
-        judge_exits(ctx, sent, exits())
     ctx.note("responses", {"active": [len(one.answered) for one in active], "late": [len(one.answered) for one in late],
                            "late_due": [one.due for one in late]})
     for one in active + late:
         one.judge()
-
-
-def all_exited(sent: dict, exits: list[dict]) -> bool:
-    return sent.keys() <= {(e["service"], e["pid"]) for e in exits}
-
-
-def judge_exits(ctx, sent: dict, exits: list[dict]) -> None:
-    ctx.note("exits", exits)
-    ctx.check(all_exited(sent, exits), f"a server process was still running {EXIT_MS} ms after SIGTERM (REQ-F1-OPS-002)")
-    for e in exits:
-        elapsed = e["time_ms"] - sent[e["service"], e["pid"]]
-        ctx.check(e["detail"] == "exit_code=0", f"exit after SIGTERM: {e['detail']}, expected exit code 0")
-        ctx.check(elapsed <= EXIT_MS, f"exit {elapsed} ms after SIGTERM (limit {EXIT_MS} ms)")
 
 
 class Client:

@@ -1,5 +1,6 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 """The collector against a scripted service: a failing stage costs only the checks that read its channel."""
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import http.server
 import io
@@ -290,6 +291,20 @@ class CollectorIsolation(unittest.TestCase):
 
 
 class Examine(unittest.TestCase):
+    def test_ratio_audits_billing_and_transfer_counters(self):
+        by_name = {check["id"]: check for check in CHECKS}
+        for name in ("S11-BIL-001", "S11-OBS-001", "S11-OBS-002"):
+            self.assertIn("ratio", by_name[name]["plans"])
+
+    def test_billing_window_starts_after_selftest(self):
+        clock = SimpleNamespace(epoch_ms=1122, now=lambda: 45000)
+        capture = SimpleNamespace(clock=clock, ep={"billing": ["billing"], "admin": ["admin"]},
+                                  tokens={"tenant": "token"}, admin="control")
+        with patch.object(observe, "query", return_value=dict(status=200, ended_ms=45000, body_b64="")):
+            usage = observe.Capture.usage(capture, {"end_ms": 5500})
+        self.assertEqual(usage["records"][0]["from_ms"], 7000)
+        self.assertEqual(usage["reports"][0]["from"], 7)
+
     def test_every_topology_check_declares_its_channels(self):
         names = {check["entrypoint"].split(":")[1] for check in CHECKS if check["id"] not in grader.LOCAL}
         self.assertEqual(names, set(grader.CHANNELS_READ))
@@ -301,20 +316,33 @@ class Chat(unittest.TestCase):
     CALL = {"id": "x", "phase": "p", "kind": "trace", "class": "short", "case": None, "tenant": "acme",
             "body": {"model": "sim-7b-v1"}, "cancel": None}
 
-    def serve(self, *parts, hold=0.0):
+    def serve(self, *parts, hold=0.0, expect_early_close=False):
         listener = socket.create_server(("127.0.0.1", 0))
         self.addCleanup(listener.close)
+        listener.settimeout(5)
+        stop = threading.Event()
 
         def answer():
             connection, _ = listener.accept()
             with connection:
+                connection.settimeout(5)
                 connection.recv(65536)
                 for part in parts:
-                    connection.sendall(part)
-                    time.sleep(0.05)
-                time.sleep(hold)
+                    try:
+                        connection.sendall(part)
+                    except (BrokenPipeError, ConnectionResetError):
+                        if expect_early_close:
+                            return
+                        raise
+                    if stop.wait(0.05):
+                        return
+                stop.wait(hold)
 
-        threading.Thread(target=answer, daemon=True).start()
+        # Cleanups run in reverse order. Wake the script, propagate any failure, then join the worker.
+        pool = ThreadPoolExecutor(max_workers=1)
+        self.addCleanup(pool.shutdown)
+        self.addCleanup(pool.submit(answer).result)
+        self.addCleanup(stop.set)
         return "127.0.0.1:%d" % listener.getsockname()[1]
 
     def chat(self, address, **options):
@@ -328,11 +356,41 @@ class Chat(unittest.TestCase):
         self.assertEqual((row["status"], row["chunks"]), (0, []))
         self.assertTrue(row["scheduled_ms"] <= row["sent_ms"] <= row["ended_ms"])
 
+    def test_short_lived_duplicate_probe_uses_open_sequence(self):
+        open_sequence = threading.Event()
+        saw_duplicate = threading.Event()
+
+        def request(handler):
+            handler.rfile.read(int(handler.headers["Content-Length"]))
+            if open_sequence.is_set():
+                saw_duplicate.set()
+                handler.reply(409, b"{}")
+            else:
+                open_sequence.set()
+                saw_duplicate.wait(0.3)
+                open_sequence.clear()
+                handler.reply(200, ANSWER)
+
+        service = Service()
+        self.addCleanup(service.server_close)
+        self.addCleanup(service.shutdown)
+        device = SimpleNamespace(tag_stats=lambda tag: {"seqs_open": int(open_sequence.is_set())})
+        capture = SimpleNamespace(clock=client.Clock(), ep={"llm": [service.address]}, tokens={"acme": "t"},
+                                  cluster=SimpleNamespace(devices={"n1": device}), contacts=None, calls=[], phases=[])
+        call = dict(self.CALL, kind="existing", case="duplicate-id")
+        with patch.object(Handler, "do_POST", request):
+            observe.Capture.run_phase(capture, "p", [call], 0)
+        primary, duplicate = capture.calls
+        self.assertEqual((primary["status"], duplicate["status"]), (200, 409))
+        self.assertEqual(primary["request_id"], duplicate["request_id"])
+        self.assertLess(duplicate["sent_ms"], primary["ended_ms"])
+
     def test_response_is_bounded_as_a_whole(self):
         head = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"
         started = time.monotonic()
-        row = self.chat(self.serve(head, *[b": beat\n\n"] * 60), limit_s=0.5)
+        row = self.chat(self.serve(head, *[b": beat\n\n"] * 60, expect_early_close=True), limit_s=0.5)
         self.assertLess(time.monotonic() - started, 2)
+        self.assertGreaterEqual(row["ended_ms"] - row["scheduled_ms"], 500)
         self.assertEqual(row["status"], 200)
         self.assertTrue(row["chunks"])
 

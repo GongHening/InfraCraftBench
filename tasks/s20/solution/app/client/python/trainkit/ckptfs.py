@@ -41,7 +41,8 @@ def valid(directory: Path, job: str | None = None) -> dict | None:
         manifest = json.loads((directory / "manifest.json").read_bytes())
         listed = {entry["path"]: (entry["bytes"], entry["sha256"]) for entry in manifest["files"]}
         if (manifest["format"] != FORMAT or type(manifest["step"]) is not int
-                or type(manifest["world_size"]) is not int or type(manifest["attempt_id"]) is not str
+                or type(manifest["world_size"]) is not int or manifest["world_size"] not in (1, 2, 4, 8)
+                or type(manifest["attempt_id"]) is not str
                 or len(manifest["files"]) != len(FILES) or set(listed) != set(FILES)):
             return None
         if str(manifest["step"]) != directory.name or job not in (None, manifest["job"]):
@@ -50,6 +51,13 @@ def valid(directory: Path, job: str | None = None) -> dict | None:
             data = (directory / name).read_bytes()
             if (len(data), hashlib.sha256(data).hexdigest()) != identity:
                 return None
+            if name == "extra.json":
+                # The manifest itself has no digest. Compare it to the writing ranks, even on a rescale.
+                extra = json.loads(data)
+                if (type(extra["world_size"]) is not int or extra["world_size"] != manifest["world_size"]
+                        or not isinstance(extra["rank_states"], list)
+                        or len(extra["rank_states"]) != manifest["world_size"]):
+                    return None
         return manifest
     except (FileNotFoundError, NotADirectoryError, IsADirectoryError, ValueError, LookupError, TypeError):
         return None  # A damaged manifest can have any content.

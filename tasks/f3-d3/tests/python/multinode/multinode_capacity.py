@@ -9,7 +9,7 @@ import threading
 import time
 
 from .multinode_checkpoints import checkpoint_root, file_digest
-from .multinode_faults import Fault
+from .multinode_faults import Fault, read_held_file
 from .multinode_files import scan_proxy_trace
 from .multinode_probe import TRAINCTL
 from .multinode_sandbox import run
@@ -62,16 +62,16 @@ class CapacityFault(Fault):
         paused = self.held(step, "extra.json write")
         writer = self.gated_writer(paused, cohort)
         rank_zero = next(row for row in witnesses if row["record"]["rank"] == 0)
-        if writer["pid"] != rank_zero["pid"] or paused["offset"] <= 0:
+        if writer["pid"] != rank_zero["pid"] or paused["offset"] < 0:
             raise RuntimeError("capacity gate did not hold the verified extra-state writer")
         tail = base64.b64decode(paused.pop("payload"), validate=True)
         if len(tail) != paused["request_bytes"]:
             raise RuntimeError("capacity observer did not obtain the pending byte range")
         staging = self.site.storage.data / Path(paused["path"]).parent
         committed = checkpoint_root(self.site.storage.data, self.job)
-        if staging.parent != committed:
-            raise RuntimeError("capacity gate belongs to another job")
-        prefix = (staging / "extra.json").read_bytes()
+        if staging.parent != committed or staging.name != f".staging-{step}-{cohort}":
+            raise RuntimeError("capacity gate belongs to another job or attempt")
+        prefix = read_held_file(staging / "extra.json", paused["inode"], 64 << 20, prefix=paused["offset"])
         payload = prefix + tail
         if len(prefix) != paused["offset"] or json.loads(payload)["completed_step"] != step:
             raise RuntimeError("pending capacity snapshot could not be reconstructed from real bytes")
@@ -129,11 +129,12 @@ class CapacityFault(Fault):
         if self.failure_snapshot is None:
             return
         controller = self.site.nodes["controller"]
-        self.rejected_cancel = {"op": "cancel_failed_rejected",
-                                **controller.command(TRAINCTL, "cancel", self.job, "--json", timeout=35)}
-        command = controller.command(TRAINCTL, "resume", self.job, "--json", timeout=35)
+        rejected = controller.command(TRAINCTL, "cancel", self.job, "--json", timeout=30)
+        self.rejected_cancel = {"op": "cancel_failed_rejected", "request_ns": rejected["at_ns"], **rejected}
+        command = controller.command(TRAINCTL, "resume", self.job, "--json", timeout=30)
         value = json.loads(command["stdout"]) if command["exit_code"] == 0 else {}
-        self.resume = {"op": "resume_failed", "request_ns": command["at_ns"], "settled_ns": command["end_ns"],
+        self.resume = {"op": "resume_failed", "request_ns": command["at_ns"], "end_ns": command["end_ns"],
+                       "settled_ns": command["end_ns"],
                        "exit_code": command["exit_code"], "stdout": command["stdout"], "stderr": command["stderr"],
                        "cli_state": value.get("state")}
 
@@ -159,12 +160,13 @@ class CapacityFault(Fault):
                               if row["step"] == step and row["durable_ns"] > fault["at_ns"]), None)
             retries = []
             if committed is not None:
-                staged_model = next((row for row in operations if row["op"] == "fsync_file"
-                                     and row["path"] == committed["sut_path"] + "/model.safetensors"
-                                     and row["at_ns"] > fault["at_ns"]), None)
-                if staged_model is None:
-                    raise RuntimeError("checkpoint retry has no observed model flush")
-                retries.append({"step": step, "at_ns": staged_model["enter_ns"],
+                first = next((row for row in operations if row["op"] == "retry_write"
+                              and row["node"] == actual["node"]
+                              and Path(row["raw_path"]).parent == Path(actual["raw_path"]).parent
+                              and fault["at_ns"] < row["enter_ns"] <= committed["durable_ns"]), None)
+                if first is None:
+                    raise RuntimeError("checkpoint retry has no observed write to the failed transaction")
+                retries.append({"step": step, "at_ns": first["enter_ns"], "trace_ref": first["trace_ref"],
                                 "snapshot_digest": self.digest(capture_dir / committed["snapshot"])})
             episode["checkpoint_retries"] = retries
         elif self.plan["kind"] == "enospc_fail":

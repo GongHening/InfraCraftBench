@@ -63,7 +63,7 @@ credentials and quotas come from the inventory.
 |---|---|---|
 | REQ-X3-DEP-001 | MUST | `build.sh all --out DIR` MUST complete offline (no network access and no package download) from a clean copy of the submission inside the evaluator builder image, exit 0, and produce every artifact the deployment mounts from `--app-dir`; a nonzero exit or a missing artifact is a build failure. |
 | REQ-X3-DEP-002 | MUST | `deploy.sh up --inventory FILE --kubeconfig FILE --app-dir DIR` on a fresh kind cluster MUST create resources only in namespace `rlpost-sut`, schedule every participant Pod by the `rlpost.infracraftbench.dev/role` node label (none on the control-plane node), set CPU and memory requests equal to limits for every container with per-node sums within the allocatable budgets of task/topology.json, exit 0 only once ready, and then keep every Pod Ready with zero container restarts for a continuous 30 s window. |
-| REQ-X3-DEP-003 | MUST | `deploy.sh status` MUST print one JSON object and exit 0 iff the platform is ready (exit 1 otherwise); `deploy.sh down` MUST remove every participant resource except PersistentVolumeClaims and exit 0 again when repeated; a following `up` MUST restore all durable state, so job records, published versions, checkpoints and event sequences read through the API are unchanged. |
+| REQ-X3-DEP-003 | MUST | `deploy.sh status` MUST print one JSON object and exit 0 iff the platform is ready (exit 1 otherwise); `deploy.sh down` MUST remove every participant resource except PersistentVolumeClaims and exit 0 again when repeated; a following `up` MUST restore all durable state, so job records, published versions, checkpoints and event sequences read through the API are unchanged. `deploy.sh down --purge` MUST remove every participant resource, including PersistentVolumeClaims. |
 
 ### 4.2 Immutable workload and isolation
 
@@ -244,9 +244,9 @@ self-tests never count as evidence.
 
 ## 7. Evaluation protocol
 
-The default profile (`single-host-v8`) runs the four workload families `clean`,
+The default profile (`single-host-v9`) runs the four workload families `clean`,
 `tenancy`, `adaptive_a` and `adaptive_b` once with seed 29 for 4 platform cases. The
-full profile (`single-host-v8-full`) runs each family with seeds 13, 29 and 71 for 12
+full profile (`single-host-v9-full`) runs each family with seeds 13, 29 and 71 for 12
 platform cases. Every case uses a fresh kind cluster. The profiles share all checks and
 performance metrics. Their results are recorded separately. See
 `task/workload/README.md` and `task/faults/plans.json`.

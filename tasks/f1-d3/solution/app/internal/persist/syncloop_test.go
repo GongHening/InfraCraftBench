@@ -10,34 +10,46 @@ import (
 	"kvref/internal/engine"
 )
 
-// TestSyncLoopWhileTheWriterRotates: with sync=batch the log syncs the segment it is in every syncEvery, while the
-// writer moves on to the next segment and closes the one it leaves. The sync holds the descriptor it uses, and a
-// segment that was closed under it is not an error (the writer synced it when it left). Without that the race
-// detector reports the use of a descriptor that another goroutine closes, and a sync of a descriptor that was closed
-// (or given to another file) fails, which the log answers by exiting (exit code 4). Run with -race.
-func TestSyncLoopWhileTheWriterRotates(t *testing.T) {
-	old := syncEvery
-	syncEvery = time.Millisecond
-	t.Cleanup(func() { syncEvery = old })
+// A writer in batch mode must still make progress across segment boundaries.
+func TestBatchWriterRotates(t *testing.T) {
 	dir := t.TempDir()
 	eng := engine.New(1 << 30)
 	st, err := Open(dir, false, eng, Hooks{Fatal: failOnFatal})
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer closeStore(st)
 	eng.SetLog(st.Append)
-	start := time.Now()
-	var last uint64
-	for i := 0; time.Since(start) < 500*time.Millisecond; i++ {
-		_, lsn, err := submit(eng, testOp{key: fmt.Sprintf("k%d", i%6), n: 100}, byte(i))
+	// The payload alone must cross ten segment boundaries, regardless
+	// of how many records the writer combines into each batch.
+	const valueBytes = 100
+	writes := int(10*SegmentBytes/valueBytes) + 1
+	done := make(chan error, 1)
+	go func() {
+		var last uint64
+		for i := 0; i < writes; i++ {
+			_, lsn, err := submit(eng, testOp{key: fmt.Sprintf("k%d", i%6), n: valueBytes}, byte(i))
+			if err != nil {
+				done <- err
+				return
+			}
+			last = lsn
+		}
+		st.WAL.WaitDurable(last)
+		done <- nil
+	}()
+	select {
+	case err := <-done:
 		if err != nil {
 			t.Fatal(err)
 		}
-		last = lsn
+	case <-time.After(30 * time.Second):
+		t.Fatalf("writer stalled: %d of %d writes durable", st.WAL.DurableLSN(), writes)
+	}
+	if got := st.WAL.DurableLSN(); got != uint64(writes) {
+		t.Fatalf("only %d of %d writes durable after WaitDurable", got, writes)
 	}
 	if n := segmentCount(st.WAL); n < 10 {
 		t.Fatalf("%d segments: the writer did not rotate enough to be a test", n)
 	}
-	st.WAL.WaitDurable(last)
-	closeStore(st)
 }

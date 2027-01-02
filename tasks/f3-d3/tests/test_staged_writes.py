@@ -13,6 +13,8 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent / "python"))
 try:
     from multinode.multinode_faults import model_shapes, proxy_gates, verify_staging
+    from multinode.multinode_files import scan_proxy_trace
+    from multinode.multinode_power import held_rename
 finally:
     sys.path.pop(0)
 
@@ -52,7 +54,7 @@ class StagingTest(unittest.TestCase):
         return paused
 
     def test_partial_model_and_completed_flush(self):
-        for name in (".tmpxbYDUK", "model.safetensors"):
+        for name in (".tmp", ".tmpxbYDUK", "model.safetensors"):
             path = self.stage / name
             path.write_bytes(self.model[:-832])
             if name.startswith(".tmp"):
@@ -65,10 +67,41 @@ class StagingTest(unittest.TestCase):
                              (len(self.model), self.ready["state_digest"]["model"]))
             with self.assertRaises(ValueError):
                 self.verify(path, "shard_write", **dict(args, payload=base64.b64encode(b"x"*832)))
-            for override in (dict(inode=0), dict(offset=0), dict(path=event["path"].replace("/job-j1/", "/job-z/")),
+            for override in (dict(inode=0), dict(offset=-1), dict(path=event["path"].replace("/job-j1/", "/job-z/")),
                              dict(path=event["path"].replace("74-a", "74-other"))):
                 with self.assertRaises(RuntimeError):
                     self.verify(path, "shard_write", **{**args, **override})
+
+    def test_one_full_model_request_at_offset_zero(self):
+        path = self.stage / ".tmp"
+        path.touch()
+        event = self.verify(path, "shard_write", op="write", offset=0, request_bytes=len(self.model),
+                            payload=base64.b64encode(self.model))
+        self.assertEqual(event["model_digest"], self.ready["state_digest"]["model"])
+
+    def test_atomic_rename_modes_preserve_the_observed_writer_and_flush(self):
+        for op, flags in (("RENAME", "0"), ("RENAME2", "0"), ("RENAME2", "NOREPLACE"),
+                          ("RENAME2", "EXCHANGE"), ("RENAME2", "WHITEOUT")):
+            with self.subTest(op=op, flags=flags):
+                path = self.root / "trace"
+                trace = [
+                    '1 rx 1: MKDIR n1 "ckpt" p15', '2 tx 1: OK, {n2 g1 i1:2 ',
+                    '3 rx 2: MKDIR n2 "j" p15', '4 tx 2: OK, {n3 g1 i1:3 ',
+                    '5 rx 3: MKDIR n3 ".staging-49-a" p15', '6 tx 3: OK, {n4 g1 i1:4 ',
+                    '7 rx 4: CREATE n4 ".tmp" p15', '8 tx 4: OK, {n5 g1 i1:5 ',
+                    '9 rx 5: FSYNC n5 p15', '10 tx 5: OK',
+                    f'11 rx 6: {op} n4 {{i4 {flags}}} ".tmp" "model.safetensors" p15', '12 tx 6: OK',
+                    f'13 rx 7: {op} n3 {{i3 {flags}}} ".staging-49-a" "49" p15', '15 tx 7: OK',
+                ]
+                path.write_text("\n".join(trace) + "\n")
+                events = scan_proxy_trace(path, "worker-0", 1)
+                if flags in ("EXCHANGE", "WHITEOUT"):
+                    self.assertFalse(any(row["op"] == "rename" for row in events))
+                    continue
+                flushed, _, published = events
+                self.assertEqual((flushed["inode"], flushed["path"]), (5, "/shared/ckpt/j/49/model.safetensors"))
+                self.assertTrue(held_rename(published, dict(pid=15, inode=4, source="ckpt/j/.staging-49-a",
+                                                            path="ckpt/j/49", at_ns=14)))
 
     def test_manifest_binds_verified_shards(self):
         files = []

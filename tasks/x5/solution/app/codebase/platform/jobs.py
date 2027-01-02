@@ -265,6 +265,8 @@ class Jobs:
             if row is None or self.replica.confirmed < row[0]:
                 return
             retained = job["resumed_from"] if job["state"] in ACTIVE else None
+            if retained and job["completed_step"] is not None and job["completed_step"] > retained["step"]:
+                retained = None    # the resumed ranks have already finished restoring
             deleting = [group for group in groups[job["keep_last"]:]
                         if retained is None or group["generation"] != retained["generation"]]
             updates = []

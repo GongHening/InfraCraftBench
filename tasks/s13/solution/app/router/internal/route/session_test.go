@@ -10,7 +10,7 @@ import (
 
 func admit(t *testing.T, pool *Pool, model, key string) *Admission {
 	t.Helper()
-	a, err := pool.Admit(context.Background(), model, key)
+	a, err := pool.Admit(context.Background(), model, key, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,7 +29,7 @@ func succeed(t *testing.T, pool *Pool, key string) string {
 func TestModels(t *testing.T) {
 	pool := openPool(t, t.TempDir())
 	for _, model := range []string{"sim-7b-v9", "sim-7b/v1", "v1", "", v2} {
-		if _, err := pool.Admit(context.Background(), model, ""); err != ErrUnknownModel {
+		if _, err := pool.Admit(context.Background(), model, "", ""); err != ErrUnknownModel {
 			t.Errorf("%q: %v", model, err)
 		}
 	}
@@ -85,6 +85,28 @@ func TestEveryRequestKeepsASessionAlive(t *testing.T) {
 	}
 	if !s.expired(time.Now().Add(sessionLifetime)) {
 		t.Fatal("the session never expires")
+	}
+}
+
+func TestResumeRefreshesOnlyMatchingLiveSession(t *testing.T) {
+	pool := openPool(t, t.TempDir())
+	setWeight(t, pool, 100)
+	succeed(t, pool, "live")
+	setWeight(t, pool, 0)
+	succeed(t, pool, "changed")
+	for _, key := range []string{"live", "changed", "absent"} {
+		a, err := pool.Admit(context.Background(), "sim-7b:support", key, v2)
+		if err != nil || a.Release.Name != v2 || a.Adapter != "support-r6" {
+			t.Fatalf("resume %q: %v, %v", key, a, err)
+		}
+		if (a.Binding() != nil) != (key == "live") {
+			t.Fatalf("resume %q: unexpected binding %v", key, a.Binding())
+		}
+		a.Confirm()
+		a.End()
+	}
+	if succeed(t, pool, "changed") != v1 || succeed(t, pool, "absent") != v1 {
+		t.Fatal("an old retry changed a later session")
 	}
 }
 
@@ -157,7 +179,7 @@ func TestWeightChangeDuringFirstRequest(t *testing.T) {
 			waiting := make(chan struct{}, 1)
 			second := make(chan string, 1)
 			go func() {
-				a, err := pool.Admit(waitSignal{ctx, waiting}, "sim-7b:support", "s")
+				a, err := pool.Admit(waitSignal{ctx, waiting}, "sim-7b:support", "s", "")
 				if err != nil {
 					second <- ""
 					return

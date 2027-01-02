@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 
-from checks_rl import (_check_inputs, _drops_reconciled, _faults_applied, _publication, _quiescent_metrics,
+from checks_rl import (_buffer_peak, _check_inputs, _drops_reconciled, _faults_applied, _publication, _quiescent_metrics,
                        _replay_compare, _setup)
 from model import Incomplete, InfraError, require, strict_json
 from rewardlog import RewardLog
-from telemetry import check_events, single
+from telemetry import check_events, collect_pages, single
 
 NS = 10**9
 
@@ -47,10 +47,6 @@ def _pair(context, seed):
 def _decision_http(case, job, target, bound):
     expected = {"effective_update": target, "versions": bound}
     accepted = case.http("adaptive.apply")
-    before, after = case.http("adaptive.before"), case.http("adaptive.after")
-    if not (before.end_ns <= accepted.start_ns <= accepted.end_ns <= after.start_ns
-            <= after.end_ns <= case.http("adaptive.repeat").start_ns):
-        raise InfraError("decision events were not captured around the first PUT")
     for tag in ("apply", "repeat", "replay"):
         exchange = case.http("adaptive." + tag)
         if (exchange.method != "PUT" or exchange.target != "/v1/jobs/%s/staleness" % job["job_id"]
@@ -73,13 +69,22 @@ def _decision_http(case, job, target, bound):
 
 
 def _events_at(case, tag):
-    exchange = case.http("adaptive." + tag)
-    body = exchange.json()
-    require(exchange.status == 200 and isinstance(body, dict) and isinstance(body.get("items"), list)
-            and "next_after_seq" in body and body["next_after_seq"] is None,
-            "short decision-window event stream not returned in full")
-    check_events(body["items"])
-    return body["items"]
+    prefix = "adaptive." + tag
+    items = collect_pages(case, prefix, "next_after_seq", "after_seq")
+    check_events(items)
+    accepted = case.http("adaptive.apply")
+    start, stop = ((0, accepted.start_ns) if tag == "before" else
+                   (accepted.end_ns, case.http("adaptive.repeat").start_ns))
+    for index, page in enumerate(case.http_prefix(prefix + "#")):
+        if page.id != f"{prefix}#{index}" or not start <= page.start_ns <= page.end_ns <= stop:
+            raise InfraError("decision events were not captured around the first PUT")
+        start = page.end_ns
+        body = page.json()
+        cursor = body["next_after_seq"]
+        require(0 < len(body["items"]) <= 100 and (cursor is None or
+                (type(cursor) is int and cursor == body["items"][-1]["seq"])),
+                f"{prefix}: invalid page size or event cursor")
+    return items
 
 
 def _expected_pairs(initial, total, target, bound):
@@ -121,7 +126,7 @@ def boundary(context, seed):
         drops = _check_schedule(view, target, bound, decision.start_ns)
         before, after = _events_at(case, "before"), _events_at(case, "after")
         final = context.final_list(case, job, "events")
-        check_events(final)
+        events = check_events(final)
         require(before == after[:len(before)] and after == final[:len(after)], "event prefix changed across decision or crash")
         require(not any(e["type"] == "group_dropped" for e in before), "groups dropped before PUT")
         observed = [(e["position"], e["version"], e["reason"]) for e in after if e["type"] == "group_dropped"]
@@ -138,7 +143,9 @@ def boundary(context, seed):
         for reason in ("stale", "superseded", "cancelled"):
             actual = single(metrics, "rlpost_groups_dropped_total", job_id=view.job_id, tenant=job["tenant"], reason=reason)
             require(actual == (len(drops) if reason == "stale" else 0), "wrong drop metric after recovery")
-        result[case.family] = {"effective_update": target, "versions": bound, "stale": len(drops)}
+        peak = _buffer_peak(view, events.get("group_dropped", []), decision.start_ns)
+        result[case.family] = {"effective_update": target, "versions": bound, "stale": len(drops),
+                               "peak_buffered_samples": peak}
     return result
 
 

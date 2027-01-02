@@ -5,6 +5,7 @@ import math
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from native_reducer import reduce
 from common import NS
@@ -70,7 +71,8 @@ class MetricTests(unittest.TestCase):
         case["markers"][0]["visible"] = []
         self.assertEqual(reduce(check, e, case)["status"], "FAIL")
 
-    def test_wan_success_fraction_requires_real_progress(self):
+    @patch("serving.verify_outputs")
+    def test_wan_success_fraction_requires_real_progress(self, verify):
         from dr import wan_partition_no_failover
 
         events = {"wan-partition-start": NS, "wan-partition-end": 101 * NS}
@@ -93,6 +95,7 @@ class MetricTests(unittest.TestCase):
         result = wan_partition_no_failover(e, case)
         self.assertEqual(result["max_gap_s"], 9)
         self.assertEqual(result["success"], .98)
+        self.assertEqual(len(verify.call_args.args[2]), 98)
         for i in range(56, 60):
             records["w%d" % i]["status"] = 503
         self.assertIn("no write for 10.3 s", reduce(wan_partition_no_failover, e, case)["detail"])

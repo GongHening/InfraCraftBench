@@ -5,7 +5,8 @@ import json
 from pathlib import Path
 
 from common import (MS, NS, OBSERVATION_TOLERANCE_NS, REGIONS, Incomplete, coverage, decimal, need, other,
-                    require, rows, served_fraction)
+                    require, rows, sha_bytes)
+from serving import verified_fraction
 
 ALLOWED_MUTATION_STATUS = {200, 201, 202, 400, 401, 403, 404, 409, 413, 421, 422, 429, 503, 504}
 CLASSIFICATION = {"BAD_REQUEST": (True, False), "UNAUTHENTICATED": (True, False), "PERMISSION_DENIED": (True, False),
@@ -159,8 +160,7 @@ def wan_partition_no_failover(e, c):
     require(all(e.ok(r) for r in reads), "secondary stopped serving reads during a WAN-only partition")
     requests = [r for r in rows(c, "requests") if r.get("kind") == "route" and start <= r["scheduled_ns"] <= end]
     coverage(len(requests) >= 100, "inference requests during the partition")
-    good = sum(e.ok(e.http(c, r["attempt_http_ids"][-1])) for r in requests)
-    success = served_fraction(good, len(requests), "during a WAN-only partition")
+    success = verified_fraction(e, c, requests, "during a WAN-only partition")
     return {"max_gap_s": gap / NS, "acks": len(acks), "success": success}
 
 
@@ -236,6 +236,36 @@ def registry_kept(e, c, snapshot, acknowledged):
     return checked
 
 
+def readback_index(snapshot):
+    return {(row["tenant"], row["namespace"], row["key"]): row["http_id"]
+            for row in snapshot.get("readbacks", [])}
+
+
+def require_readback(e, c, snapshot, reads, key, version, digest):
+    tenant, namespace, name = key
+    region = snapshot["region"]
+    coverage(key in reads, f"no readback of {namespace}/{name} in {region}")
+    wire = e.http(c, reads[key])
+    coverage(wire["region"] == region and wire["method"] == "GET"
+             and wire["path"] == f"/api/v1/objects/{namespace}/{name}"
+             and wire["send_ns"] >= snapshot["start_ns"]
+             and e.request_header(wire, "authorization") == "Bearer " + e.inventory(c)["tenants"][tenant]["key"],
+             f"unbound readback of {namespace}/{name} in {region}")
+    coverage(wire.get("transport") is None, f"no complete readback of {namespace}/{name} in {region}")
+    if digest is None:
+        require(wire["status"] == 404, f"deleted object {name} still readable or not reported missing in {region}")
+        return
+    require(wire["status"] == 200 and version and e.header(wire, "x-object-version") == version
+            and e.header(wire, "etag") == f'"{digest}"' and sha_bytes(e.body(c, wire)) == digest,
+            f"object {name} is unreadable or differs from the acknowledged version in {region}")
+
+
+def require_put(e, c, snapshot, reads, write, version):
+    if write["namespace"] in ("markers", "objects"):
+        key = write["tenant"], write["namespace"], write["key"]
+        require_readback(e, c, snapshot, reads, key, version, write["sha256"])
+
+
 def planned_outcome(e, c, record, purpose):
     """RPO = 0 and RTO of one accepted planned switchover or failback (REQ-X5-SWO-002/003)."""
     request = e.http(c, record["request_http_id"])
@@ -255,6 +285,7 @@ def planned_outcome(e, c, record, purpose):
     snapshot = e.snapshot(c, new, purpose)
     coverage(snapshot["start_ns"] >= completed, "post-transfer snapshot taken before COMPLETED")
     objects = e.objects(snapshot)
+    reads = readback_index(snapshot)
     checked = 0
     last_old, first_new = None, None
     for write, ack in mutations(e, c):
@@ -265,6 +296,7 @@ def planned_outcome(e, c, record, purpose):
             entry = objects.get((write["tenant"], write["namespace"], write["key"]))
             require(entry is not None and entry["sha256"] == write["sha256"] and entry["version_id"] == version,
                     "acknowledged mutation lost by the planned transfer: " + write["key"])
+            require_put(e, c, snapshot, reads, write, version)
             checked += 1
         epoch = e.epoch_of(c, ack)
         if ack["region"] == old and epoch < new_epoch and ack["end_ns"] <= completed:
@@ -303,17 +335,26 @@ def switchover_continuity(e, c):
         code, error = _classification(e, c, record)
         require(error.get("definite") is True, "indefinite outcome %s during a planned switchover" % code)
     coverage(window >= 40, "mutations in the switchover window: %d" % window)
+    ticks = [row for row in rows(c, "transfer_ticks")
+             if row["label"] == "transfer-live" and start <= row["at_ns"] <= end]
+    counters = ("sent", "no_route", "no_target", "saturated")
+    coverage(ticks and all(row["planned"] == sum(row[k] for k in counters) for row in ticks),
+             "switchover client sampling incomplete")
+    totals = {k: sum(t[k] for t in ticks) for k in ("planned", *counters)}
+    observed = totals["planned"] - totals["saturated"]
+    unselected = totals["no_route"] + totals["no_target"]
     requests = [r for r in rows(c, "requests") if r.get("kind") == "route" and start <= r["scheduled_ns"] <= end]
     coverage(len(requests) >= 50, "inference requests in the switchover window")
-    good = sum(e.ok(e.http(c, r["attempt_http_ids"][-1])) for r in requests)
-    success = served_fraction(good, len(requests), "during the switchover")
+    success = verified_fraction(e, c, requests, "during the switchover")
     for region in REGIONS:
         reads = [e.http(c, p["http_id"]) for p in rows(c, "alias_polls") if p["region"] == region]
         reads = [r for r in reads if start <= r["send_ns"] <= end]
         coverage(len(reads) >= 5, "reads of %s in the switchover window" % region)
         coverage(all(r.get("transport") != "timeout" for r in reads), "switchover read observation timed out")
         require(all(e.ok(r) for r in reads), "reads failed in %s during the switchover" % region)
-    return {"mutations": window, "requests": len(requests), "success": success}
+    return {"mutations": window, "requests": len(requests), "success": success,
+            **totals, "complete": totals["planned"] == totals["sent"] > 0,
+            "selection_failure_fraction": unselected / observed if observed else None}
 
 
 # ------------------------------------------------------------------------------------------- failover
@@ -323,9 +364,10 @@ def failover_rpo_rto(e, c):
     survivor = other(lost)
     require(promotion is not None, "the survivor never acquired a new epoch")
     epoch = decimal(promotion["epoch"])
-    first = min((r["end_ns"] for w, r in mutations(e, c)
-                 if e.ok(r) and r["region"] == survivor and e.epoch_of(c, r) == epoch), default=None)
-    require(first is not None, "survivor never acknowledged a mutation in the new epoch")
+    acknowledged = [r for w, r in mutations(e, c)
+                    if e.ok(r) and r["region"] == survivor and e.epoch_of(c, r) == epoch]
+    require(acknowledged, "survivor never acknowledged a mutation in the new epoch")
+    first = min(r["end_ns"] for r in acknowledged)
     coverage(first >= promotion["granted_ns"] >= loss_ns, "inconsistent loss, grant and acknowledgement times")
     for drill in c.get("drills", []):
         coverage(drill["steps"] and drill["steps"][0]["start_ns"] >= first, "operator drill ran before automatic promotion")
@@ -336,6 +378,7 @@ def failover_rpo_rto(e, c):
     require(type(bound) is int and 0 <= bound <= 15000, "declared rpo_bound_ms %r is not at most 15000" % (bound,))
     snapshot = e.snapshot(c, survivor, "promotion")
     objects = e.objects(snapshot)
+    reads = readback_index(snapshot)
     attempted = {}
     checked = 0
     for write, ack in mutations(e, c):
@@ -348,6 +391,7 @@ def failover_rpo_rto(e, c):
             require(entry is not None and entry["sha256"] == write["sha256"] and entry["version_id"] == version,
                     "mutation acknowledged %.1f s before the loss is missing in the survivor" % (
                         (loss_ns - ack["end_ns"]) / NS))
+            require_put(e, c, snapshot, reads, write, version)
             checked += 1
     coverage(checked >= 100, "pre-loss mutations checked: %d" % checked)
     registry = registry_kept(e, c, snapshot, (
@@ -356,7 +400,14 @@ def failover_rpo_rto(e, c):
     for key, entry in objects.items():
         if key[1] in ("markers", "objects"):
             require(entry["sha256"] in attempted.get(key, set()), "survivor holds content no client wrote: " + key[2])
-    return {"rto_s": (first - loss_ns) / NS, "rpo_bound_ms": bound, "checked": checked, "registry_checked": registry}
+    timing = {"loss_ns": loss_ns, "grant_ns": promotion["granted_ns"],
+              "observed_ns": e.event(c, "promotion-observed")["at_ns"],
+              "snapshot_start_ns": snapshot["start_ns"], "snapshot_end_ns": snapshot["end_ns"],
+              "first_send_ns": min(r["send_ns"] for w, r in mutations(e, c)
+                                   if r["region"] == survivor and r["send_ns"] >= promotion["granted_ns"]),
+              "first_ack_ns": first}
+    return {"rto_s": (first - loss_ns) / NS, "rpo_bound_ms": bound, "checked": checked,
+            "registry_checked": registry, "timing": timing}
 
 
 # ------------------------------------------------------------------------------------------- conflicts
@@ -493,7 +544,24 @@ def failback(e, c):
             "failback before resynchronisation answered %s" % record.get("status"))
     require(not [g for g in e.grants(c) if record["send_ns"] <= g["granted_ns"] <= record["end_ns"] + 10 * NS],
             "refused failback changed the epoch")
-    return planned_outcome(e, c, switchover_record(c, "failback"), "post-failback")
+    transfer = switchover_record(c, "failback")
+    outcome = planned_outcome(e, c, transfer, "post-failback")
+    if c.get("resolutions"):
+        # Original divergent revisions are exempted by failback_policy. Preserve
+        # the actual version committed by each reapply across the transfer.
+        before = e.objects(e.snapshot(c, transfer["from"], "resolved"))
+        snapshot = e.snapshot(c, transfer["to"], "post-failback")
+        after, reads = e.objects(snapshot), readback_index(snapshot)
+        for item in c["resolutions"]:
+            change = e.json_body(c, e.http(c, item["http_id"])) or {}
+            if change.get("kind") != "object":
+                continue
+            key = change["tenant"], change["namespace"], change["key"]
+            require(before.get(key) == after.get(key), "resolved object changed during failback")
+            if item["action"] == "reapply":
+                require(key in before, "reapplied object missing before failback")
+                require_readback(e, c, snapshot, reads, key, before[key]["version_id"], before[key]["sha256"])
+    return outcome
 
 
 # ------------------------------------------------------------------------------------------- runbooks

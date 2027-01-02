@@ -215,6 +215,9 @@ class Coordinator:
             self.transition(j, 'RUNNING')
             active.append(j)
 
+    def active_jobs(self, tenant):
+        return sum(j['state'] in ('PENDING', 'RUNNING') for j in self.jobs(tenant))
+
     def submit(self, tenant, key, spec):
         validate_idempotency_key(key)
         validate(spec, self.schema)
@@ -234,8 +237,7 @@ class Coordinator:
                 raise ApiError('CONFLICT')
             return saved['status'], json.loads(saved['body'])
         quota = self.quota(tenant)
-        active = sum(j['state'] in ('PENDING', 'RUNNING') for j in self.jobs(tenant))
-        if (active >= quota['max_active_jobs'] or spec['rollout_workers'] > quota['max_rollout_workers']
+        if (self.active_jobs(tenant) >= quota['max_active_jobs'] or spec['rollout_workers'] > quota['max_rollout_workers']
                 or spec['buffer']['max_samples'] > quota['max_buffered_samples']):
             status, body = 429, ApiError('QUOTA_EXCEEDED').body
         else:
@@ -317,6 +319,8 @@ class Coordinator:
         j = self.get(job, tenant)
         if j['state'] not in ('CANCELLED', 'FAILED'):
             raise ApiError('FAILED_PRECONDITION')
+        if self.active_jobs(tenant) >= self.quota(tenant)['max_active_jobs']:
+            raise ApiError('QUOTA_EXCEEDED')
         j['error'] = None
         self.transition(j, 'PENDING', 'operator')
         self.schedule()

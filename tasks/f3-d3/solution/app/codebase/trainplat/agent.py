@@ -71,17 +71,26 @@ class Rank:
     def __init__(self, number: int, process: subprocess.Popen, beats: int):
         self.number, self.process = number, process
         self.fenced = False                              # ended by the platform
-        self.silent: float | None = None                 # seconds since its last sign of life, none before the first
+        self.silent = 0.0                               # only a launched process has a silence clock
         threading.Thread(target=self.listen, args=(beats,), daemon=True).start()
 
     def listen(self, beats: int) -> None:
         """Follow the signs of life. What counts is how often this has waited in vain, not the clock: while the
         whole node stands still, so does the rank."""
+        initializing, progress = True, None
         while True:
             ready, _, _ = select.select([beats], [], [], BEAT_WAIT_SECONDS)
             if not ready:
-                self.silent = None if self.silent is None else self.silent + BEAT_WAIT_SECONDS
+                self.silent += BEAT_WAIT_SECONDS
+                if initializing:
+                    # The frozen script imports torch before it can start its heartbeat.
+                    # A slow import still consumes CPU, a stopped process does not.
+                    ticks = processes.cpu_ticks(self.process.pid)
+                    if ticks is not None and ticks != progress:
+                        progress = ticks
+                        self.silent = 0.0
             elif os.read(beats, 4096):
+                initializing = False
                 self.silent = 0.0
             else:
                 os.close(beats)

@@ -30,8 +30,8 @@ Containers have no volumes, so everything that must survive is an object in the 
 A **receipt** is the charge of an operation, its stored response and the key that repeats it, in one
 record. A write is committed exactly when its log object exists, so there is no moment at which the
 document is durable but its charge or its key is not. A query is answered after its receipt is
-durable. Only while the bucket fails are queries answered without waiting for it. Their receipts are
-written when it is back, and a coordinator that is killed before that loses them.
+durable. A temporary bucket outage delays the reply (the final event for a stream). If the
+wait times out the outcome is indefinite. A replay also waits for the pending receipt.
 
 ## How failures are handled
 

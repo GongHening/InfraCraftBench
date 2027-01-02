@@ -138,7 +138,9 @@ class Crowd:
             opened, tokens = row["seqs_open"] > 0, int(row["tokens_produced"])
             if tokens > member.tokens:
                 member.preempted = False
-            if member.open and not opened and tokens < member.length:
+            # Opening a sequence does not imply that the prefill budget reached it.
+            written = tokens or int(row["prefill_tokens"]) or int(row["decode_tokens"])
+            if member.open and not opened and written and tokens < member.length:
                 member.preempted = True
             if (opened, tokens) != (member.open, member.tokens):
                 member.open, member.tokens, member.changed_ns = opened, tokens, now
@@ -170,11 +172,20 @@ def big_requests(load, numbers):
     return bodies
 
 
-def suspended(device, tag, at):
-    """Whether the request waited for its recomputation then: it had had a sequence on the device and had none."""
-    sequences = device.seqs(tag)
-    return (any(seq["closed"] and seq["closed"] <= at for seq in sequences)
-            and not any(seq["opened"] <= at < (seq["closed"] or math.inf) for seq in sequences))
+def suspended(device, member, at, through=None):
+    """Prove a completed KV write, eviction and an unfinished request without a sequence at the intervention."""
+    through = at if through is None else through
+    entries = device.completed_entries([member.tag])
+    sequences = device.sequences
+    if any(seq["tag"] == member.tag and seq["opened"] <= through and (seq["closed"] or math.inf) > at
+           for seq in sequences.values()):
+        return False
+    # Join the write to its own sequence, including the epoch and daemon incarnation.
+    for _, incarnation, step, entry in entries:
+        seq = sequences[incarnation, step[1], entry[1]]
+        if entry[3] > 0 and seq["closed"] and seq["opened"] <= step[4] <= seq["closed"] <= at:
+            return sum(token["produced_ns"] <= through for token in device.token_events(member.tag)) < member.length
+    return False
 
 
 # ---- clients that leave
@@ -191,6 +202,22 @@ def gone(ctx, clients):
     late = {tag for tag, tokens in produced.items() if any(token["produced_ns"] > limits[tag] for token in tokens)}
     late |= {tag for tag, _, step, _ in device.completed_entries(limits) if step[2] > limits[tag]}
     ctx.check(not late, f"the device worked for {len(late)} of {len(limits)} requests later than 1000 ms after their client had left")
+    # completed_entries seals the sequence logs too. Reset and DEVICE_ERROR clear
+    # open sequences without individual close records, so keep the live check above.
+    epoch = None
+    for seq in device.sequences.values():
+        deadline = limits.get(seq["tag"])
+        if deadline is None:
+            continue
+        released = seq["closed"]
+        if released is None:
+            released = next((at for at in ctx.faults if at >= seq["opened"]), None)
+        if released is None:
+            if epoch is None:
+                epoch = int(device.stats()["epoch"])
+            ctx.check(seq["epoch"] != epoch, f'{seq["tag"]}: missing sequence close in the current epoch')
+        ctx.check(seq["opened"] < deadline and (released is None or released <= deadline),
+                  f'{seq["tag"]}: device sequence held or reopened 1000 ms after disconnect')
     return produced
 
 
@@ -231,61 +258,78 @@ def disconnects(ctx):
         for response in left:
             ctx.check(response.cancelled, f"a stream ended before its client left: {response.status} {response.error or ''}")
         gone(ctx, early + left)
-        ctx.verify_many([job.result() for job in neighbours])
-    recover(ctx)
+        stayed = [job.result() for job in neighbours]
+        ctx.verify_many(stayed)
+    recover(ctx, max(client.ended_ns for client in early + left + stayed))
     gone(ctx, early + left)     # none of them came back when the device had room again
     ctx.empty(flush=False)
 
 
 def aimed_disconnects(ctx):
-    """Clients leave in a state that comes with a shortage of memory: FLT-009 while the request waits for its first Step, FLT-010 while
-    it is preempted and waits, FLT-008 while a Step recomputes its KV. The records of the device tell which closes hit the state."""
+    """FLT-009 cancels before the first Step. FLT-008 cancels both before and during recomputation."""
     key = identity(ctx)
     device, = ctx.devices
     load, numbers = Workloads(ctx), itertools.count()
-    closes = hits = 0
+    closes = hits = waiting_closes = waiting_hits = 0
 
     def aim(member, others):
         now = time.monotonic_ns()
         if key == "FLT-009":
             waits = not (member.open or member.preempted or member.tokens) and any(other.open for other in others)
             return waits and now - member.sent_ns >= 2 * TRANSIT
-        if key == "FLT-010":
-            return member.waits() and now - member.changed_ns >= 2 * TRANSIT
         return member.preempted and member.open and device.stats()["step_in_flight"]
 
     for wave in itertools.count(1):
         bodies, bounds = (big_requests(load, numbers), LONG) if key == "FLT-009" else ([growing(ctx) for _ in range(12)], {})
         with ThreadPoolExecutor(max_workers=len(bodies)) as pool:
             crowd = Crowd(ctx, pool, bodies, **bounds)
+            waiting = None
             while crowd.busy():
                 members = crowd.look()
                 for member in members:
-                    if not member.ended_ns and aim(member, members):
+                    if member.ended_ns:
+                        continue
+                    if (key == "FLT-008" and not waiting_hits and waiting is None and member.waits()
+                            and any(other.open and other.tokens and not other.ended_ns for other in members)):
+                        member.leave()
+                        if member.ended_ns:
+                            waiting = member
+                    elif aim(member, members):
                         member.leave()
                 time.sleep(.001)
             responses = [job.result() for job in crowd.jobs]
-        ctx.verify_many([response for response in responses if not response.cancelled])
+        stayed = [response for response in responses if not response.cancelled]
+        ctx.verify_many(stayed)
         left = [member for member in crowd.members.values() if member.ended_ns]
         if left:
             gone(ctx, left)
         ctx.empty(flush=False)
+        if waiting is not None:
+            left.remove(waiting)     # this close does not count toward the in-Step trials
+            waiting_closes += 1
+            at = waiting.ended_ns
+            neighbours = device.token_events_for([response.tag for response in stayed])
+            if (suspended(device, waiting, at) and
+                    any(events and events[0]["produced_ns"] <= at < events[-1]["produced_ns"] for events in neighbours.values())):
+                waiting_hits += 1
         closes += len(left)
         if key == "FLT-009":
             started = {tag for tag, _, step, _ in device.completed_entries(crowd.members)
                        if step[2] <= (crowd.members[tag].ended_ns or math.inf)}
             hits += sum(member.tag not in started for member in left)
-        elif key == "FLT-010":
-            hits += sum(suspended(device, member.tag, member.ended_ns) for member in left)
+            covered = hits >= 20
         else:
             repeated = recomputations(device, crowd.members)
             hits += sum(any(step[2] <= member.ended_ns < step[4] for step, _ in repeated[member.tag]) for member in left)
-        if closes >= 20 and hits >= (3 if key == "FLT-008" else 20):     # the Step of a recomputation is short
+            ctx.note("waiting_disconnects", {"closes": waiting_closes, "hits": waiting_hits})
+            covered = hits >= 3 and waiting_hits >= 1     # the Step of a recomputation is short
+        ctx.note("aimed_disconnects", {"closes": closes, "hits": hits, "waves": wave})
+        if closes >= 20 and covered:
             break
         if wave == 16 or wave == 2 and not closes:
-            raise Inconclusive(f"{hits} of {closes} closes hit the state that the test needs")
-    ctx.note("aimed_disconnects", {"closes": closes, "hits": hits, "waves": wave})
-    recover(ctx)
+            raise Inconclusive(f"{hits} of {closes} closes hit the state that the test needs, "
+                               f"{waiting_hits} of {waiting_closes} while waiting for recomputation")
+    recover(ctx, max(response.ended_ns for response in responses))
 
 
 def cancellation_storm(ctx):
@@ -402,7 +446,7 @@ def prefill_fault(ctx):
     if (fault is None or not int(fault["first_effect_ns"])
             or any(token["produced_ns"] < int(fault["applied_ns"]) for token in ctx.tokens(response.tag))):
         raise InfraError("the fault did not abort a Step before the first token")
-    recover(ctx)
+    recover(ctx, response.ended_ns)
     ctx.empty(flush=False)
 
 
@@ -422,7 +466,7 @@ def idle_fault(ctx):
             ctx.verify(response)
         else:
             ctx.check(failure_response(ctx, response) == 0, "a request sent after the DEVICE_ERROR failed after its first token event")
-    recover(ctx)
+    recover(ctx, max(response.ended_ns for response in responses))
     ctx.empty(idle=1, flush=False)
 
 
@@ -520,7 +564,7 @@ def preemption_faults(ctx):
         ctx.chat(ctx.body(stream=True, max_tokens=8))
         ctx.empty(flush=False)
         if waiting:
-            hit = suspended(device, target.tag, int(fault["applied_ns"]))
+            hit = suspended(device, target, int(fault["applied_ns"]))
         else:
             device.fault_effect(fault)     # also saves the log of the simulator
             hit = aborted_recomputation(device, crowd.members, int(fault["applied_ns"]))
@@ -537,18 +581,23 @@ def judge_admission(ctx, responses):
 
     Returns the 503 latencies in ns of the requests that had to be refused."""
     limit = ctx.params["limits"]["max_in_flight"]
-    refused = []
+    refused, tags = [], []
+    for response in responses:
+        ctx.check(0 < response.body_sent_ns <= response.ended_ns, f"{response.tag}: missing complete send or response time")
     for response in responses:
         others = [r for r in responses if r is not response]
-        # Whatever the server can have counted: requests still in transit when it decided, and closed streams.
-        in_flight = sum(r.sent_ns <= response.header_ns and
-                        r.ended_ns + (SECOND if r.cancelled else TRANSIT) > response.sent_ns for r in others)
-        ctx.check(response.status != 503 or in_flight >= limit,
-                  f"{response.tag}: 503 with at most {in_flight} other requests in flight")
         arrived = response.body_sent_ns
+        in_flight = sum(r.body_sent_ns <= arrived < r.ended_ns + (SECOND if r.cancelled else 0) for r in others)
+        ctx.check(response.status != 503 or in_flight >= limit,
+                  f"{response.tag}: 503 with {in_flight} other requests open at the grader")
         if sum(r.body_sent_ns + SECOND <= arrived and r.ended_ns > arrived + TRANSIT for r in others) >= limit:
             ctx.check(response.status == 503, f"{response.tag}: accepted beyond {limit} requests in flight")
             refused.append(response.ended_ns - arrived)
+            tags.append(response.tag)
+    ctx.note("overload", {"refused": sum(r.status == 503 for r in responses), "required_tags": tags,
+                          "latencies_ms": [latency / 1e6 for latency in refused]})
+    for tag, latency in zip(tags, refused):
+        ctx.check(latency <= TRANSIT, f"{tag}: 503 took {latency} ns, above the 100 ms limit")
     return refused
 
 
@@ -580,11 +629,8 @@ def full_house(ctx, bodies):
     for response in refused:
         wire.error_response(response, 503, ctx.params["errors"]["overloaded"])
     latencies = judge_admission(ctx, wave + excess)
-    ctx.note("overload", {"refused": len(refused), "latencies_ms": [latency / 1e6 for latency in latencies]})
     if not latencies:     # the device needs more than 2200 ms for the first request of the wave
         raise InfraError("the requests above the limit were sent too late")
-    # One of them may meet a pause of the verifier's own threads.
-    ctx.check(sum(latency > TRANSIT for latency in latencies) <= 1, "requests above the limit waited more than 100 ms for their 503")
     device, = ctx.devices
     ctx.check(not any(device.token_events_for([response.tag for response in refused]).values()),
               "the device produced tokens for a request that was answered with 503")
@@ -593,8 +639,8 @@ def full_house(ctx, bodies):
 
 def overload(ctx):
     """FLT-006"""
-    full_house(ctx, burst_requests(ctx))
-    recover(ctx)
+    responses = full_house(ctx, burst_requests(ctx))
+    recover(ctx, max(response.ended_ns for response in responses))
     ctx.empty(flush=False)
 
 
@@ -671,8 +717,9 @@ def malformed_clients(ctx):
         leave(stuck)
         for client in sockets:
             client.close()
+        ended = time.monotonic_ns()     # the last incomplete request is now closed
     gone(ctx, stuck)
-    recover(ctx)
+    recover(ctx, ended)
     ctx.empty(flush=False)
 
 
@@ -694,6 +741,7 @@ def shutdown(ctx):
                 ctx.cluster.signal(service["name"], "TERM", node=node, group=True)
             except SignalTargetGone as exc:
                 raise TestFailure(f"service {service['name']} was not running at the shutdown") from exc
+        signalled = time.monotonic_ns()
         end = time.monotonic() + 60
         early = pool.submit(ctx.chat, ctx.body(stream=True, max_tokens=8), verify=False)
         time.sleep(.5)
@@ -710,7 +758,7 @@ def shutdown(ctx):
         if early.result().status == 200:     # it could have been refused, but once it has this status it is served to the end
             responses.append(early.result())
         ctx.verify_many(responses)
-    if identity(ctx) == "OPS-005" and not suspended(ctx.devices[0], target.tag, begin):
+    if identity(ctx) == "OPS-005" and not suspended(ctx.devices[0], target, begin, signalled):
         raise InfraError("the SIGTERM missed the state that the test needs")
     ctx.wait(lambda: all(service["state"] != "running" for _, service in services(ctx)),
              max(.01, end - time.monotonic()), "services failed to drain and exit")

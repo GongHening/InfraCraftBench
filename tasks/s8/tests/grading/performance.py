@@ -51,18 +51,26 @@ def collect(rows):
 
 
 def diagnostics(rows):
-    """Retain workload-specific deep checks and split the first clone reply by outcome."""
+    """Keep observations that explain measured durations without changing their scores."""
     result = {}
-    for cid in ("S8-FSCK-001", "S8-FSCK-002", "S8-CLONE-002"):
+    for cid in ("S8-FSCK-001", "S8-FSCK-002", "S8-CLONE-002", "S8-PERF-002"):
         row = rows.get(cid, {})
         if row.get("status") != "PASS":
             continue
         for seed in SEEDS:
             try:
-                evidence = row["detail"][str(seed)]["evidence"]
-            except (KeyError, TypeError):
+                detail = row["detail"][str(seed)]
+                evidence = detail[0] if cid == "S8-PERF-002" else detail["evidence"]
+            except (KeyError, IndexError, TypeError):
                 continue
             if not isinstance(evidence, dict):
+                continue
+            if cid == "S8-PERF-002":
+                keys = ("leader_s", "successor_sample_gap_s", "namespace_readback_s")
+                observed = {k: v for k in keys if type(v := evidence.get(k)) in (int, float)
+                            and math.isfinite(v) and v >= 0}
+                if observed:
+                    result.setdefault(cid, {})[str(seed)] = observed
                 continue
             elapsed, work = evidence.get("fsck_s"), evidence.get("fsck_workload")
             if isinstance(work, dict) and type(elapsed) in (int, float) and math.isfinite(elapsed) and elapsed >= 0:
@@ -83,5 +91,9 @@ def diagnostics(rows):
             else:
                 continue
             replies = result.setdefault(cid, {}).setdefault("first_publish", {})
-            replies.setdefault(kind, {})[str(seed)] = {"elapsed_s": elapsed, "errno": error}
+            detail = {"elapsed_s": elapsed, "errno": error}
+            verified = fault.get("verified_read_s")
+            if type(verified) in (int, float) and math.isfinite(verified) and verified >= elapsed:
+                detail["verified_read_s"] = verified
+            replies.setdefault(kind, {})[str(seed)] = detail
     return result

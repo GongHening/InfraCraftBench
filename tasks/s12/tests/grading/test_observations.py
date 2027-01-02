@@ -21,11 +21,12 @@ from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 
 import deployment
-from evidence import DEVICES, Missing, View, Violation, WORKLOAD, load, validate
+from evidence import DEVICES, Missing, Response, View, Violation, WORKLOAD, load, validate
 import fleet
 import grader
 import native
 import predicates
+import sdk_checks
 import sdk_transport
 import trial
 
@@ -257,13 +258,14 @@ class Predicates(unittest.TestCase):
             view.wire = {"a": [{"id": f"a.{i}", "status": 503, "sent_ms": i * 20000, "ended_ms": i * 20000 + wait, "body_b64": body,
                                 "response_headers": headers} for i, wait in enumerate(waits)]}
             view._responses = {}
+            view.tokens, view.sequences, view.input_tokens = {}, {}, {}
             return view
 
-        predicates.no_hasty_refusal(view(10000, 10001), [{"id": "a"}])
+        predicates.check_refusals(view(10000, 10001), [{"id": "a", "request_id": "a"}])
         self.assertTrue(view(10000).definite_capacity({"id": "a"}))
         for waits in ((0,), (9999,), (5, 10000)):
             with self.subTest(waits), self.assertRaisesRegex(Violation, "before a slot wait"):
-                predicates.no_hasty_refusal(view(*waits), [{"id": "a"}])
+                predicates.check_refusals(view(*waits), [{"id": "a", "request_id": "a"}])
 
     def test_response_identity(self):
         def judged(headers=None, **adapter):
@@ -448,6 +450,78 @@ class Scope(unittest.TestCase):
 
 
 class Collection(unittest.TestCase):
+    def test_abandonment_captures_the_last_content_delimiter(self):
+        for newline in (b"\n", b"\r\n"):
+            with self.subTest(newline=newline), patch("fleet.http.client.HTTPConnection") as client:
+                event = b'data: {"choices":[{"delta":{"content":"a"}}]}' + newline * 2
+                response = client.return_value.getresponse.return_value
+                response.status = 200
+                response.getheaders.return_value = [("Content-Type", "text/event-stream")]
+                response.isclosed.return_value = False
+                response.readline.side_effect = io.BytesIO(event * 6).readline
+                capture = fleet.request(("localhost", 0), "GET", "/", chunks=True, abandon=5)
+                self.assertTrue(capture["client_closed"])
+                self.assertEqual(capture["response"], event * 5)
+
+    def test_pressure_stream_cannot_renew_its_timeout(self):
+        # Three reads 30 seconds apart must exhaust the deadline even though no single read stalls.
+        elapsed = 0
+        timeouts = []
+        item = next(row for row in PLAN["calls"] if row["case"] == "pressure")
+        observed = trial.Trial(SimpleNamespace(router=("localhost", 0)), PLAN, {item["tenant"]: "test"}, [], None)
+        observed.clock = SimpleNamespace(now=lambda: elapsed * 1000, ns=lambda stamp: stamp / 1e6)
+        with patch("fleet.http.client.HTTPConnection") as client, patch("fleet.time") as timer:
+            timer.monotonic_ns.side_effect = lambda: elapsed * 10**9
+            timer.monotonic.side_effect = lambda: elapsed
+            response = client.return_value.getresponse.return_value
+            response.status = 200
+            response.getheaders.return_value = [("Content-Type", "text/event-stream")]
+            response.isclosed.return_value = False
+
+            def read(_):
+                nonlocal elapsed
+                timeouts.append(client.return_value.sock.settimeout.call_args.args[0])
+                elapsed += 30
+                return b"data: {}\n\n" if elapsed <= 90 else b""
+
+            response.read1.side_effect = read
+            observed.call(item)
+        self.assertEqual(timeouts, [90, 60, 30])
+        self.assertEqual(observed.wire[0]["ended_ms"], 90000)
+
+    def test_stream_delimiters_and_live_content_barrier(self):
+        for newline in (b"\n", b"\r\n"):
+            with self.subTest(newline=newline):
+                signal = threading.Event()
+                role = b'data: {"adapter":{},"choices":[{"delta":{"role":"assistant"}}]}'
+                content = b'data: {"choices":[{"delta":{"content":"a"}}]}'
+                finish = b'data: {"choices":[{"delta":{},"finish_reason":"length"}]}'
+                delimiter = newline * 2
+                blocks = [role + delimiter + content + delimiter[:-1], delimiter[-1:],
+                          finish + delimiter + b"data: [DONE]" + delimiter]
+                states = []
+
+                def read(_):
+                    states.append(signal.is_set())
+                    return blocks.pop(0) if blocks else b""
+
+                with patch("fleet.http.client.HTTPConnection") as client:
+                    response = client.return_value.getresponse.return_value
+                    response.status = 200
+                    response.getheaders.return_value = [("Content-Type", "text/event-stream")]
+                    response.read1.side_effect = read
+                    response.isclosed.return_value = False
+                    capture = fleet.request(("localhost", 0), "GET", "/", chunks=True, first_content=signal)
+                row = trial.wire_row(dict(capture, id="a", logical_id="a", attempt=1, method="GET",
+                                          path="/", headers={}, request_body_b64=""), SimpleNamespace(ns=float))
+                parsed = Response(row)
+                self.assertEqual(states, [False, False, True, True])
+                self.assertEqual(parsed.frames, ["role", "content", "finish"])
+                self.assertEqual(parsed.events, [("a", row["chunks"][1][0])])
+                self.assertTrue(parsed.done and not parsed.malformed)
+                row["body_b64"] = fleet.b64(capture["response"][:-1])
+                self.assertTrue(Response(row).malformed)
+
     def test_service_outages(self):
         observed = trial.Trial.__new__(trial.Trial)
         observed.clock = SimpleNamespace(ns=float)
@@ -502,6 +576,55 @@ class Collection(unittest.TestCase):
                 with self.subTest(script):
                     self.assertEqual(process.result("a", "chat", {}, 10)["code"], "sdk-load")
                 process.close()
+                self.assertFalse(process.reader.is_alive())
+                self.assertIsNotNone(process.job.returncode)
+                self.assertTrue(process.job.stdin.closed and process.job.stdout.closed and process.log.closed)
+
+    def test_sdk_launch_failure_closes_log(self):
+        with tempfile.TemporaryDirectory() as root, patch("subprocess.Popen", side_effect=OSError("launch")) as spawn:
+            log = Path(root, "stderr")
+            with self.assertRaisesRegex(OSError, "launch"):
+                sdk_transport.LoadProcess(["sdk-load"], log, {})
+            self.assertTrue(spawn.call_args.kwargs["stderr"].closed)
+            with self.assertRaisesRegex(OSError, "launch"):
+                sdk_checks.Testee("sdk-testee", root, None, log)
+            self.assertTrue(spawn.call_args.kwargs["stderr"].closed)
+
+    def test_sdk_matrix_reaps_testee_after_success_or_failed_hello(self):
+        # Keep the child alive after each scripted exchange, including a malformed hello.
+        script = """
+import struct, sys
+for reply in sys.argv[1:]:
+    size, = struct.unpack('!I', sys.stdin.buffer.read(4))
+    sys.stdin.buffer.read(size)
+    data = reply.encode()
+    sys.stdout.buffer.write(struct.pack('!I', len(data)) + data)
+    sys.stdout.buffer.flush()
+sys.stdin.buffer.read()
+"""
+        cases = {"probe": {"op": "chat", "args": {}, "config": {}, "script": None}}
+        factory = sdk_checks.Testee
+
+        def start(*args, **kwargs):
+            testee = factory(*args, **kwargs)
+            self.addCleanup(testee.close)
+            children.append(testee)
+            return testee
+
+        hello = '{"lang":"python"}'
+        for mode, replies in (("ok", [[hello, "{}", "{}"]]), ("hello", [["[]"]]), ("restart", [[hello, "[]"], ["[]"]])):
+            with self.subTest(mode), tempfile.TemporaryDirectory() as root, \
+                    patch.object(sdk_checks, "LANGUAGES", ("python",)), \
+                    patch.object(sdk_checks, "cases", return_value=cases), patch.object(sdk_checks, "Testee", start):
+                children = []
+                result = sdk_checks.run(Path(root), Path(root), None, 1, launch=lambda _: [
+                    sys.executable, "-c", script, *replies[len(children)]])["python"]
+                self.assertEqual("error" in result["hello"], mode == "hello")
+                self.assertEqual("error" in result["probe"], mode != "ok")
+                self.assertEqual(len(children), len(replies))
+                for child in reversed(children):
+                    self.assertIsNotNone(child.process.returncode)
+                    self.assertTrue(child.process.stdin.closed and child.process.stdout.closed and child.log.closed)
 
     def test_answers_that_never_end_and_refusals_of_unread_bodies(self):
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -596,6 +719,16 @@ class Adapter(unittest.TestCase):
         with patch("trial.evaluate", evaluate):
             code, result = self.main(self.tree, build=Mock(return_value={"exit_code": 0, "missing": [], "requirements_without_one_claim": ["REQ"]}))
         self.assertEqual((code, result["checks"][0]["status"], evaluate.call_count), (1, "FAIL", 1))
+
+    def test_pair_input_stays_with_the_evaluator(self):
+        def build(*args):
+            self.assertNotIn("ICB_PAIR_SEED", run.os.environ)
+            return {"exit_code": 0, "missing": [], "requirements_without_one_claim": []}
+
+        with patch.dict(run.os.environ, ICB_PAIR_SEED="test-pair"), patch("trial.evaluate") as evaluate:
+            _, result = self.main(self.tree, build=build)
+        self.assertEqual(evaluate.call_args.args[-1], "test-pair")
+        self.assertNotIn("test-pair", json.dumps(result))
 
     def test_one_claim_per_requirement(self):
         requirements = json.loads(Path(__file__).with_name("requirements.json").read_text())

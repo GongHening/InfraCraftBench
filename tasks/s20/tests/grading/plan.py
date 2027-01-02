@@ -28,6 +28,9 @@ TRAINERS = ["trainer-0", "trainer-1", "trainer-2", "trainer-3"]
 TRAINING_KINDS = ["clean", "restart", "rescale", "worker-kill", "worker-slow", "coord-restart",
                   "coord-plan", "fallback", "transport", "starvation", "checkpoint"]
 PROBE_ROOT = "/run/wren/probes"
+INVALID_DATASETS = ("missing-shard", "sha-mismatch", "duplicate-name", "missing-normalization", "short-tail",
+                    "missing-eval")
+CRC_PROBES = ("record_crc", "trailer_crc")
 ALT_DATASET = "/run/wren/datasets/altvocab"
 LAUNCH = ["/opt/app/bin/wren-trainer"]
 
@@ -215,7 +218,7 @@ def conformance_case(seed: int, plan, reference: Reference, revised) -> dict:
     actions.append({"do": "exec", "id": "reg-validate-good", "node": "coord", "launch": False, "env": {},
                     "argv": ["/opt/app/build/bin/wren-coord", "validate", "--dataset", "/datasets/wren-corpus-v1"],
                     "files": {}, "timeout_s": 120})
-    for variant in ("missing-shard", "sha-mismatch", "duplicate-name"):
+    for variant in INVALID_DATASETS:
         actions.append({"do": "dataset_variant", "id": variant, "node": "coord", "path": f"/run/wren/datasets/{variant}"})
         actions.append({"do": "exec", "id": f"reg-validate-{variant}", "node": "coord", "launch": False, "env": {},
                         "argv": ["/opt/app/build/bin/wren-coord", "validate", "--dataset",
@@ -349,6 +352,12 @@ def loader_case(seed: int, plan, reference: Reference) -> dict:
                                                              world if from_world is None else from_world)
         return loader_probe(pid, TRAINERS[rank % 4], spec_job, rank, world, state, steps)
 
+    # Each one-step probe gets one damaged response on a fetch for its own samples.
+    for rank, effect in enumerate(CRC_PROBES):
+        name = effect.replace("_", "-")
+        action = loader_probe(name, TRAINERS[rank], job(name, seed, names, 1), 0, 1, None, 1)
+        action["crc_fault"] = dict(effect=effect, plan=plan.plan_id, sids=sorted(set(reference.window(0, 32))))
+        actions.append(action)
     actions += [probe(f"w4-fresh-r{r}", r, 4, None, 4) for r in range(4)]
     actions += [probe(f"w2-fresh-r{r}", r, 2, None, 3) for r in range(2)]
     actions += [probe("w1-fresh-r0", 0, 1, None, 2),
@@ -430,7 +439,7 @@ def training_case(kind: str, seed: int, names: list[str]) -> dict:
     elif kind == "checkpoint":
         c = p["checkpoint"]
         # The newest directory gets the first damage and every older one the second.
-        damage = [{"file": "model.safetensors", "effect": "flip"}, {"file": "manifest.json", "effect": "truncate"}]
+        damage = [{"file": "model.safetensors", "effect": "flip"}, {"file": "manifest.json", "effect": "wrong_world_size"}]
         segments = [{"world_size": 4, "attempt": "a1", "damage": damage,
                      "stop": {"kind": "after_step", "step": c["first"], "action": "kill_all"}},
                     {"world_size": 4, "attempt": "a2",

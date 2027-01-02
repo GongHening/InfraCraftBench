@@ -7,7 +7,9 @@ import json
 from pathlib import Path
 import random
 import signal
+import struct
 import sys
+from tempfile import TemporaryDirectory
 import types
 import unittest
 from unittest.mock import Mock, patch
@@ -457,6 +459,63 @@ class VerdictTest(unittest.TestCase):
         cluster.read_range.side_effect = [moved] * 3
         with self.assertRaises(client.Violation):
             recovery.read_current(cluster, "9", 0, 4, ["c01"])
+
+
+class RollbackTest(unittest.TestCase):
+    def test_only_current_restore_writes_select_fault_targets(self):
+        with TemporaryDirectory() as temp:
+            dep = Mock()
+            dep.data_dir.side_effect = lambda node: Path(temp) / node
+            dep.endpoints = {"chunk": {f"c{i}": {} for i in range(6)}}
+            for i, (obj, cycle) in enumerate(((8, 7), (9, 0), (9, 6), (9, 7), (9, 7), (9, 7))):
+                path = dep.data_dir(f"c{i}") / "tdc" / "shard" / "replica.tdc"
+                path.parent.mkdir(parents=True)
+                header = bytearray(128)
+                struct.pack_into("<4sHBBQIII", header, 0, b"TDWC", 2, 1, 0, obj, 0, 0xffffffff, 0)
+                header[28] = 0xff
+                crc = codec.crc32c(b"hi")
+                struct.pack_into("<QQIII", header, 32, 2, 2, crc, codec.BLOCK, 1)
+                struct.pack_into("<I", header, 76, cycle)
+                struct.pack_into("<I", header, 124, codec.crc32c(header[:124]))
+                path.write_bytes(header + struct.pack("<I", crc) + b"hi")
+            self.assertEqual(recovery.restore_writes(dep, "9", {"generation": 7}, 2), {"c3": 0, "c4": 0, "c5": 0})
+
+    def test_require_interrupted_writes_and_a_successful_read(self):
+        data = bytes(65537)
+        ctx = Mock(rng=random.Random(3))
+        ctx.dep.meta_id.return_value = "meta-a"
+        targets = {"c01": 0, "c05": 1, "c09": 2}
+        for before, after, actual, expected in (("REHYDRATING", "REHYDRATING", data[:-1], None),
+                                                ("REPLICATED", "REPLICATED", data[:-1], client.Missing),
+                                                ("REHYDRATING", "REPLICATED", data[:-1], client.Missing),
+                                                ("REHYDRATING", "REHYDRATING", b"bad", client.Violation)):
+            ctx.dep.kill.reset_mock()
+            ctx.cluster.object_view.side_effect = [reply(state=before), reply(state=after)]
+            with patch.object(recovery, "time", virtual_clock()), patch.object(recovery, "restore_writes", return_value=targets), \
+                    patch.object(recovery, "read_current", return_value=actual), \
+                    self.assertRaises(expected) if expected else contextlib.nullcontext():
+                observed = recovery.interrupt_restore(ctx, "9", {"generation": 7}, data, "leader", 100)
+                self.assertEqual(observed, targets)
+            if expected is None:
+                self.assertEqual([call.args for call in ctx.dep.kill.call_args_list],
+                                 [("c01", "c05", "c09"), ("meta-a",)])
+            else:
+                self.assertNotIn(("meta-a",), [call.args for call in ctx.dep.kill.call_args_list])
+
+    def test_first_layout_after_takeover_cannot_skip_deadline(self):
+        ctx = Mock()
+        ctx.cluster.primary.return_value = "leader"
+        ctx.dep.endpoints = {"meta": ["leader", "standby"]}
+        ctx.cluster.rollback.return_value = reply(202, state="REHYDRATING", object_id="9")
+        ctx.cluster.object_view.return_value = reply(state="REPLICATED", chunks=[], replica_cycle=1)
+        clock = virtual_clock()
+        with patch.object(recovery, "time", clock), patch.object(local, "ec_object", return_value=({"object_id": "9"}, b"")), \
+                patch.object(local, "wait_no_containers"), patch.object(local, "wait_in_sync"), \
+                patch.object(local, "check_stripe_layout", return_value=[{"generation": 1}]), \
+                patch.object(recovery, "interrupt_restore", return_value={"c01": 0, "c05": 1, "c09": 2}), \
+                patch.object(recovery, "new_epoch", side_effect=lambda *args: clock.sleep(181)), \
+                patch.object(recovery, "client_of", return_value=ctx.cluster), self.assertRaisesRegex(client.Violation, "180"):
+            recovery.rollback_failed_targets(ctx)
 
 
 class CleanupTest(unittest.TestCase):

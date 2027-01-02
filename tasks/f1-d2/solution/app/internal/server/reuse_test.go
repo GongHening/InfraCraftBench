@@ -5,7 +5,10 @@ package server
 import (
 	"bytes"
 	"fmt"
+	"io"
+	"net"
 	"testing"
+	"time"
 
 	"kvref/internal/engine"
 	"kvref/internal/proto"
@@ -85,3 +88,63 @@ func TestPagesAreNotHeld(t *testing.T) {
 		}
 	}
 }
+
+// A small GET and a SCAN arrive together. The connection may batch the replies,
+// but only whole frames handed to the socket count, including on a short write.
+func TestBufferedResponseMetrics(t *testing.T) {
+	for _, mode := range []string{"complete", "partial GET", "partial SCAN"} {
+		t.Run(mode, func(t *testing.T) {
+			ts := startVolatile(t)
+			client := ts.dial()
+			rid := client.put("k", "value")
+			mustBe(t, client.expect(rid)[rid], proto.StOK, 1)
+			_, get := client.getFrame("k")
+			_, scan := client.scanFrame("k", "l", 1)
+			m := ts.cfg.Metrics
+			count := func(op int) uint64 { return m.requests[op][proto.StOK].Load() }
+			socket := &metricsSocket{input: bytes.NewReader(append(get, scan...))}
+			var blocked time.Duration
+			socket.write = func(data []byte) (int, error) {
+				if count(proto.OpGet) != 0 || count(proto.OpScan) != 0 {
+					t.Fatal("counted a response before writing to the socket")
+				}
+				start := time.Now()
+				time.Sleep(time.Millisecond)
+				blocked = time.Since(start)
+				switch mode {
+				case "partial GET":
+					return 1, io.ErrClosedPipe
+				case "partial SCAN":
+					return len(data) - 1, io.ErrClosedPipe
+				}
+				return len(data), nil
+			}
+			c := &conn{s: ts.Server, nc: socket, hello: true, granted: ts.sc.CapMask}
+			ts.wg.Add(1)
+			m.connections.Add(1)
+			c.run()
+			for op, complete := range map[int]bool{proto.OpGet: mode != "partial GET", proto.OpScan: mode == "complete"} {
+				var samples uint64
+				for i := range m.duration[op].counts {
+					samples += m.duration[op].counts[i].Load()
+				}
+				if samples != count(op) || (complete && samples != 1) || (!complete && samples != 0) {
+					t.Fatalf("operation %d: count %d, samples %d, complete %t", op, count(op), samples, complete)
+				}
+				if complete && time.Duration(m.duration[op].sumNs.Load()) < blocked {
+					t.Fatalf("operation %d omitted time blocked on the socket", op)
+				}
+			}
+		})
+	}
+}
+
+type metricsSocket struct {
+	net.Conn
+	input *bytes.Reader
+	write func([]byte) (int, error)
+}
+
+func (s *metricsSocket) Read(p []byte) (int, error)  { return s.input.Read(p) }
+func (s *metricsSocket) Write(p []byte) (int, error) { return s.write(p) }
+func (s *metricsSocket) Close() error                { return nil }

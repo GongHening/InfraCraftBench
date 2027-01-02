@@ -826,8 +826,9 @@
   - F2-D3-FLT-008
   - F2-D3-FLT-009
   - F2-D3-FLT-011
-  observable: '1000 ms after the last close, the device''s statistics of the closed
-    requests'' tags show no open sequence; the same checks as for #s1'
+  observable: 'For each tag, compare sequence close and reopen times to its own
+    disconnect time plus 1000 ms. Also read the open sequence counts after the last
+    deadline. A device fault or Reset drops sequences without individual close records.'
   needs:
   - device_log
   - clock
@@ -939,8 +940,8 @@
   observable: 'FLT-006: 32 requests of 224 + 256 tokens, half of them streams, are
     sent at once; every one succeeds and matches the oracle. FLT-023: the same from
     1000 ms after the clients of as many requests have left, none of which was refused.
-    These two and OPS-003 judge every 503 by the counting rule: it is wrong when fewer
-    than 32 other requests can have been in flight'
+    These two and OPS-003 count other requests at complete send, until normal response
+    end or 1000 ms after cancellation. A 503 below 32 open requests fails.'
   needs:
   - clock
   - oracle
@@ -963,18 +964,16 @@
   - F2-D3-FLT-006
   - F2-D3-FLT-023
   - F2-D3-OPS-003
-  observable: 'FLT-006 and FLT-023: from 1000 ms after the last of the 32 requests
-    was sent, eight more are sent one after the other; each one that arrives while
-    the limit is certainly reached gets 503 with type and Retry-After, all but one
-    of them within 100 ms; no request answered with 503 has a token on the device.
-    OPS-003: no request of WL-F2-OVER that arrives while the limit is certainly reached
-    is accepted'
+  observable: 'FLT-006, FLT-023 and OPS-003 apply Section 11 of openai-subset.md.
+    When 32 other requests were completely sent at least 1000 ms earlier and none
+    of those 32 has ended or been cancelled by 100 ms later, the complete 503 with
+    overloaded type and Retry-After must arrive within 100 ms. FLT-006 and FLT-023
+    also check that no request answered with 503 has a token on the device.'
   needs:
   - clock
   - oracle
   - device_log
-  notes: one of the probes may meet a pause of the grader's own threads, so a single
-    slow 503 does not decide.
+  notes: The grader records the request tags and response times for all required refusals.
   observable_source_depth: 3
 - id: REQ-F2-ERR-002#s1
   level: MUST
@@ -1002,7 +1001,9 @@
     which hold text back for stop strings that never complete, and a request that
     has just been sent. FLT-012 and FLT-013: ten requests of WL-F2-PREEMPT and WL-F2-LONGCTX,
     which need four times the memory of the device, while the KV of one of them is
-    being recomputed (FLT-012) or one of them waits for its recomputation (FLT-013)'
+    being recomputed (FLT-012) or one of them waits for its recomputation (FLT-013).
+    For FLT-013 a completed Step wrote KV before the sequence was closed and
+    the request was unfinished with no sequence open at fault application.'
   needs:
   - fault_injection
   - device_log
@@ -1190,7 +1191,7 @@
   - F2-D3-FLT-009
   observable: 'FLT-001, FLT-002 and FLT-004 to FLT-009: short streams are sent one
     after the other, each given up after 2 s, until one succeeds, at most 15 s after
-    the scenario has ended'
+    the last affected request ended. Both limits apply to the complete stream.'
   needs:
   - clock
   - oracle
@@ -1277,7 +1278,9 @@
   - F2-D3-OPS-005
   observable: 'sixteen requests of 384 + 256 tokens, twelve of them streams, which
     together need twice the KV cache. OPS-001: the SIGTERM goes to every service once
-    one of them has a device sequence; OPS-005: once one of them is preempted; both
+    one of them has a device sequence. OPS-005 requires a completed KV write followed
+    by eviction and no open sequence for the unfinished request throughout signal
+    delivery. Both checks send the signal
     at least 100 ms after all sixteen were sent. All sixteen complete and match the
     oracle, and so does a request sent directly after the SIGTERM if it is answered
     with 200'
@@ -1830,8 +1833,9 @@
   - F2-D3-OPS-003
   gate_checks:
   - F2-D3-OPS-003
-  observable: successes among the requests scheduled in the first phase, divided by
-    its 8 s, against over_goodput (2.0/s); counts from the grader's own records
+  observable: Eventual successes among requests completely sent in the first 8 s
+    divided by 8 s, compared with over_goodput (2.0/s). Phase completion counts,
+    outstanding requests and drain time are diagnostic.
   needs:
   - oracle
   - clock
@@ -1920,7 +1924,9 @@
     WL-F2-LONGCTX that have waited 200 ms for their first Step. FLT-008 closes requests
     whose KV a Step recomputes. The waves of ten or twelve requests go on until at least 20 clients
     have left and, as the device''s records show afterwards, 20 of the closes (3 in
-    FLT-008) hit that state. FLT-011: ten requests are given up within 75 ms, in the
+    FLT-008) hit that state. FLT-008 also requires a separate close after a completed KV
+    write and eviction, while the unfinished request waits without a sequence and
+    another stream continues decoding. FLT-011: ten requests are given up within 75 ms, in the
     first prefill, among generations and after preemptions. FLT-004, FLT-005, FLT-007,
     FLT-022, FLT-023 and E2E-005 judge the same for every client that leaves'
   needs:

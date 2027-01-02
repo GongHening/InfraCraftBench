@@ -110,19 +110,21 @@ def event_log(e, case):
     recovering = state == "CANCELLED" and any(event["type"] in ("worker_failed", "hang_detected") for event in final)
     expected = announced[:len(observed)] if recovering else announced
     require(observed == expected, f"{case['id']}: attempt_started events for {announced}, observed attempts {observed}")
-    first_seen = {}
-    for observation in e.observed_events(case, "checkpoint_committed"):
-        details = observation["event"].get("details", {})
-        if isinstance(details, dict) and details.get("step") is not None:
-            first_seen.setdefault(details["step"], observation["first_seen_ns"])
-    for step in e.commits(case):
-        seen = first_seen.get(step)
-        require(seen is not None, f"{case['id']}: checkpoint_committed for step {step} missing")
-        # Corruption recovery can overwrite the same step. Pair its first
-        # public event with the original commit, never the later rewrite.
-        first = min(row["rename_ns"] for row in case["commits"] if row["step"] == step)
-        require(seen >= first, f"{case['id']}: checkpoint {step} announced before publication")
-        e.measure("commit_event_s", seen - first)
+    # A corrupt generation and its replacement share a path and a step.
+    # Each announcement must survive in the durable log under its own attempt.
+    published = {(need(c, "writer_attempt_id"), c["step"]): c["rename_ns"] for c in need(case, "commits")}
+    announced = [event for event in final if event["type"] == "checkpoint_committed"]
+    keys = [(event["attempt_id"], event["details"]["step"]) for event in announced]
+    require(len(keys) == len(published) == len(case["commits"]) and set(keys) == published.keys(),
+            f"{case['id']}: checkpoint_committed events {keys} differ from publications {list(published)}")
+    observations = e.observed_events(case, "checkpoint_committed")
+    require(len(observations) == len(announced), f"{case['id']}: checkpoint events did not survive in the final log")
+    for key, event in zip(keys, announced):
+        seen = [o["first_seen_ns"] for o in observations if o["event"] == event]
+        require(event["details"]["manifest"] == f"manifests/{key[1]:08d}.json" and seen,
+                f"{case['id']}: missing or incorrect checkpoint_committed for {key}")
+        require(min(seen) >= published[key], f"{case['id']}: checkpoint {key} announced before publication")
+        e.measure("commit_event_s", min(seen) - published[key])
     terminal = [event for event in final if event["type"] in TERMINAL_EVENTS]
     require(len(terminal) == 1 and TERMINAL_EVENTS[terminal[0]["type"]] == state,
             f"{case['id']}: terminal events {[event['type'] for event in terminal]} for state {state}")
@@ -180,8 +182,7 @@ def bubble(e, case, attempt_id, first, last):
     return 1.0 - busy / (4.0 * wall)
 
 
-def metrics_contract(e, seed):
-    case = e.case(f"perf-{seed}")
+def _timing_metrics(e, case, diagnostic):
     samples = scrapes(e, case)
     for name, kind in REQUIRED_FAMILIES.items():
         require(any(families.get(name, {}).get("type") == kind for _, families in samples),
@@ -192,14 +193,16 @@ def metrics_contract(e, seed):
     for (owner, stage, step), row in e.step_ends(case).items():
         if owner == attempt:
             ends[stage][step] = row["at_ns"]
-    sampling = e.diagnostic("S19-OBS-003", seed)
-    perf = sampling.setdefault("perf", {})
-    begin, end = _running_window(e, case, perf)
-    perf.update(successful_scrapes=len(samples), in_window=sum(begin <= at < end for at, _ in samples))
-    durations = bubbles = 0
+    begin, end = _running_window(e, case, diagnostic)
+    diagnostic.update(successful_scrapes=len(samples), in_window=sum(begin <= at < end for at, _ in samples))
+    durations = bubbles = possible_durations = possible_bubbles = 0
     for at_ns, families in samples:
         if not begin <= at_ns < end:
             continue
+        # Decide whether the job was long enough from independent step
+        # receipts. Missing or stale exported gauges cannot trigger a fallback.
+        possible_durations += sum(ends[s].get(1, end) <= at_ns for s in range(4))
+        possible_bubbles += all(ends[s].get(model.BUBBLE_WINDOW, end) <= at_ns for s in range(4))
         for stage in range(4):
             last = promtext.value(families, "heron_last_step", job_id=job, stage=stage)
             value = promtext.value(families, "heron_step_duration_seconds", job_id=job, stage=stage)
@@ -220,10 +223,25 @@ def metrics_contract(e, seed):
                 require(abs(exported - measured) <= 0.05,
                         f"{case['id']}: bubble ratio {exported:.3f} vs evaluator {measured:.3f}")
                 bubbles += 1
-    perf.update(duration_comparisons=durations, bubble_comparisons=bubbles)
+    diagnostic.update(duration_comparisons=durations, bubble_comparisons=bubbles)
+    return durations, bubbles, possible_durations, possible_bubbles
+
+
+def metrics_contract(e, seed):
+    case = e.case(f"perf-{seed}")
+    sampling = e.diagnostic("S19-OBS-003", seed)
+    durations, bubbles, possible_durations, possible_bubbles = _timing_metrics(e, case, sampling.setdefault("perf", {}))
+    if (durations < 20 and possible_durations < 20) or (bubbles < 5 and possible_bubbles < 5):
+        extra = _timing_metrics(e, e.case(f"pp-m6-{seed}"), sampling.setdefault("pipeline", {}))
+        if possible_durations < 20:
+            durations += extra[0]
+        if possible_bubbles < 5:
+            bubbles += extra[1]
     if durations < 20 or bubbles < 5:
         raise Missing(f"{case['id']}: too few comparable scrapes ({durations} durations, {bubbles} bubble)")
-    _memory_metric(e, e.case(f"long-{seed}"), sampling.setdefault("long", {}))
+    memory = _memory_metric(e, e.case(f"long-{seed}"), sampling.setdefault("long", {}), supplement=True)
+    if memory < 4:
+        _memory_metric(e, e.case(f"pp-m6-{seed}"), sampling.setdefault("pipeline_memory", {}), minimum=4 - memory)
     _progress_metric(e, e.case(f"stop-{seed}"), sampling.setdefault("stop", {}))
     for kind, reason in (("kill", "worker_failed"), ("stop", "hang_detected"), ("partition", "hang_detected")):
         final_metrics(e, e.case(f"{kind}-{seed}"), reason)
@@ -257,7 +275,7 @@ def final_metrics(e, case, reason):
                 f"{case['id']}: {family}{{reason={name}}} {value} != {expected}")
 
 
-def _memory_metric(e, case, diagnostic=None):
+def _memory_metric(e, case, diagnostic=None, *, supplement=False, minimum=4):
     compared = 0
     procs = {proc["stage"]: proc for proc in e.stage_processes(case)}
     diagnostic = {} if diagnostic is None else diagnostic
@@ -266,16 +284,24 @@ def _memory_metric(e, case, diagnostic=None):
                and begin <= row["at_ns"] < end and row["body"]["state"] == "RUNNING"]
     diagnostic["running_observations"] = len(running)
     if not running:
+        if supplement and procs and (end <= begin or all(
+                p.get("end_ns") is not None and p["end_ns"] <= begin for p in procs.values())):
+            diagnostic["memory_comparisons"] = 0
+            return 0
         raise Missing(f"{case['id']}: no running attempt observed beyond the metrics stabilization window")
     samples = scrapes(e, case)
     diagnostic.update(successful_scrapes=len(samples), in_window=sum(running[0] <= at < end for at, _ in samples))
+    eligible = 0
     for at_ns, families in samples:
         if not running[0] <= at_ns < end:
             continue
         for stage, proc in procs.items():
             peaks = [row for row in need(proc, "vmhwm_samples") if at_ns - 2 * NS <= need(row, "at_ns") <= at_ns]
             value = promtext.value(families, "heron_stage_memory_peak_bytes", job_id=case["job_id"], stage=stage)
-            if not peaks or proc["start_ns"] > at_ns or (proc.get("end_ns") or 1 << 62) < at_ns:
+            if proc["start_ns"] > at_ns or (proc.get("end_ns") or 1 << 62) < at_ns:
+                continue
+            eligible += 1
+            if not peaks:
                 continue
             require(value is not None, f"{case['id']}: heron_stage_memory_peak_bytes absent for stage {stage}")
             actual = max(row["bytes"] for row in peaks)
@@ -283,8 +309,9 @@ def _memory_metric(e, case, diagnostic=None):
                     f"{case['id']}: stage {stage} memory peak {value:.0f} B vs VmHWM {actual} B")
             compared += 1
     diagnostic["memory_comparisons"] = compared
-    if compared < 4:
+    if compared < minimum and (not supplement or eligible >= minimum):
         raise Missing(f"{case['id']}: too few memory comparisons ({compared})")
+    return compared
 
 
 def _progress_metric(e, case, diagnostic=None):

@@ -44,11 +44,22 @@ def layout(state, epoch=1, **changes):
     """An admin view of a two-chunk object that agrees with its state."""
     encoded = state in ("EC_DURABLE", "REPLICAS_RECLAIMED", "REHYDRATING")
     replicas = [] if state in ("REPLICAS_RECLAIMED", "REHYDRATING") else [{"node": "c01"}]
-    stripe = {"index": 0, "generation": 1, "data_count": 2, "fragments": []}
+    stripe = {"index": 0, "generation": 1, "data_count": 2,
+              "fragments": [{"frag_index": i, "node": node}
+                            for i, node in zip((0, 1, 6, 7, 8), ("c01", "c02", "c05", "c06", "c09"))]}
     return {"key": "k", "state": state, "layout_epoch": str(epoch), "size": str(7 << 20),
             "chunks": [{"index": i, "replicas": replicas} for i in range(2)],
             "stripes": [stripe] if encoded else [], "pending_stripes": [stripe] if state == "ENCODING" else [],
             "codec": "rs-6-3-cauchy-11d" if encoded else None, **changes}
+
+
+def scan(t, name, view, at):
+    present = {(f["node"], ("f", 9, s["index"], s["generation"], f["frag_index"]))
+               for s in view["stripes"] for f in s["fragments"]}
+    row = {"name": name, "t0": at, "t1": at + .1, "views": {"9": view}, "present": present}
+    t.SAMPLES.append(row)
+    t.SEEN[name] = row
+    return row
 
 
 class ObservationsTest(unittest.TestCase):
@@ -214,12 +225,166 @@ class ObservationsTest(unittest.TestCase):
             self.assertEqual(transitions_needed(before, after), steps)
         t = fixture_module()
         for raised, passed in ((2, True), (1, False)):
-            t.SAMPLES[:] = [{"name": "healthy", "present": set(), "views": {"9": layout("ENCODING", 5)}},
-                            {"name": "final", "present": set(), "views": {"9": layout("EC_DURABLE", 5 + raised)}}]
-            t.SAMPLES[1]["views"]["9"] = layout("REPLICAS_RECLAIMED", 5 + raised, stripes=[
-                {"index": 0, "generation": 1, "data_count": -3, "fragments": []}])
-            t.SEEN.update(healthy=t.SAMPLES[0], final=t.SAMPLES[1])
+            t.SAMPLES.clear()
+            scan(t, "healthy", layout("ENCODING", 5), 1)
+            scan(t, "final", layout("REPLICAS_RECLAIMED", 5 + raised), 2)
             self.assertIs(t.state_machine()[0], passed)
+
+    def test_layout_move_requires_epoch_and_read_counters_do_not(self):
+        t = fixture_module()
+        scan(t, "healthy", layout(t.RECLAIMED, 4, reads_60s=0), 1)
+        current = layout(t.RECLAIMED, 4, reads_60s=1)
+        scan(t, "final", current, 2)
+        self.assertTrue(t.state_machine()[0])
+        t.SAMPLES.pop()
+        current["stripes"][0]["fragments"][0]["node"] = "c03"
+        scan(t, "final", current, 3)
+        self.assertFalse(t.state_machine()[0])
+        current["layout_epoch"] = "5"
+        self.assertTrue(t.state_machine()[0])
+
+    def test_every_stable_scan_requires_exact_committed_fragments(self):
+        t = fixture_module()
+        t.ROLES[:] = [f"c{i:02d}" for i in range(1, 13)]
+        t.NODES.update({n: {"rack": index // 4} for index, n in enumerate(t.ROLES)})
+        t.SEEN["fault_verified"] = True
+        for name in ("preload", "healthy", "before-hot", "recovered", "later", "final"):
+            scan(t, name, layout(t.RECLAIMED, 4), len(t.SAMPLES))
+        location = ("c09", ("f", 9, 0, 1, 8))
+        intermediate = t.SEEN["before-hot"]
+        intermediate["present"].remove(location)
+        self.assertTrue(t.durability()[0])  # Four fragments still tolerate two failures.
+        self.assertFalse(t.state_machine()[0])
+        intermediate["stable_objects"] = set()
+        self.assertTrue(t.state_machine()[0])
+        del intermediate["stable_objects"]
+        for event in ({"kind": "bitflip", "node": "c09", "identity": location[1]},
+                      {"kind": "destroy", "target": "c09", "identities": [location[1]]}):
+            t.EVENTS[:] = [dict(event, t=1.5)]
+            self.assertTrue(t.state_machine()[0])
+            for name in ("later", "final"):
+                t.SEEN[name]["present"].remove(location)
+                self.assertFalse(t.state_machine()[0])
+                t.SEEN[name]["present"].add(location)
+        t.EVENTS[:] = [{"kind": "bitflip", "node": "c09", "identity": ("f", 9, 0, 2, 8), "t": 1.5}]
+        self.assertFalse(t.state_machine()[0])
+
+    def test_both_encode_crashes_must_recover_before_completion(self):
+        t = fixture_module()
+        t.PLAN = "encode-crash"
+        t.LEDGER.update({"late-cold": {"object_id": "9"}, "late-next": {"object_id": "10"}})
+        with patch.object(t, "t", return_value=100):
+            t.hot_reads([])
+        t.SEEN.update(fault_verified=True, fault_before=10)
+        for name, at, second in (("onset", 10, "ENCODING"), ("post-fault", 20, "REPLICATED"),
+                                 ("before-hot", 30, t.RECLAIMED), ("final", 60, t.RECLAIMED)):
+            row = scan(t, name, layout(t.RECLAIMED), at)
+            row["views"]["10"] = layout(second)
+        passed, detail = t.completion()
+        self.assertTrue(passed)
+        self.assertEqual(detail["expected"], 2)
+        self.assertAlmostEqual(detail["migration_resume_s"], 20.1)
+        t.SEEN["final"]["views"]["10"] = layout("REPLICATED")
+        self.assertFalse(t.completion()[0])
+
+    def test_partition_observes_recovery_during_the_wait(self):
+        for done in (20, 170):
+            t = fixture_module()
+            t.PLAN = "rack-partition"
+            t.LEDGER["late-cold"] = {"object_id": "9"}
+            now = [15]
+
+            def poll(*args, **kwargs):
+                if now[0] == 17:
+                    return client.Reply(200, {}, b"{")
+                state = t.RECLAIMED if now[0] >= done else "ENCODING"
+                return response(layout(state, object_id="9", live=True))
+
+            with patch.object(t, "t", lambda: now[0]), patch.object(t, "raw", side_effect=poll), \
+                    patch.object(t, "time", types.SimpleNamespace(sleep=lambda s: now.__setitem__(0, now[0] + s))), \
+                    patch.object(t, "dump"):
+                t.observe_recovery_until(180, "meta-b")
+            self.assertEqual(now[0], 180)
+            self.assertEqual([s["t1"] for s in t.SAMPLES], list(range(15, done + 1)))
+            t.SEEN.update(onset={"t0": 0}, fault_verified=True, cold_completion=["late-cold"])
+            scan(t, "post-fault", layout(t.RECLAIMED), 181)
+            scan(t, "final", layout(t.RECLAIMED), 241)
+            self.assertEqual(t.completion()[1]["migration_resume_s"], done)
+
+    def test_repair_interval_needs_both_layout_and_complete_scan(self):
+        for missing in (False, True):
+            t = fixture_module()
+            t.INVENTORY["config"] = {"repair_delay_s": 300}
+            t.SEEN.update(fault_target="c01", fault_before=0)
+            t.NODES.update({f"c{i:02d}": {"rack": (i - 1) // 4} for i in range(1, 13)})
+            old = layout(t.RECLAIMED, 4, object_id="9")
+            moved = layout(t.RECLAIMED, 5, object_id="9")
+            moved["stripes"][0]["fragments"][0]["node"] = "c03"
+            early = {"views": {"9": old}, "t0": 289, "t1": 289.1}
+            repaired = scan(t, "post-repair", moved, 330)
+            repaired["scan_end"] = 331
+            if missing:
+                repaired["present"].pop()
+            with patch.object(t.time, "sleep"), patch.object(t, "t", return_value=329), \
+                    patch.object(t, "sample", side_effect=[{"views": {}}, early, repaired]), \
+                    patch.object(t, "views", side_effect=[{"9": old}, {"9": moved}]), patch.object(t, "wait_migration"):
+                t.after_fault()
+            self.assertEqual(t.SEEN.get("repair_interval"), None if missing else (329, 331))
+
+    def test_repair_observations_span_the_tolerance_boundary_without_moving_the_deadline(self):
+        for restored, listing_delay, allowed in ((289.4, .05, False), (290, .05, True), (290.01, .05, True),
+                                                (290.01, 1.1, True), (469, .05, True), (469.99, .05, None),
+                                                (470.01, .05, None), (471, 1.1, False)):
+            with self.subTest(restored=restored, listing_delay=listing_delay):
+                t = fixture_module()
+                t.INVENTORY["config"] = {"repair_delay_s": 300}
+                t.NODES.update({f"c{i:02d}": {"rack": (i - 1) // 4} for i in range(1, 13)})
+                t.LEDGER["cold-0"] = {"object_id": "9"}
+                t.SEEN.update(fault_verified=True, fault_target="c01", fault_before=0)
+                old = layout(t.RECLAIMED, 4, object_id="9")
+                moved = layout(t.RECLAIMED, 5, object_id="9")
+                moved["stripes"][0]["fragments"][0]["node"] = "c03"
+                scan(t, "healthy", old, -4)
+                scan(t, "onset", old, 2)
+                now = [18.]
+
+                def advance(seconds):
+                    now[0] += seconds
+
+                def current():
+                    return moved if now[0] >= restored else old
+
+                def sample(name, images=True):
+                    begin = now[0]
+                    advance({"before-repair-delay": listing_delay, "post-repair": 1.2}.get(name, .05))
+                    row = scan(t, name, current(), begin)
+                    row.update(t1=now[0], scan_end=now[0] + .1)
+                    return row
+
+                def views():
+                    observed = current()
+                    advance(.04)
+                    return {"9": observed}
+
+                with patch.object(t, "t", lambda: now[0]), patch.object(t, "sample", sample), \
+                        patch.object(t, "views", views), patch.object(t, "dump"), \
+                        patch.object(t, "time", types.SimpleNamespace(sleep=advance)), patch.object(t, "wait_migration"):
+                    t.after_fault()
+                passed, detail = t.node_repair()
+                self.assertIs(passed, allowed)
+                self.assertEqual(detail["repair_deadline"], 470)
+                self.assertLess(detail["last_early_sample"], 290)
+                self.assertTrue(t.recovered_loss(t.SEEN["post-repair"], "c01"))
+                if restored == 471:
+                    self.assertGreaterEqual(detail["last_reference_at"], detail["repair_deadline"])
+                    self.assertGreater(detail["cleared_at"], detail["repair_deadline"])
+                if allowed is None:
+                    self.assertLess(detail["last_reference_at"], detail["repair_deadline"])
+                    self.assertGreater(detail["cleared_at"], detail["repair_deadline"])
+                if restored == 290.01 and listing_delay < 1:
+                    self.assertGreater(t.SEEN["repair_interval"][0], 289.8)
+                t.SEEN["pre_repair_observations"] = []
+                self.assertIs(t.node_repair()[0], False if restored == 471 else None)
 
     def test_resumed_migration_is_timed_from_the_fault(self):
         t = fixture_module()
@@ -261,8 +426,8 @@ class ObservationsTest(unittest.TestCase):
         t.INVENTORY["config"] = {"cold_after_s": 8}
         view = {"state": "REPLICAS_RECLAIMED", "size": "100", "live": True}
         t.SEEN["healthy"] = {"t1": 33, "views": {"1": view, "2": view}}
-        for key, begun in (("cold-1", 3), ("cold-2", 5), ("late-cold", 40)):
-            t.LEDGER[key] = {"object_id": key[-1], "data": bytes(100), "begun": begun}
+        for key, committed in (("cold-1", 3), ("cold-2", 5), ("late-cold", 40)):
+            t.LEDGER[key] = {"object_id": key[-1], "data": bytes(100), "begun": committed - 2, "committed": committed}
         for enabled_at, elapsed in ((6, 20), (15, 18)):
             t.SEEN["migration_at"] = enabled_at
             passed, detail = t.throughput()
@@ -299,7 +464,7 @@ class ObservationsTest(unittest.TestCase):
         def bad(*states, size=7 << 20, begun=0, forced=()):
             rows = [{"name": "s", "t1": 20 + i, "views": {"9": layout(state, size=str(size))}}
                     for i, state in enumerate(states)]
-            return [reason for *_, reason in t.ineligible_objects(rows, {9: {"begun": begun}}, forced, 10, 8)]
+            return [reason for *_, reason in t.ineligible_objects(rows, {9: {"commit_requested": begun}}, forced, 10, 8)]
 
         self.assertEqual(bad("REPLICATED", "ENCODING", "REPLICAS_RECLAIMED", "REHYDRATING", "REPLICATED"), [])
         self.assertEqual(bad("ENCODING", size=5 << 20), ["encoding does not save space"])
@@ -370,13 +535,13 @@ class ObservationsTest(unittest.TestCase):
             cluster.read_range.side_effect = [moved] * 3
             self.assertEqual(t.op("baseline", "range", "wide")["status"], "info")
 
-    def test_unsynced_container_fails_and_a_vanished_one_is_skipped(self):
+    def test_delayed_allocation_fails_and_a_vanished_container_is_skipped(self):
         dep = types.SimpleNamespace(scan=lambda objects: [{"valid": True, "path": "a"}, {"valid": False, "path": "b"}])
         for waiting, count in ((False, 1), (None, 0)):
             with patch.object(local_checks, "unallocated", return_value=waiting):
-                self.assertEqual(local_checks.require_synced(dep, 9), count)
+                self.assertEqual(local_checks.check_allocation(dep, 9), count)
         with patch.object(local_checks, "unallocated", return_value=True), self.assertRaises(client.Violation):
-            local_checks.require_synced(dep, 9)
+            local_checks.check_allocation(dep, 9)
         with TemporaryDirectory() as directory:
             deployment = local_checks.Deployment.__new__(local_checks.Deployment)
             deployment.endpoints = {"chunk": {"c01": {}}}

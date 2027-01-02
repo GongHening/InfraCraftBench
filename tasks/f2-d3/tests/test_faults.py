@@ -16,7 +16,7 @@ from unittest import mock
 from staging import HIDDEN, MODEL, MS, SECOND, Clock, Judged, fake, refusal
 
 from native_grader.context import Inconclusive, InfraError
-from native_grader.f2 import wire
+from native_grader.f2 import operations, wire
 import faults
 
 
@@ -72,7 +72,8 @@ class Clients(Judged):
                 (0, 0, False, False), (1, 0, False, False), (1, 2, False, False), (0, 2, True, True), (0, 2, True, True),
                 (1, 2, True, False), (1, 3, False, False), (0, 5, False, False)):
             crowd.device = SimpleNamespace(rpc=lambda method, body: {"tag": [
-                {"tag": tag, "seqs_open": sequences, "tokens_produced": str(tokens)} for tag in body["tag"]]})
+                {"tag": tag, "seqs_open": sequences, "tokens_produced": str(tokens),
+                 "prefill_tokens": "0", "decode_tokens": "0"} for tag in body["tag"]]})
             clock.now += MS
             with mock.patch.object(faults, "time", clock):
                 crowd.look()
@@ -84,6 +85,16 @@ class Clients(Judged):
         member.close = self.fail
         member.leave()
         self.assertEqual(member.ended_ns, 7)
+
+    def test_only_written_kv_can_be_preempted(self):
+        crowd = faults.Crowd.__new__(faults.Crowd)
+        for prefill in (0, 16):     # a partial prefill has no sampled token
+            member = faults.Member("a", 0, 5, int, open=True)
+            crowd.members = {"a": member}
+            crowd.device = SimpleNamespace(rpc=lambda *_: {"tag": [
+                {"tag": "a", "seqs_open": 0, "tokens_produced": "0", "prefill_tokens": str(prefill), "decode_tokens": "0"}]})
+            crowd.look()
+            self.assertEqual(member.waits(), bool(prefill))
 
     def test_requests_that_cannot_be_sent(self):
         class Impatient(threading.Barrier):
@@ -142,13 +153,18 @@ class Disconnects(Judged):
         clock = Clock()
         first, second = (wire.Response(tag=tag, ended_ns=clock.now + at) for tag, at in (("a", 0), ("b", SECOND // 2)))
 
-        def gone(held=None, token=SECOND, step=SECOND):
+        def gone(held=None, token=SECOND, step=SECOND, closed=SECOND, reopened=None, epoch=1):
             """`token` and `step` are the times from the first client's end to the last token and the last Step of its request."""
             def rpc(method, body):
                 self.assertGreaterEqual(clock.now, second.ended_ns + SECOND)
                 return {"tag": [{"tag": tag, "seqs_open": int(tag == held)} for tag in body["tag"]]}
             tokens = {"a": [{"produced_ns": first.ended_ns + at} for at in (-MS, token)], "b": []}
-            device = SimpleNamespace(rpc=rpc, token_events_for=lambda tags: {tag: tokens[tag] for tag in tags},
+            sequences = {1: {"tag": "a", "epoch": 1, "opened": first.ended_ns - MS,
+                             "closed": None if closed is None else first.ended_ns + closed}}
+            if reopened is not None:
+                sequences[2] = {"tag": "a", "opened": first.ended_ns + reopened, "closed": first.ended_ns + reopened + MS}
+            device = SimpleNamespace(rpc=rpc, sequences=sequences, stats=lambda: {"epoch": str(epoch)},
+                                     token_events_for=lambda tags: {tag: tokens[tag] for tag in tags},
                                      completed_entries=lambda tags: [("a", 1, (1, 1, first.ended_ns + step), ())])
             with mock.patch.object(faults, "time", clock):
                 self.assertEqual(faults.gone(fake(devices=[device]), [first, second]), tokens)
@@ -157,6 +173,10 @@ class Disconnects(Judged):
         # The other client left half a second later, which changes nothing for this one.
         self.rejects(gone, token=SECOND + 1)
         self.rejects(gone, step=SECOND + 1)
+        self.rejects(gone, closed=1400 * MS)
+        self.rejects(gone, reopened=SECOND + 1)
+        self.rejects(gone, closed=None)
+        gone(closed=None, epoch=2)     # Reset clears the old epoch without individual close records
 
     def test_clients_leave_as_planned(self):
         def leave(key, cancelled=True):
@@ -172,6 +192,7 @@ class Disconnects(Judged):
             with mock.patch.multiple(faults, time=Clock(), lasting=request, Client=mock.DEFAULT, Workloads=mock.DEFAULT,
                                      gone=mock.DEFAULT, recover=mock.DEFAULT) as fakes:
                 fakes["Workloads"].return_value.sample.return_value = ({"temperature": .5, "max_tokens": 64}, "bench", [])
+                fakes["Client"].return_value.ended_ns = 1
                 faults.disconnects(ctx)
             early = [call.args[1]["messages"] for call in fakes["Client"].call_args_list]
             self.assertEqual([len(call.args[1]) for call in fakes["gone"].call_args_list], [8 + len(early)] * 2)
@@ -180,13 +201,17 @@ class Disconnects(Judged):
         self.assertEqual(leave("FLT-005"), ([5000], list(range(2, 10)), 4))
         self.rejects(leave, "FLT-005", cancelled=False)     # a stream that ended although its client was to leave
 
-    def aim(self, key, *, hit=True, **state):
-        """Run one of FLT-008 to FLT-010 against a server that keeps every request in one state; the device confirms it or not."""
+    def aim(self, key, *, hit=True, waiting=False, wrote=True, continues=True, **state):
+        """Supply an independently suspended request and an unaffected neighbour when requested."""
         clock, crowds = Clock(), []
         fleet = self.fleet(clock, **state)
 
         def crowd(*args, **bounds):
             crowds.append(fleet(*args, **bounds))
+            if waiting:
+                target, neighbour, *_ = crowds[-1].members.values()
+                target.open, target.preempted = False, True
+                neighbour.open, neighbour.preempted = True, False
             return crowds[-1]
 
         def started(tags):
@@ -196,31 +221,31 @@ class Disconnects(Judged):
         def recomputations(device, tags):
             times = {tag: crowds[-1].members[tag].ended_ns + (0 if hit else SECOND) for tag in tags}
             return {tag: [((1, 1, at - 1, at, at + 1), ())] for tag, at in times.items()}
-        device = SimpleNamespace(stats=lambda: {"step_in_flight": 1}, completed_entries=started)
+        def events(tags):
+            times = [clock.now - SECOND, clock.now if continues else clock.now - 500 * MS]
+            return {tag: [{"produced_ns": at} for at in times] for tag in tags}
+        device = SimpleNamespace(stats=lambda: {"step_in_flight": 1}, completed_entries=started, token_events_for=events)
         ctx = fake(test={"id": "F2-D3-" + key}, devices=[device], verify_many=lambda responses: None, empty=lambda flush: None)
         with mock.patch.multiple(faults, time=clock, Crowd=crowd, Workloads=mock.DEFAULT, recover=mock.DEFAULT, gone=mock.DEFAULT,
                                  big_requests=lambda load, numbers: [{}] * 10, growing=lambda ctx: {},
-                                 suspended=lambda device, tag, at: hit, recomputations=recomputations):
+                                 suspended=lambda device, member, at: wrote, recomputations=recomputations):
             faults.aimed_disconnects(ctx)
-        return ctx.notes["aimed_disconnects"]
+        return ctx.notes
 
     def test_clients_leave_in_the_state_that_is_asked_for(self):
         waiting, preempted = {"tokens": 0}, {"preempted": True, "tokens": 40}
         busy = faults.Member("busy", 0, 9, int, open=True, ended_ns=1)
         with mock.patch.object(Fleet, "look", lambda self: [busy, *self.members.values()]):
-            self.assertEqual(self.aim("FLT-009", **waiting), {"closes": 20, "hits": 20, "waves": 2})
+            self.assertEqual(self.aim("FLT-009", **waiting)["aimed_disconnects"], {"closes": 20, "hits": 20, "waves": 2})
             for state in (preempted, {"open": True}, {"tokens": 1}):
                 with self.subTest(state), self.assertRaises(Inconclusive):
                     self.aim("FLT-009", **state)
-        self.assertEqual(self.aim("FLT-010", **preempted), {"closes": 24, "hits": 24, "waves": 2})
-        self.assertEqual(self.aim("FLT-008", open=True, **preempted), {"closes": 24, "hits": 24, "waves": 2})
-        # A request that waits for its first Step does not count as a preempted one, and the device has the last word.
-        for key, state in (("FLT-010", waiting), ("FLT-010", {"open": True, **preempted}), ("FLT-008", preempted)):
-            with self.subTest(key), self.assertRaises(Inconclusive):
-                self.aim(key, **state)
-        for key, state in (("FLT-010", preempted), ("FLT-008", {"open": True, **preempted})):
-            with self.subTest(key), self.assertRaisesRegex(Inconclusive, "^0 of 192 closes"):
-                self.aim(key, hit=False, **state)
+        notes = self.aim("FLT-008", waiting=True, open=True, **preempted)
+        self.assertEqual(notes["aimed_disconnects"], {"closes": 20, "hits": 20, "waves": 2})
+        self.assertEqual(notes["waiting_disconnects"], {"closes": 1, "hits": 1})
+        for wrong in (dict(waiting=False), dict(wrote=False), dict(continues=False), dict(hit=False), dict(open=False)):
+            with self.subTest(wrong=wrong), self.assertRaises(Inconclusive):
+                self.aim("FLT-008", **{"waiting": True, "open": True, **preempted, **wrong})
 
     def test_storm(self):
         def storm(**state):
@@ -237,6 +262,36 @@ class Disconnects(Judged):
         storm()
         with self.assertRaises(InfraError):
             storm(close=lambda: 0)     # a response had ended before its client was to leave
+
+
+class Recovery(Judged):
+    def probe(self, delay, durations):
+        clock = Clock()
+        ended_ns = clock.now
+        clock.now += delay
+        attempts = iter(durations)
+
+        def chat(body, *, timeout, wait_ms, on_sent, verify):
+            self.assertEqual((body, wait_ms, verify), ({"stream": True, "max_tokens": 8}, 2000, False))
+            response = wire.Response(status=200, body_sent_ns=clock.now, events=["[DONE]"])
+            on_sent(response, self.fail)
+            clock.now += next(attempts)
+            response.ended_ns = clock.now
+            return response
+        ctx = fake(body=lambda **kw: kw, chat=chat, verify=mock.Mock())
+        with mock.patch.object(operations, "time", clock), mock.patch.object(operations.threading, "Timer") as timer:
+            operations.recover(ctx, ended_ns)
+            waits = [call.args[0] for call in timer.call_args_list]
+        ctx.verify.assert_called_once()
+        return waits
+
+    def test_probe_and_recovery_completion_deadlines(self):
+        self.assertEqual(self.probe(13 * SECOND, [2 * SECOND]), [2])
+        self.assertEqual(self.probe(14 * SECOND, [SECOND]), [1])
+        self.assertEqual(self.probe(0, [2 * SECOND + 1, MS]), [2, 2])
+        self.rejects(self.probe, 14 * SECOND, [SECOND + 1])
+        self.rejects(self.probe, 14 * SECOND, [3 * SECOND])
+        self.rejects(self.probe, 15 * SECOND, [])
 
 
 class Interrupted(Judged):
@@ -283,6 +338,7 @@ class Interrupted(Judged):
         def verify(response):
             wire.require(response.status == 200, "failed")
         device = SimpleNamespace(inject=inject, stats=lambda: {"step_in_flight": 1}, token_events_for=tokens,
+                                 sequences={1: {"tag": "left", "opened": begin, "closed": None}},
                                  rpc=lambda method, body: {"tag": [{"tag": tag, "seqs_open": held} for tag in body["tag"]]},
                                  completed_entries=lambda tags: [])
         ctx = fake(devices=[device], rng=random.Random(1), chat=chat, body=lambda **members: members,
@@ -394,11 +450,20 @@ class Interrupted(Judged):
             self.rejects(fault, key, [True], failed=True)
 
     def test_the_state_at_a_fault_is_read_from_the_records(self):
-        def suspended(*sequences):
-            device = SimpleNamespace(seqs=lambda tag: [{"opened": opened, "closed": closed} for opened, closed in sequences])
-            return faults.suspended(device, "a", 50)
+        def suspended(*sequences, writes=16, released=30, finished=False, through=None):
+            member = faults.Member("a", 1, 1, int)
+            records = {(1, 2, i): {"tag": "a", "opened": opened, "closed": closed}
+                       for i, (opened, closed) in enumerate(sequences)}
+            entries = [("a", 1, (1, 2, 20, 25, released), (1, 0, 0, writes))] if writes and records else []
+            device = SimpleNamespace(sequences=records, completed_entries=lambda tags: entries,
+                                     token_events=lambda tag: [{"produced_ns": released}] if finished else [])
+            return faults.suspended(device, member, 50, through)
         self.assertTrue(suspended((10, 40), (60, 90)))
         self.assertTrue(suspended((10, 50)))
+        self.assertFalse(suspended((10, 40), writes=0))
+        self.assertFalse(suspended((10, 40), released=45))
+        self.assertFalse(suspended((10, 40), finished=True))
+        self.assertFalse(suspended((10, 40), (52, 90), through=55))
         for sequences in ((), ((10, None),), ((60, 90),), ((10, 40), (45, None)), ((10, 60),)):
             self.assertFalse(suspended(*sequences), sequences)
 
@@ -427,10 +492,22 @@ class Overload(Judged):
         self.assertEqual(judge([*held, probe]), [3 * MS])
         self.rejects(judge, [*held, accepted])                  # one more than the limit
         self.rejects(judge, [*held[1:], probe])                 # refused below the limit
-        # The 32nd request reaches the server while the probe is decided: either answer is right.
-        held[0].sent_ns = held[0].body_sent_ns = 2 * SECOND + MS
+        self.assertEqual(judge([*held, refusal(2 * SECOND, 100 * MS)]), [100 * MS])
+        self.rejects(judge, [*held, refusal(2 * SECOND, 100 * MS + 1)])
+        # Only fully sent requests count, even if the 32nd finishes sending before the probe gets its headers.
+        held[0].body_sent_ns = 2 * SECOND + MS
+        self.rejects(judge, [*held, probe])
+        self.assertEqual(judge([*held, accepted]), [])
+        held[0].body_sent_ns = 2 * SECOND - MS
         for response in (probe, accepted):
             self.assertEqual(judge([*held, response]), [])
+        held[0].body_sent_ns = 1
+        held[0].ended_ns = 2 * SECOND - 50 * MS
+        self.rejects(judge, [*held, probe])
+        held[0].cancelled = True
+        self.assertEqual(judge([*held, probe]), [])
+        held[0].ended_ns = SECOND
+        self.rejects(judge, [*held, probe])
 
     def house(self, check, *, places=4, release=1, delay=100, seconds=3, worked=0):
         """Run an overload check with an in-flight limit of 4. The server serves `places` requests at a time, each for `seconds`,
@@ -464,7 +541,8 @@ class Overload(Judged):
                 nonlocal held
                 held -= release
                 self.ended_ns = clock.now
-        device = SimpleNamespace(rpc=lambda method, body: {"tag": [{"tag": tag, "seqs_open": 0} for tag in body["tag"]]},
+        device = SimpleNamespace(sequences={},
+                                 rpc=lambda method, body: {"tag": [{"tag": tag, "seqs_open": 0} for tag in body["tag"]]},
                                  token_events_for=lambda tags: {tag: [{"produced_ns": clock.now - SECOND}] * worked for tag in tags},
                                  completed_entries=lambda tags: [])
         ctx = fake(params={**HIDDEN["params"], "limits": {**HIDDEN["params"]["limits"], "max_in_flight": 4, "overload_burst": 12}},

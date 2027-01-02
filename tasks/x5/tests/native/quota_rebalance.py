@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 
 from common import NS, REGIONS, coverage, decimal, need, require, rows
-from serving import check_integrity, device_regions, final_record, sequences_by_tag
+from serving import check_integrity, device_regions, final_record, matches_output, sequences_by_tag
 
 FIRST, SECOND, OVER = "quota-first", "quota-second", "quota-over"
 PEERS = {r + "-" + service for r in REGIONS for service in ("api", "admin", "replication")}
@@ -114,8 +114,8 @@ def execution(e, c, request, record, output, devices, work):
             label + " returned a response different from the oracle")
     matches = [seq for seq in work if devices.get(seq["device"]) == seq["region"] == region
                and seq["release"] == "sim-1b-v1" and seq.get("adapter") is None
-               and [t["token"] for t in seq["tokens"]] == output["tokens"]
-               and record["send_ns"] <= seq["opened_ns"] <= seq["tokens"][0]["end_ns"] <= record["end_ns"]]
+               and matches_output(seq, output)
+               and record["send_ns"] <= seq["opened_ns"] <= seq["tokens"][-1]["end_ns"] <= record["end_ns"]]
     require(matches, label + " lacks a complete local device execution")
     e.path(matches[0]["raw"])
 

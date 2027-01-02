@@ -110,6 +110,7 @@ def trial(cluster, seed, plan):
     for side, host in enumerate(sites):
         settings = {"origin_ns": origin - alignment[host]["offset_ns"], "base": base,
                     "seed": f"perf:{seed}:{side}", "rate": per_site, "duration": duration,
+                    "observe_from": FAILOVER_AT_S if plan == "perf-failover" else None,
                     "fixed_arrival": per_site * 2 != OFFERED_RATE,
                     "indexes": list(range(side * 16, side * 16 + 16)), "spec": cluster.spec(side)}
         cluster.guests[host].request("perf_start", process="perf-runner", settings=settings)
@@ -145,6 +146,8 @@ def trial(cluster, seed, plan):
         scheduler = cluster.work / f"{host}-scheduler.json"
         copyfile(guest.disk / "evaluator/scheduler.json", scheduler)
         counts = json.loads(scheduler.read_text())
+        if plan == "perf-failover":
+            capture.setdefault("readbacks", []).extend(counts["readbacks"])
         before = len(rows)
         with target.open() as observed:
             rows.extend(json.loads(line) for line in observed)

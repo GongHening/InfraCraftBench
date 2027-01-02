@@ -40,7 +40,7 @@ func TestOpenWrongOperationAndLateRefusal(t *testing.T) {
 	c.reader(func(p *pending, status string, done int64) {
 		sum.answer("PUT", status, 5000001, []byte("wrong"), p.version)
 		c.closing.Store(true)
-	}, func(*kvp.Response) bool { return true })
+	}, func(*pending, *kvp.Response) bool { return true })
 	sum.answer("PUT", "OK", 5000000, []byte("right"), 2)
 	sum.answer("PUT", "OVERLOADED", 5000001, []byte("late"), 9)
 	if cl.Wrong != 1 || cl.Statuses["WRONG_RESPONSE"] != 1 || cl.Exceed != 2 || cl.ExceedNonOK != 2 ||

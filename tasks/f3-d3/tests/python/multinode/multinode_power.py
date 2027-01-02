@@ -83,8 +83,7 @@ class PowerLoss(Fault):
     """One loss of power, and deploy.sh start on every node.
 
     Every process ends at once, /tmp is empty afterwards, and new names in the checkpoint directories that no
-    flush followed are taken back. /data is a memory file system of the node, so the platform finds there what it
-    wrote. Unflushed contents of files also stay as they are, which the contract allows."""
+    flush followed are taken back. Each /data file returns to its last observed flush, under its current name."""
 
     def __init__(self, *args, queue_job=False, **kwargs):
         super().__init__(*args, **kwargs)
@@ -126,6 +125,7 @@ class PowerLoss(Fault):
                           shown=shown, phase_witness=witness)
         for node in site.nodes.values():
             self.empty(Path(f"/proc/{node.pid}/root/tmp"))
+        row["local_volumes"] = {name: site.storage.restore_local(name) for name in site.nodes}
         row["undone"] = self.undo()
         if self.gate is not None and not any(held_rename(change, self.gate.witness) for change in row["undone"]):
             # A flushed or untraceable publication was not rolled back. Do not judge recovery from that state.

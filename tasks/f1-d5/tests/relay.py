@@ -31,7 +31,7 @@ def event(kind, **fields):
 
 def rule_for(source):
     entry = RULES.get(source)
-    if entry and time.monotonic() < entry["until"]:
+    if entry and time.monotonic_ns() < entry["until_ns"]:
         return entry["mode"], entry["delay_ms"]
     return "healthy", 0
 
@@ -187,14 +187,17 @@ async def control(reader, writer):
                 raise ValueError("invalid bounded relay action")
             if not (0 <= duration <= 10000 and 0 <= delay <= 150):
                 raise ValueError("relay fault timing outside bound")
-            RULES[source] = {"mode": mode, "until": time.monotonic() + duration / 1000, "delay_ms": delay}
+            start = time.monotonic_ns()
+            until = start + duration * 1_000_000
+            RULES[source] = {"mode": mode, "until_ns": until, "delay_ms": delay}
             if mode == "drop":
                 for client, (peer, server) in list(ACTIVE.items()):
                     if peer == source:
                         event("close", source=source, role=ROLE, port=client.get_extra_info("sockname")[1])
                         client.close()
                         server.close()
-            event("rule", source=source, role=ROLE, mode=mode, duration_ms=duration)
+            event("rule", source=source, role=ROLE, mode=mode, duration_ms=duration,
+                  start_ns=start, until_ns=until)
             await response(writer, 200, EVENTS[-1])
         elif method == "POST" and path == "/trace":
             TRACE = bool(json.loads(body)["active"])

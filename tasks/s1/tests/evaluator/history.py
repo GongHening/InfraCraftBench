@@ -1,8 +1,8 @@
 """Bounded exact linearizability search under the KV-session model.
 
-The outcome of an unanswered mutation is unknown: it may take effect at any time after
-its call began, also long after its caller gave up, or never. A search that runs out of
-time is no verdict and is never accepted as success.
+An unanswered mutation can outlive its caller. After a power loss its effect must
+already be present or absent when the history resumes. An explicit retry is a new
+invocation of the same token. A search that runs out of time gives no verdict.
 """
 import re
 import time
@@ -29,6 +29,11 @@ def step(state, event):
     status, code = event["status"], event.get("code")
     if uncertain(event):
         event, status = dict(event, version=None), "ok"
+    if (status == "error" and event["definite"] is True and event.get("retryable") is True
+            and code in {"UNAVAILABLE", "NOT_LEADER"}):
+        # Refusal before admission observes neither the receipt nor the current version.
+        yield state
+        return
     if op == "get":
         if status == "ok" and not deleted and event.get("value_hash") == value and int(event["version"]) == version:
             yield state
@@ -62,12 +67,18 @@ def step(state, event):
     yield (event.get("write_hash") if op == "put" else None, version + 1, op == "delete", tuple(sorted(sessions.items())))
 
 
-def group_linearizable(events, initial, timeout):
+def group_linearizable(events, initial, timeout, crashes=()):
     deadline = time.monotonic() + timeout
     # An unanswered read observed nothing and changed nothing.
     events = [event for event in events
               if not (uncertain(event) and event["op"].removeprefix("object_") == "get")]
     answered = sum(1 << index for index, event in enumerate(events) if not uncertain(event))
+    # A live, unanswered call can still finish later. Once we choose a post-crash
+    # operation, any pre-crash call whose effect we have not chosen is lost.
+    expired = {cut:sum(1 << j for j, other in enumerate(events)
+                       if not answered >> j & 1 and other["invoke"] < cut) for cut in crashes}
+    discard = [expired.get(max((cut for cut in crashes if cut <= event["invoke"]), default=None), 0)
+               for event in events]
     predecessors = []
     for i, event in enumerate(events):
         mask = 0
@@ -100,7 +111,7 @@ def group_linearizable(events, initial, timeout):
                 if next_state == state and not answered >> index & 1:
                     continue    # an unanswered call matters only through its effect
                 next_records = records[:position] + (next_state[:3],) + records[position+1:]
-                if visit(remaining ^ (1 << index), next_records, next_state[3]):
+                if visit(remaining & ~((1 << index) | discard[index]), next_records, next_state[3]):
                     return True
         failed.add(cache)
         return False
@@ -108,7 +119,7 @@ def group_linearizable(events, initial, timeout):
     return visit((1 << len(events)) - 1, start, ())
 
 
-def check_history(events, initial):
+def check_history(events, initial, *, crashes=()):
     parents = {}
     tokens = {}
     ids = set()
@@ -151,9 +162,9 @@ def check_history(events, initial):
         if len(operations) > 800:
             raise Unknown("session-connected history exceeds authored exact-search bound")
         try:
-            result = group_linearizable(operations, initial, 2)
+            result = group_linearizable(operations, initial, 2, crashes)
         except Unknown:
-            result = group_linearizable(operations, initial, 20)
+            result = group_linearizable(operations, initial, 20, crashes)
         if not result:
             return False, {"reason": "no legal linearization", "keys": keys, "operations": operations}
     return True, {"keys": len(parents), "session_components": len(partitions), "operations": len(events)}

@@ -14,6 +14,17 @@ from probes_run import PHASES
 FULL_PHASES = PHASES
 
 
+def settlement_attempts(path):
+    """Keep the exact UTF-8 bodies and the proxy's times, including failed writes."""
+    with path.open() as stream:
+        for line in stream:
+            row = json.loads(line)
+            if row['method'] == 'POST' and row['path'] == '/internal/usage':
+                yield dict(request_body=row['request_body'], status=row['status'],
+                           sent_ms=row['sent_ms'], ended_ms=row['ended_ms'],
+                           ack_suppressed=row.get('ack_suppressed', False), refused=row.get('refused', False))
+
+
 def jsonl(path):
     with path.open() as stream:
         return [json.loads(line) for line in stream]
@@ -128,11 +139,12 @@ def from_capture(facility, out, seed, plan, origin_ns, capture_begin_ns, capture
            'device_counters': [d['counters'] for d in devices.values()],
            'usage_queries': billing['usage_reports'], 'ledger_snapshots': billing['ledger_snapshots'],
            'legacy_ledger': read(legacy_path) if legacy_path.is_file() else [],
+           'settlement_attempts': list(settlement_attempts(out / 'settlement-wire.jsonl')),
            'settlement_replays': billing['settlement_replays'], 'retry_after_pairs': pairs}
     run['channel_seals'] = {
         name: {'records': len(run[name]), 'sha256': hashlib.sha256(evidence.canonical(run[name])).hexdigest(),
                'dropped': wire_receipt['dropped'] if name == 'wire' else 0}
-        for name in ('calls', 'wire', 'sequences', 'faults', 'usage_queries', 'ledger_snapshots')
+        for name in evidence.CHANNELS
     }
     return run
 

@@ -42,6 +42,7 @@ class BlobStore:
         # retired attempts so that replaying a lease request cannot revive one.
         self.epochs = {}
         self.manifest_window = None
+        self.on_manifest_install = None
         self.global_next = 0.
         self.fault_until = 0
         self.fault_active = False
@@ -131,14 +132,14 @@ class BlobStore:
         with self.lock:
             self.first_shard_faults[str(step)] = duration
 
-    def apply_first_shard_503(self, key):
+    def apply_first_shard_503(self, key, transfer, epoch):
         parts = key.split("/")
         if (len(parts) != 4 or parts[0] != self.scope or
                 parts[2] not in {"rank-0", "rank-1", "rank-2", "rank-3"}):
             return
         duration = self.first_shard_faults.pop(parts[1], None)
         if duration is not None:
-            self.event("first_shard_put", key=key)
+            self.event("first_shard_put", key=key, transfer=transfer, epoch=epoch)
             self.inject_503(duration)
             return True
         return False
@@ -253,9 +254,9 @@ class BlobStore:
                     if not owner.current(key, epoch):
                         owner.event("put_complete", key=key, transfer=transfer, epoch=epoch, status=409, bytes=0)
                         return self.reply(409)
-                    truncate_this = owner.apply_first_shard_503(key)
+                    truncate_this = owner.apply_first_shard_503(key, transfer, epoch)
                     if owner.fault_active and not truncate_this:
-                        owner.event("put_complete",key=key,transfer=transfer,status=503,bytes=0)
+                        owner.event("put_complete",key=key,transfer=transfer,epoch=epoch,status=503,bytes=0)
                         return self.reply(503)
                     try:
                         fd, name = tempfile.mkstemp(dir=owner.uploads)
@@ -265,8 +266,8 @@ class BlobStore:
                         return self.reply(503)
                     upload = {"truncate": False, "key": key, "bytes": 0}
                     owner.active[transfer] = upload
+                    owner.event("put_start",key=key,transfer=transfer,size=size,epoch=epoch)
                 digest, count, deadline = hashlib.sha256(), 0, time.monotonic()
-                owner.event("put_start",key=key,transfer=transfer,size=size,epoch=epoch)
                 try:
                     with os.fdopen(fd,"wb",buffering=0) as out:
                         while count < size:
@@ -313,6 +314,8 @@ class BlobStore:
                         owner.index[key] = row
                         owner.event("put_complete",key=key,transfer=transfer,status=201,epoch=epoch,**row)
                         owner.installed[key] = time.monotonic_ns()
+                        if owner.on_manifest_install and key.endswith("/manifest.json"):
+                            owner.on_manifest_install(key, epoch, owner.installed[key])
                     if intercepted:
                         if not window.before:
                             window.cut(path, epoch)
@@ -321,7 +324,7 @@ class BlobStore:
                     with contextlib.suppress(BrokenPipeError, ConnectionResetError):
                         self.reply(201,headers={"X-Object-Version":version})
                 except (EOFError, OSError):
-                    owner.event("put_complete",key=key,transfer=transfer,status=503,bytes=count,
+                    owner.event("put_complete",key=key,transfer=transfer,epoch=epoch,status=503,bytes=count,
                                 sha256=digest.hexdigest())
                     with contextlib.suppress(OSError):
                         self.reply(503)

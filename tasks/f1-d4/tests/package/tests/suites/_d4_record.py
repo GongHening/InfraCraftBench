@@ -2,6 +2,7 @@
 """Small recorded histories and direct (never redirected) isolation probes."""
 
 import concurrent.futures
+import hashlib
 import itertools
 import threading
 import time
@@ -9,6 +10,11 @@ import json
 
 from cbtools import kvp
 from _d4_helpers import Client, fresh_cid, hold_until, response_ok, write_json
+
+
+def value_marker(data):
+    """Same unsigned 64-bit full-value fingerprint as idload cluster-load."""
+    return int.from_bytes(hashlib.sha256(data).digest()[:8], "big")
 
 
 class History:
@@ -19,10 +25,10 @@ class History:
         self.lock = threading.Lock()
         self.ids = itertools.count(1)
 
-    def begin(self, op, key, fields, at=None):
+    def begin(self, op, key, fields, at=None, *, preload_marker=None):
         value = {}
         if op == "PUT":
-            value["v"] = int.from_bytes(fields["Value"][:8], "big")
+            value["v"] = value_marker(fields["Value"]) if preload_marker is None else preload_marker
         if "ExpectedVersion" in fields:
             value["expected"] = fields["ExpectedVersion"]
         if "ClientId" in fields:
@@ -44,7 +50,7 @@ class History:
             if response.status == "OK":
                 value["version"] = response["Version"]
                 if op == "GET":
-                    value["v"] = int.from_bytes(response["Value"][:8], "big")
+                    value["v"] = value_marker(response["Value"])
         elif self.ctx.schema.statuses.get(response.status, {}).get("definite"):
             typ, error = "fail", response.status
         else:
@@ -77,6 +83,8 @@ class History:
 
     def check(self):
         self.save()
+        self.ctx.check(not any(e.get("error") == "SESSION_EXPIRED" for e in self.events),
+                       "SESSION_EXPIRED for a serial session write")
         self.ctx.check_history(self.name, timeout_s=120)
 
 

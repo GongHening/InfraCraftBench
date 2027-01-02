@@ -124,6 +124,13 @@ int readonly_tree(const char *path) { return imported(path); }
         self.assertEqual((row["op"], row["ts"], row["size"]), ("mkdir", 5, 0))
         self.assertGreater(row["observed_ns"], 5)
 
+    def test_write_offset_crosses_the_callback_without_truncation(self):
+        worker = device.Device("worker-0")
+        callback = device._CALLBACK(lambda tid, uid, op, path, other, size, off:
+                                    worker.observe(op.decode(), path.decode(), "", size, tid, uid, off))
+        self.assertEqual(callback(1, 65534, b"write", b"/shared/test", None, 7, 2**33 + 5), 0)
+        self.assertEqual((worker.rows[0]["size"], worker.rows[0]["offset"]), (7, 2**33 + 5))
+
     def test_kill_stops_the_rank_whoever_writes(self):
         rank, peer = self.rank("worker-0", "a1")
         worker = device.Device("worker-0", [peer])
@@ -171,6 +178,23 @@ int readonly_tree(const char *path) { return imported(path); }
 
 
 class FaultTest(unittest.TestCase):
+    def test_restore_can_be_served_only_by_the_controller(self):
+        case = schedule.cases(SEED)["retention"]
+        controller = device.Device("controller")
+        rules = driver.trigger_rules(case, JOB, 6, "controller")
+        path = f"{ROOT}/step-00000017/shard-00000-of-00006.{'a' * 32}.osd"
+        # The save's verification read precedes the rank failure.
+        controller.observe("before-read", path, "", 0, 1, 65534)
+        self.assertEqual(controller.rows, [])
+        controller.configure(rules, prior_readers={2})
+        controller.observe("before-read", path, "", 0, 2, 65534)
+        self.assertEqual(controller.rows, [])
+        with patch.object(device.time, "sleep"), patch.object(device.time, "monotonic_ns", side_effect=[1, 10**9 + 1]):
+            controller.observe("before-read", path, "", 0, 1, 65534)
+        records, missing = driver.storage_receipt(case, JOB, cluster.NODES, controller.rows)
+        self.assertEqual(missing, [])
+        self.assertEqual([row["node"] for row in records], ["controller"])
+
     def test_every_armed_fault_needs_its_requests(self):
         for kind, config in schedule.cases(SEED).items():
             armed = {}
@@ -435,6 +459,47 @@ class CaptureTest(unittest.TestCase):
             evidence["S18-API-001"] = [{"status": "PASS"}] * count
             rows = {r["id"]: r for r in driver.check_rows(profile, evidence)}
             self.assertEqual(rows["S18-API-001"]["status"], "INCONCLUSIVE")
+
+    def test_confirm_only_ambiguous_crash_timing_within_the_original_watchdog(self):
+        run = SimpleNamespace(validate_snapshot=None, verify_case=test_checks.checks.reduce_case, footprint={})
+        volume = SimpleNamespace(devices=self.devices, failures=[], problems=lambda since: [])
+        for variant in ("resolved", "uncertain", "broken", "prior_failure", "out_of_time", "unobserved"):
+            with self.subTest(variant=variant):
+                capture = test_checks.Capture("commit_crash")
+                repeat = self.out / variant / "timing-repeat"
+                repeat.mkdir(parents=True)
+                if variant in ("uncertain", "broken"):
+                    for peer in capture.peers:
+                        if peer["attempt_id"] == "a2":
+                            peer["started_ns"] -= (test_checks.checks.START_TICK_NS // 2 if variant == "uncertain"
+                                                   else test_checks.SECOND)
+                saved = []
+                capture.judge(lambda _, final, responses: saved.extend([{**final, "problems": []}, responses, []]))
+                driver.save(repeat / "processes.json", capture.peers)
+                for name, rows in (("ranks", capture.ranks), ("disk", sorted(capture.disk, key=lambda r: r["ts"])),
+                                   ("metrics-events", saved[1]), ("actions", capture.faults), ("cgroups", [])):
+                    driver.jsonl(repeat / (name + ".jsonl"), rows)
+                initial = {"pass": None, "timing_uncertain": "unresolved"}
+                duration = {"pass": True, "terminal_drain_ns": 215}
+                results = {"REC-004": initial, "RSH-005": {"pass": variant != "prior_failure"}, "DET-003": duration}
+                start = time.monotonic() - (599 if variant == "out_of_time" else 1)
+                missing = ["no crash"] if variant == "unobserved" else []
+                with patch.object(driver, "case_run", return_value=saved) as observe, \
+                        patch.object(driver, "storage_receipt", return_value=([], missing)):
+                    driver.confirm_crash_timing(run, self.node, volume, capture.case, repeat.parent,
+                                                capture.ref, results, start)
+                self.assertIs(results["DET-003"], duration)
+                if variant in ("prior_failure", "out_of_time"):
+                    observe.assert_not_called()
+                    self.assertIs(results["REC-004"], initial)
+                    self.assertEqual(results["RSH-005"]["pass"], variant != "prior_failure")
+                else:
+                    observe.assert_called_once()
+                    self.assertLess(observe.call_args.args[-1], start + 600)
+                    self.assertIs(results["REC-004"]["pass"], {"resolved": True, "broken": False}.get(variant))
+                    if not missing:
+                        self.assertEqual(results["REC-004"]["initial"], initial)
+                        self.assertTrue(results["REC-004"]["repeat_capture_sha256"])
 
     def test_native_result_separates_proof_from_completeness(self):
         proof = driver.clean_launch_failure(SEED, *self.capture(), self.node, self.devices)

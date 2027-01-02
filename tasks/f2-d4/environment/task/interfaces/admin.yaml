@@ -28,8 +28,8 @@ paths:
         - It MUST return 200 while, for at least the preceding 15000 ms, the model has been loaded on
           every device of the deployment, every node has been up, no device has been faulted and no server
           process has been killed, paused or told to shut down, and while the server is not shutting down
-          (REQ-F2-DEP-001). A device is faulted from a DEVICE_ERROR until the server's Reset and LoadModel
-          calls on it have returned; a SLOW fault does not make a device faulted.
+          (REQ-F2-DEP-001). See spec.md Section 3 for the end of a DEVICE_ERROR, including a
+          Reset that preserves the loaded model.
         - In every other state, which includes a replica that is down, being restarted, recovering from a
           DEVICE_ERROR (interfaces/simaccel.md Section 7.1) or back for less than 15000 ms, either
           status is allowed.

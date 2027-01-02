@@ -27,14 +27,31 @@ ROLES = ("origin", "controller", *NODES)
 CHUNKS = [f"{i:064x}" for i in range(65)]
 FILES = {"config.json": 1413, **{f"layers-{i:02}.bin": 3 * CHUNK for i in range(14)}, "tok_embeddings.bin": 22 * CHUNK}
 TOTAL = sum(FILES.values())
-RELEASE = dict(root="new", previous_root="old", total_bytes=TOTAL, chunks=CHUNKS,
+RELEASE = dict(root="new", model="sim-70b", version="v2", previous_root="old", total_bytes=TOTAL, chunks=CHUNKS,
                files={name: {"bytes": size, "sha256": name} for name, size in FILES.items()})
+offset = 0
+for info in RELEASE["files"].values():
+    count = (info["bytes"] + CHUNK - 1) // CHUNK
+    info["chunks"] = CHUNKS[offset:offset+count]
+    offset += count
 PUBLICATION = (("mkdir", "/releases"), ("mkdir", "/staging"), ("mkdir", "/staging/new"), ("create", "/staging/new/config.json"),
                ("fsyncdir", "/staging/new"), ("rename", "/staging/new", "/releases/new"), ("fsyncdir", "/releases"))
 
 
 def names(*operations):
     return [dict(zip(("op", "path", "to"), operation)) for operation in operations]
+
+
+def file_ops():
+    rows = []
+    for h, (name, size) in enumerate(dict(FILES, **{"MANIFEST.json": 2000}).items(), 1):
+        path = "/stage/" + name
+        rows.append(dict(op="create", t=101, path=path, h=h, sync=False))
+        for offset in range(0, size, CHUNK):
+            rows.append(dict(op="write", t=280, path=path, h=h, off=offset, len=min(CHUNK, size-offset), payload=True))
+            rows.append(dict(op="fsync", t=280, path=path, h=h))
+    rows.append(dict(op="rename", t=289, path="/stage", to="/releases/new"))
+    return rows
 
 
 def transfer(src, dst, digest, t0, **changes):
@@ -47,12 +64,15 @@ def make_run(plan):
              for phase in ("final", "reread") for n in NODES]
     run = dict(
         plan=plan, seed=91019, case_id=f"{plan}:91019", fatal=None, errors={}, engine_loads=loads,
-        rollout=dict(t_ack=100, terminal_t=300, terminal={"state": "completed", "root": "new"}, status=201,
-                     response={"root": "new", "canary": ["n01", "n02"], "soak_seconds": 30}),
-        canary_reports=[dict(node=n, status=200, healthy=True) for n in NODES[:2]],
+        rollout=dict(t_post=99, t_ack=100, terminal_t=300, terminal={"state": "completed", "root": "new"}, status=201,
+                     response={"root": "new", "strategy": "canary", "canary": ["n01", "n02"], "soak_seconds": 30}),
+        canary_reports=[dict(node=n, status=200, healthy=True, t_sent=120, t_ack=120.1,
+                             body={"accepted": True}) for n in NODES[:2]],
         topology=dict(nodes=list(NODES), origin_cap=CAP, body_link_cap=125_000_000, cache_bytes=1024**3,
                       roles={r: f"{plan}-{r}" for r in ROLES}),
-        completions=[dict(node=n, verified=True, t_published=290, t_active=291) for n in NODES],
+        completions=[dict(node=n, verified=True, t_published=118 if n in NODES[:2] else 290,
+                          t_active=119 if n in NODES[:2] else 291) for n in NODES],
+        peer_window=dict(start=99.5, end=360, through=361, by_server=dict.fromkeys(NODES, CHUNK)),
         origin_requests=[transfer("n01", "origin", CHUNKS[0], 110, injected="503" if plan == "origin-errors" else None)],
         fabric_requests=[transfer(NODES[(i + 1) % 24], n, CHUNKS[i], 150 + i) for i, n in enumerate(NODES)],
         origin_bins=[{"bin": 11000, "bytes": CHUNK}], requests_until=361, process_events=[], agent_checks=[],
@@ -68,6 +88,7 @@ def make_run(plan):
         targets = ["n05", "n06", "n07"]
         run["crash"] = dict(targets=targets, power_loss="n05", cuts=[], final_cut=dict(
             node="n05", t=301, t_ready=305, active=dict(node="n05", t=305, status=200, root="new"), names=names(*PUBLICATION),
+            file_ops=file_ops(),
             cut=dict(target_process_exited=True, pre_cut={"crashes": 1}, post_cut={"crashes": 2, "dirty_bytes": 0})))
         run["active_samples"] = [dict(node="n05", t=t, status=status, root=root) for t, status, root in
                                  ((290, 200, "old"), (303, 0, None), (306, 200, "new"))]
@@ -181,7 +202,18 @@ class ReductionTests(unittest.TestCase):
 
     def test_lost_stage_costs_its_readers_only(self):
         self.runs["healthy"]["errors"]["proxies"] = "RuntimeError: lost"
-        self.assertEqual(self.reduce(2), dict.fromkeys(("EGR-002", "HRD-001"), "INCONCLUSIVE"))
+        self.assertEqual(self.reduce(2), dict.fromkeys(("EGR-002", "HRD-001", "ROL-001"), "INCONCLUSIVE"))
+
+    def test_origin_errors_still_require_balanced_peer_traffic(self):
+        run = self.runs["origin-errors"]
+        run["peer_window"]["by_server"]["n02"] += 10 * CHUNK
+        run["fabric_requests"].append(transfer("n01", "n02", None, 250, status=206, complete=False, body_bytes=10*CHUNK))
+        self.assertEqual(self.reduce(1), {"HRD-001": "FAIL"})
+
+    def test_early_bulk_loses_rollout_and_its_timing(self):
+        self.runs["healthy"]["fabric_requests"][1]["t0"] = 149.999
+        self.assertEqual(self.reduce(1), {"ROL-001": "FAIL"})
+        self.assertNotIn("rollout_healthy_s", self.result["performance_metrics"])
 
     def test_diagnostics_cost_nothing(self):
         for run in self.runs.values():
@@ -193,8 +225,9 @@ class ReductionTests(unittest.TestCase):
     def test_ineffective_fault_is_not_a_pass(self):
         self.runs["origin-errors"]["origin_requests"][0]["injected"] = None
         self.runs["skew"]["skew"] = None
-        self.assertEqual(self.reduce(2), dict.fromkeys(("LDR-003", "ROL-001"), "INCONCLUSIVE"))
+        self.assertEqual(self.reduce(2), dict.fromkeys(("LDR-003", "ROL-001", "HRD-001"), "INCONCLUSIVE"))
         self.runs["skew"]["skew"] = dict(make_run("skew")["skew"], responses=[404, 409, 200, 200, 200])
+        self.runs["origin-errors"]["origin_requests"][0]["injected"] = "503"
         self.assertEqual(self.reduce(1), dict.fromkeys(("LDR-003", "ROL-001"), "FAIL"))
 
     def test_cut_outside_its_part_of_the_download(self):
@@ -233,6 +266,66 @@ class ReductionTests(unittest.TestCase):
 
 
 class TopologyTests(unittest.TestCase):
+    def test_warmup_writes_are_not_progress_of_the_measured_release(self):
+        run = make_run("crash")
+        last = run["crash"]["final_cut"]
+        rows = last["file_ops"]
+        # All four chunks reach disk before the power cut, with no intervening
+        # sync. The private file synced during warmup belongs to the old root.
+        run["fabric_requests"].append(transfer("n05", "n03", "warmup", 40))
+        run["fabric_requests"] += [transfer("n05", "n03", d, 155+i) for i, d in enumerate(CHUNKS[43:47])]
+        prefix = [dict(op="create", t=40, path="/old", h=100, sync=False),
+                  dict(op="write", t=41, path="/old", h=100, off=0, len=4 * CHUNK),
+                  dict(op="fsync", t=42, path="/old", h=100)]
+        writes = [r for r in rows if r["op"] == "write" and r["path"].endswith("tok_embeddings.bin")]
+        for i, row in enumerate(writes[:4]):
+            row["t"] = 160 + i
+        last["file_ops"] = prefix + sorted(rows, key=lambda r: r["t"])
+        self.assertIn("newly received bytes", run_predicate(topology_checks.crash_recovery, RELEASE, run)[1])
+
+    def test_sync_spacing_and_barriers(self):
+        run = make_run("crash")
+        last = run["crash"]["final_cut"]
+        rows = last["file_ops"]
+        # The embedding file receives four distinct chunks. Delay their first
+        # three syncs so that publication is durable but the interval is too long.
+        run["fabric_requests"] += [transfer("n05", "n03", d, 225+i) for i, d in enumerate(CHUNKS[43:47])]
+        syncs = [r for r in rows if r["op"] == "fsync" and r["path"].endswith("tok_embeddings.bin")]
+        for n, status in ((2, "PASS"), (3, "FAIL")):
+            last["file_ops"] = [r for r in rows if all(r is not s for s in syncs[:n])]
+            actual, detail = run_predicate(topology_checks.crash_recovery, RELEASE, run)
+            self.assertEqual(actual, status, detail)
+            if status == "PASS":
+                self.assertEqual(detail["max_unsynced_bytes_lower_bound"], 3 * CHUNK)
+        last["file_ops"] = [*rows[:-2], rows[-1], rows[-2]]  # manifest sync after rename
+        self.assertIn("MANIFEST.json not synced", run_predicate(topology_checks.crash_recovery, RELEASE, run)[1])
+        last["file_ops"] = rows
+        for r in rows:
+            if r["op"] == "create":
+                r["sync"] = True
+        last["file_ops"] = [r for r in rows if r["op"] != "fsync"]
+        self.assertEqual(run_predicate(topology_checks.crash_recovery, RELEASE, run)[0], "PASS")
+        last.pop("file_ops")
+        self.assertEqual(run_predicate(topology_checks.crash_recovery, RELEASE, run)[0], "INCONCLUSIVE")
+
+    def test_default_canary_clock_and_policy(self):
+        run = make_run("healthy")
+        first = run["fabric_requests"][1]
+        for active, fetch, expected in ((119, 150, "PASS"), (119, 149.99, "FAIL"),
+                                        (123, 152, "PASS"), (123, 151.99, "FAIL")):
+            run["completions"][0]["t_active"] = active
+            first["t0"] = fetch
+            self.assertEqual(run_predicate(topology_checks.completion_one, RELEASE, run)[0], expected)
+        first["t0"] = 152
+        run["rollout"]["response"]["soak_seconds"] = 0
+        self.assertEqual(run_predicate(topology_checks.completion_one, RELEASE, run)[0], "FAIL")
+        run["rollout"]["response"]["soak_seconds"] = 30
+        run["canary_reports"][0]["body"]["accepted"] = False
+        self.assertEqual(run_predicate(topology_checks.completion_one, RELEASE, run)[0], "FAIL")
+        run["canary_reports"][0]["body"]["accepted"] = True
+        run["canary_reports"][0].pop("t_sent")
+        self.assertEqual(run_predicate(topology_checks.completion_one, RELEASE, run)[0], "INCONCLUSIVE")
+
     def test_persisted_chunks_are_not_fetched_again(self):
         run = make_run("crash")
         # n06 receives ten chunks before its first kill at t=170. The first five are older than the sync interval.

@@ -2,11 +2,12 @@
 """Open views while documents change, and read them again until the end of the run (REQ-X2-VIEW-004)."""
 from collections import namedtuple
 from concurrent.futures import ThreadPoolExecutor
+import re
 import threading
 import time
 import uuid
 
-from common import need, require
+from common import NS, need, require
 from predicates import context
 from view_checks import check_rows, exact
 from world import workload
@@ -17,6 +18,7 @@ TENANTS = ("alpha", "beta", "scale")
 FATES = (("keep", 8), ("overwrite", 14), ("delete", 8), ("create", 14))
 # The number of writes that are acknowledged before each view is opened.
 OPENINGS = (8, 22)
+STAGES = ("after the race", "after the purge")
 
 # One write: the versions of its document before and after it (None: absent), and when it was sent and acknowledged.
 Change = namedtuple("Change", "kind doc_id old new sent acknowledged")
@@ -115,29 +117,46 @@ class Race:
         return sent, time.monotonic_ns(), text, reply
 
     def read(self, stage):
-        for number,(*_,opening,reads) in enumerate(self.views):
+        for number,(opened, _, _, opening, reads) in enumerate(self.views):
             token = self.work.body(opening).get("view")
-            if token:
-                reads.append((stage,*self.query(token,(number + len(reads) + 1)%2)))
+            require(isinstance(token, str) and re.fullmatch(r"[A-Za-z0-9_-]{32,128}", token)
+                    and opening[1].get("x-quarry-view") == token, f"{self.tenant}: invalid opening token")
+            need(time.monotonic_ns() < opened + 2700*NS, "view follow-up outside its lifetime")
+            reads.append((stage,*self.query(token,(number + len(reads) + 1)%2)))
 
-    def judge(self, ctx):
+    def judge(self, ctx, stages):
         """Returns how many openings met a write in progress, and the number of reads."""
         work, model = self.work, self.work.config["embedding"]["model"]
         kept = {doc.doc_id:self.versions[doc.doc_id] for doc in self.documents["keep"]}
         versions = {(v.doc_id,str(v.version)):v for v in ctx.world.tenant_versions(self.tenant)}
         met = count = 0
-        before = set()
+        before, tokens = set(), set()
+        need(len(self.views) == len(OPENINGS), f"{self.tenant}: missing view opening")
+        # No switch has occurred yet. Use the generation previously observed on this tenant's live traffic.
+        generation = next((x.header("x-quarry-index-generation") for x in reversed(ctx.case.exchanges)
+                           if x.tenant == self.tenant and x.route == "retrieve" and x.ok and x.complete
+                           and x.end < self.views[0][0] and x.header("x-quarry-view") is None), None)
+        need(generation, f"{self.tenant}: missing live generation control")
 
         def check(query, reply, members, label):
             body = work.ok(reply,label,(200,))
-            require(body["partial"] is False and body["embedding_model"] == model and body["view"] == token
-                    and body["index_generation"] == generation,f"{label}: wrong view, model or generation, or partial")
+            headers = reply[1]
+            require(body["partial"] is False and body["missing_shards"] == []
+                    and body["embedding_model"] == headers.get("x-quarry-embedding-model") == model
+                    and body["view"] == headers.get("x-quarry-view") == token
+                    and body["index_generation"] == headers.get("x-quarry-index-generation") == generation
+                    and re.fullmatch(r"[A-Za-z0-9._-]{1,64}", generation),
+                    f"{label}: wrong view, model or generation, or partial")
             check_rows(body["results"],exact(ctx.embedder,model,query,[versions[item] for item in members],50),label)
 
         for number,(opened,ended,query,opening,reads) in enumerate(self.views,1):
             label = f"view {number} of {self.tenant}"
             body = work.ok(opening,f"opening of {label}",(200,))
-            token, generation, shown = body["view"], body["index_generation"], {}
+            token, shown = body.get("view"), {}
+            require(isinstance(token, str) and re.fullmatch(r"[A-Za-z0-9_-]{32,128}", token)
+                    and token not in tokens, f"{label}: missing or reused view token")
+            tokens.add(token)
+            need(tuple(r[0] for r in reads) == stages, f"{label}: incomplete follow-up schedule")
             for row in body["results"]:
                 shown.setdefault(row["doc_id"],[]).append(row["doc_version"])
             included = cut(shown,opened,ended,kept,self.changes,label)
@@ -145,7 +164,8 @@ class Race:
             before = {change.doc_id for change in included}
             check(query,opening,[(doc_id,version) for doc_id,(version,) in shown.items()],f"opening of {label}")
             members = [*kept.items(), *((change.doc_id,change.new) for change in included)]
-            for stage,_,_,text,reply in reads:
+            for stage,sent,_,text,reply in reads:
+                need(ended <= sent < opened + 2700*NS, f"{label}: read outside view lifetime")
                 check(text,reply,members,f"{label} {stage}")
             met += any(change.sent < ended and change.acknowledged > opened for change in self.changes)
             count += len(reads)
@@ -165,9 +185,9 @@ class ViewRace:
         # From here on every removed version must have disappeared.
         time.sleep(2.1)
         for race in races:
-            race.read("after the race")
+            race.read(STAGES[0])
         self.races = races
-        self.judge()
+        self.judge(STAGES[:1])
 
     def finish(self):
         if not self.grade.decided("X2-VIEW-003"):
@@ -175,15 +195,18 @@ class ViewRace:
 
     def read_late(self):
         need(self.races, "no view was opened during writes")
+        removed = sum(n for fate, n in FATES if fate in ("delete", "overwrite"))
+        purge = self.work.after_purge("view-race:seed", len(TENANTS) * removed)
         for race in self.races:
-            race.read("after the purge")
-        return self.judge()
+            race.read(STAGES[1])
+        return dict(self.judge(STAGES), purge=purge)
 
-    def judge(self):
+    def judge(self, stages):
+        need(tuple(race.tenant for race in self.races) == TENANTS, "missing view-race tenant")
         case = self.work.case("view-race")
         ctx = context(self.grade.runtime(case),case)
         try:
-            results = [race.judge(ctx) for race in self.races]
+            results = [race.judge(ctx, stages) for race in self.races]
         except (TypeError, KeyError, AttributeError, ValueError, IndexError) as error:
             raise AssertionError(f"malformed view response: {error}") from error
         met, reads = map(sum,zip(*results))

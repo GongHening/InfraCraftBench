@@ -12,6 +12,7 @@ from _b_helpers import (ToolProcess, blob, check_history_file, crash, recover, s
                       seeded_ledger, until)
 
 from _b_helpers import observation_only
+from _d4_helpers import check_session_errors
 
 
 def audit_history(events, key_count):
@@ -71,7 +72,10 @@ def repeated_crashes(ctx):
     (Path(ctx.out) / f"{name}.stderr").write_text(result.stderr)
     if result.returncode != 0:
         raise Inconclusive(f"history generator could not complete: {result.stderr[-500:]}")
-    save(ctx, f"{name}.summary.json", json.loads(result.stdout))
+    summary = json.loads(result.stdout)
+    save(ctx, f"{name}.summary.json", summary)
+    if model == "kv-session":
+        check_session_errors(ctx, summary)
     events = [json.loads(line) for line in (Path(ctx.out) / f"{name}.jsonl").read_text().splitlines()]
     coverage = audit_history(events, keys)
     ctx.note("history_coverage", coverage)

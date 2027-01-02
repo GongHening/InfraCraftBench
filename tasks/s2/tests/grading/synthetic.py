@@ -75,6 +75,8 @@ def add_call(run, row, *requests, first_id=100, length=LENGTH, result=None):
                                 request_body=json.dumps(row['body']), body_b64=encoded(body), chunks=chunks,
                                 response_headers={'content-type': 'text/event-stream' if row['body'].get('stream')
                                                   else 'application/json'}))
+        if part.status == 200 and row['body'].get('stream'):
+            run['wire'][-1]['response_headers'].update({'x-idd-stream-id': 'stream', 'x-idd-release': row['model']})
         if part.node:
             run['wire'].append(dict(common, id=tag, parent=edge, layer='backend', node=part.node, tag=tag, path='/generate',
                                     headers=deadline, request_body='{}', body_b64='', chunks=[], response_headers={}))
@@ -84,6 +86,11 @@ def add_call(run, row, *requests, first_id=100, length=LENGTH, result=None):
         call['finished_ms'] = max(call['finished_ms'], ended_ms + 1)
     run['calls'].append(call)
     return call
+
+
+def attempt(tenant, key, sent, status=200, lost=False):
+    return dict(request_body=json.dumps(dict(tenant=tenant, key=key)), sent_ms=sent, ended_ms=sent + 1,
+                status=status, ack_suppressed=lost, refused=status == 0)
 
 
 def charge(call, admitted_ms, completion_tokens=None):

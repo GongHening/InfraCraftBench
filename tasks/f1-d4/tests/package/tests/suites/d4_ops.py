@@ -113,15 +113,17 @@ def rolling_restart(ctx):
     # 15 s retry budget covers the specified 5 s failover + 1 s response bound.
     # No next outage begins until the previous node is back and has caught up.
     cycles = []
-    with history_process(ctx, "rolling", 75, clients=64, keys=100,
+    # Keep the same session history open until all three members have
+    # caught up. The case budget is only a backstop if the parent stops.
+    with history_process(ctx, "rolling", ctx.test["timeout_s"], clients=64, keys=100, stop_on_stdin=True,
                          rate=ctx.cal.get("rate_flt", 1000), mix="get=0.5,put=0.5") as proc:
         try:
             for i, target in enumerate(order):
                 if proc.poll() is not None:
                     raise Inconclusive("history ended before all rolling outages were exercised")
                 event = ctx.fault("node_down", target)
-                remaining = [n for n in members if n != target]
                 hold_until(event["t_mono_ns"] / 1e9 + 7)
+                cycles.append((event["t_mono_ns"], time.monotonic_ns()))
                 ctx.fault("node_up", target)
                 healed = ctx.fault("heal_all")
                 availability(ctx, members, "rolling-" + str(i), healed["t_mono_ns"] / 1e9 + 10, check_reads=True)
@@ -135,16 +137,19 @@ def rolling_restart(ctx):
                     raise Inconclusive("restarted member has not caught up; cannot safely start next rolling outage")
                 fixture.replay(nodes=[target])
                 ledger.verify()
-                cycles.append((event["t_mono_ns"], time.monotonic_ns()))
+            proc.stdin.close()
             events, summary = finish_history(ctx, proc, "rolling", minimum_acks=100, timeout=300)
+            if summary.get("stopped_by") != "stdin":
+                raise Inconclusive("history did not cover all rolling outages and catch-ups")
             from _d4_helpers import pair_events
             writes = [(a, b) for a, b in pair_events(events) if a["f"] == "put"]
             ctx.check(writes and all(b is not None and b["type"] == "ok" and b.get("value", {}).get("status") == "OK"
                                      for a, b in writes), "rolling restart had a failed session PUT after retries")
             ctx.note("rolling_session_writes", len(writes))
             from _d4_helpers import window_stats
-            for start, end in cycles:
+            for i, (start, end) in enumerate(cycles):
                 stats = window_stats(events, summary["base_monotonic_ns"], start, end)
+                ctx.note(f"rolling_outage_{i}", dict(stats, start_ns=start, end_ns=end))
                 ctx.check(stats["writes"] > 0, "history ended before a rolling restart was exercised")
         finally:
             ctx.fault("heal_all")

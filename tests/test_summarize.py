@@ -549,7 +549,7 @@ class SummaryTests(unittest.TestCase):
         full = self.fixture("X3", full=True)
         report = summarize([full])
         self.assertEqual(report["x3_mode"], "full")
-        self.assertEqual(report["tasks"]["X3"]["profile"], "single-host-v8-full")
+        self.assertEqual(report["tasks"]["X3"]["profile"], "single-host-v9-full")
         with self.assertRaisesRegex(ValueError, "duplicate task"):
             summarize([full, self.fixture("X3")])
         with self.assertRaisesRegex(ValueError, "profile"):

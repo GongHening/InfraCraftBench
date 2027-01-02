@@ -185,11 +185,17 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	admitted := time.Now()
-	fresh := u.ID == ""
-	if fresh {
-		if !s.quotaOK(c.tenant) {
+	original, inherited := s.legacy[c.unit]
+	inherited = inherited && admitted.UnixMilli() < original+unitPeriod.Milliseconds()
+	fresh := u.ID == "" && !inherited
+	if u.ID == "" {
+		if fresh && !s.quotaAt(c.tenant, admitted) {
 			reject(w, 429, "rate_limit", 60-int(time.Now().Unix()%60))
 			return
+		}
+		if inherited {
+			// The old release stored charges but no answer. Execute once using the original hour.
+			admitted = time.UnixMilli(original)
 		}
 		u = Unit{Tenant: c.tenant.ID, Key: c.key, Tag: c.tag, Model: c.release, ID: "chatcmpl-" + identifier(), Admitted: admitted.UnixMilli(), Payload: c.payload}
 	}

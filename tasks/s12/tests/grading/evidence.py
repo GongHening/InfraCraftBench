@@ -25,6 +25,7 @@ DEVICES = ("d1", "d2", "d3", "d4")
 CHANNELS = ("catalog", "admin_ops", "calls", "wire", "faults", "processes", "usage_queries",
             "metrics_scrapes", "volume_snapshots", "probes", "service_outages", "collector_errors")
 REF = re.compile(r"^([a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?)(?:@(latest|[1-9][0-9]{0,5}))?$")
+EVENT_END = re.compile(rb"\r?\n\r?\n")
 
 _spec = importlib.util.spec_from_file_location("s12_oracle_workload", ROOT / "oracle" / "workload.py")
 WORKLOAD = importlib.util.module_from_spec(_spec)
@@ -178,6 +179,8 @@ def validate(run):
                 "impossible call timing: " + identifier)
         require(call["phase"] == expected["phase"] and call["case"] == expected["case"], "changed phase: " + identifier)
         require(call["request_id"] == expected["request_id"] and call["key"] == expected["key"], "changed identity: " + identifier)
+        if expected["case"] == "pressure":
+            expect(call["timeout_ms"] == expected["timeout_ms"], channel, "changed pressure deadline: " + identifier)
         if expected.get("full_length"):
             expect(any(call["body"] == WORKLOAD.stream_variant(expected["body"], i)
                        for i in range(WORKLOAD.STREAM_VARIANTS)), channel, "unexpected prompt variant: " + identifier)
@@ -257,6 +260,14 @@ def b64(text):
     return base64.b64decode(text, validate=True) if text else b""
 
 
+def stream_events(body, start=0):
+    """Yield complete SSE data and the original byte offset just past each blank line."""
+    for end in EVENT_END.finditer(body, start):
+        block = body[start:end.start()]
+        start = end.end()
+        yield b"\n".join(line[5:].lstrip(b" ") for line in block.splitlines() if line.startswith(b"data:")), start
+
+
 class Response:
     """One HTTP exchange decoded from raw bytes (never from a participant summary)."""
 
@@ -310,17 +321,8 @@ class Response:
 
     def _parse_stream(self):
         position = 0
-        body = self.body
-        while True:
-            cut = body.find(b"\n\n", position)
-            if cut < 0:
-                if body[position:].strip():
-                    self.malformed = True
-                break
-            block = body[position:cut]
-            at_ms = self._time_at(cut + 2)
-            position = cut + 2
-            data = b"\n".join(line[5:].lstrip(b" ") for line in block.split(b"\n") if line.startswith(b"data:"))
+        for data, position in stream_events(self.body):
+            at_ms = self._time_at(position)
             if not data:
                 continue
             if data == b"[DONE]":
@@ -333,7 +335,7 @@ class Response:
             except ValueError:
                 self.malformed = True
                 continue
-            if not isinstance(value, dict) or self.done:
+            if not isinstance(value, dict) or self.done or self.error_code is not None:
                 self.malformed = True
                 continue
             if "error" in value:
@@ -379,6 +381,8 @@ class Response:
                         self.events.append((delta["content"], at_ms))
                 if choice.get("finish_reason"):
                     self.finish = choice["finish_reason"]
+        if self.body[position:].strip():
+            self.malformed = True
 
     def header(self, name):
         return self.headers.get(name.lower())
@@ -603,7 +607,7 @@ class View:
     def success(self, call):
         """HTTP 200, complete, oracle-exact output on the wire and on the device, correct binding."""
         response = self.final(call)
-        if response is None or response.status != 200:
+        if response is None or response.status != 200 or self.over_deadline(call):
             return False
         release, replayed = self.bound_release(call)
         if release is None and not self.served(call)[0] and not replayed:
@@ -622,19 +626,44 @@ class View:
             return self.output_matches(call, release)
         return self.output_matches(call, release) and self.device_matches(call, release)
 
-    def hasty_refusal(self, call, min_wait_ms):
-        """Whether any HTTP request of the call was refused for a slot before the minimum wait."""
-        return any(row["status"] == 503 and row["ended_ms"] - row["sent_ms"] < min_wait_ms
-                   and self.response(row).error_code == "adapter_capacity" for row in self.attempts(call))
+    def over_deadline(self, call):
+        """The slot-pressure deadline spans the first send through receipt of the whole response."""
+        return (call.get("case") == "pressure"
+                and self.final(call).ended_ms - self.first_send(call) > call["timeout_ms"])
 
-    def definite_capacity(self, call):
-        response = self.final(call)
-        if response is None or response.status != 503 or response.error_code != "adapter_capacity":
-            return False
+    @staticmethod
+    def _capacity_headers(response):
         if (response.header("x-juniper-definite") or "").lower() != "true":
             return False
         hint = response.header("retry-after") or ""
         return re.fullmatch(r"[1-9][0-9]?", hint) is not None and int(hint) <= 30
+
+    def capacity_error(self, call, min_wait_ms):
+        """Check each refusal separately. An SDK keeps its tag across attempts."""
+        attempts = self.attempts(call)
+        for index, row in enumerate(attempts):
+            if row["status"] != 503:
+                continue
+            response = self.response(row)
+            if response.error_code != "adapter_capacity":
+                continue
+            if row["ended_ms"] - row["sent_ms"] < min_wait_ms:
+                return f"503 adapter_capacity before a slot wait of {min_wait_ms} ms"
+            if not self._capacity_headers(response):
+                return "503 adapter_capacity without definite retry headers"
+            # Count delayed work up to the next send. Later attempts can legitimately sample.
+            end = attempts[index + 1]["sent_ms"] if index + 1 < len(attempts) else math.inf
+            tag = call["request_id"]
+            if (any(row["sent_ms"] <= t < end for _, t, *_ in self.tokens.get(tag, ()))
+                    or any(row["sent_ms"] <= seq[4] < end for seq in self.sequences.get(tag, ()))
+                    or len(attempts) == 1 and self.input_tokens.get(tag)):
+                return "503 adapter_capacity with device work"
+        return None
+
+    def definite_capacity(self, call):
+        response = self.final(call)
+        return (response is not None and response.status == 503 and response.error_code == "adapter_capacity"
+                and self._capacity_headers(response) and not self.over_deadline(call))
 
     # ---- faults and health
     def faults_of(self, kind):

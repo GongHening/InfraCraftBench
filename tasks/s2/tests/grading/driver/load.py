@@ -140,6 +140,7 @@ class LoadClient:
 
     def abandon(self, call_id, submitted_ns):
         self.completed[call_id] = {'id': call_id, 'submitted_ns': submitted_ns, 'received_ns': time.monotonic_ns(),
+                                   'submitted': call_id in self.pending,
                                    'sdk_result': {'result': 'no_result', 'detail': self.failure}}
         return submitted_ns
 

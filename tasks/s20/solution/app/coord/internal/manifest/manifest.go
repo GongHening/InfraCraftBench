@@ -16,6 +16,7 @@ import (
 	"strings"
 )
 
+var digestPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
 var namePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 
 // Shard is one wren-shard-v1 file. Index is the shard's position used in sample ids.
@@ -24,7 +25,7 @@ type Shard struct {
 	Path    string `json:"path"`
 	SHA256  string `json:"sha256"`
 	Bytes   int64  `json:"bytes"`
-	Records int64  `json:"records"`
+	Records *int64 `json:"records"`
 	Index   int    `json:"-"`
 }
 
@@ -37,20 +38,33 @@ type Source struct {
 
 // Tokenizer mirrors the manifest's tokenizer section.
 type Tokenizer struct {
-	Format      string `json:"format"`
-	Normalizer  string `json:"normalizer"`
-	Vocab       string `json:"vocab"`
-	VocabSHA256 string `json:"vocab_sha256"`
-	VocabSize   int    `json:"vocab_size"`
+	Format        string          `json:"format"`
+	Normalization string          `json:"normalization"`
+	Vocab         string          `json:"vocab"`
+	VocabSHA256   string          `json:"vocab_sha256"`
+	VocabSize     int             `json:"vocab_size"`
+	MaxDocTokens  int             `json:"max_doc_tokens"`
+	SampleTokens  int             `json:"sample_tokens"`
+	MinTailTokens int             `json:"min_tail_tokens"`
+	Specials      map[string]*int `json:"specials"`
+}
+
+// Evaluation describes the held-out tokens. Only the trainer reads their contents.
+type Evaluation struct {
+	Path         string `json:"path"`
+	SHA256       string `json:"sha256"`
+	Samples      *int64 `json:"samples"`
+	SampleTokens int    `json:"sample_tokens"`
 }
 
 // Manifest is a parsed dataset.json.
 type Manifest struct {
-	Format    string    `json:"format"`
-	Tokenizer Tokenizer `json:"tokenizer"`
-	Sources   []Source  `json:"sources"`
-	Root      string    `json:"-"`
-	SHA256    string    `json:"-"`
+	Format    string     `json:"format"`
+	Tokenizer Tokenizer  `json:"tokenizer"`
+	Eval      Evaluation `json:"eval"`
+	Sources   []Source   `json:"sources"`
+	Root      string     `json:"-"`
+	SHA256    string     `json:"-"`
 }
 
 // Error is reported to operators as INVALID_MANIFEST.
@@ -76,8 +90,23 @@ func Load(root string) (*Manifest, error) {
 	if m.Format != "wren-corpus-v1" {
 		return nil, invalid("format %q is not wren-corpus-v1", m.Format)
 	}
-	if m.Tokenizer.Vocab == "" || m.Tokenizer.VocabSize != 4096 {
-		return nil, invalid("tokenizer section incomplete")
+	tok := m.Tokenizer
+	if tok.Format != "wren-tok-v2" || tok.Normalization != "WNF-1" || tok.VocabSize != 4096 ||
+		tok.MaxDocTokens != 2048 || tok.SampleTokens != 129 || tok.MinTailTokens != 64 ||
+		!digestPattern.MatchString(tok.VocabSHA256) || len(tok.Specials) != 4 {
+		return nil, invalid("invalid tokenizer parameters")
+	}
+	for id, name := range []string{"PAD", "BOS", "EOS", "SEP"} {
+		if v := tok.Specials[name]; v == nil || *v != id {
+			return nil, invalid("invalid special token %s", name)
+		}
+	}
+	if m.Eval.SampleTokens != 129 || m.Eval.Samples == nil || *m.Eval.Samples < 0 ||
+		!digestPattern.MatchString(m.Eval.SHA256) {
+		return nil, invalid("invalid evaluation split")
+	}
+	if _, err := m.resolve(m.Eval.Path); err != nil {
+		return nil, err
 	}
 	if _, err := m.resolve(m.Tokenizer.Vocab); err != nil {
 		return nil, err
@@ -91,8 +120,8 @@ func Load(root string) (*Manifest, error) {
 			return nil, invalid("invalid or duplicate source name %q", source.Name)
 		}
 		sourceNames[source.Name] = true
-		if len(source.Shards) == 0 {
-			return nil, invalid("source %s has no shards", source.Name)
+		if len(source.Shards) == 0 || len(source.Shards) >= 1<<24 {
+			return nil, invalid("invalid shard list for source %s", source.Name)
 		}
 		shardNames := map[string]bool{}
 		for _, shard := range source.Shards {
@@ -100,6 +129,9 @@ func Load(root string) (*Manifest, error) {
 				return nil, invalid("invalid or duplicate shard name %q in %s", shard.Name, source.Name)
 			}
 			shardNames[shard.Name] = true
+			if shard.Records == nil || *shard.Records < 0 || shard.Bytes < 16 || !digestPattern.MatchString(shard.SHA256) {
+				return nil, invalid("invalid shard metadata for %s", shard.Name)
+			}
 			if _, err := m.resolve(shard.Path); err != nil {
 				return nil, err
 			}
@@ -119,12 +151,11 @@ func (m *Manifest) resolve(relative string) (string, error) {
 	if relative == "" || filepath.IsAbs(relative) {
 		return "", invalid("path %q must be relative", relative)
 	}
-	clean := filepath.Clean(filepath.Join(m.Root, relative))
-	rootClean := filepath.Clean(m.Root)
-	if clean != rootClean && !strings.HasPrefix(clean, rootClean+string(filepath.Separator)) {
+	clean := filepath.Clean(relative)
+	if clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
 		return "", invalid("path %q leaves the dataset root", relative)
 	}
-	return clean, nil
+	return filepath.Join(m.Root, clean), nil
 }
 
 // ShardPath returns the absolute path of a shard file.
@@ -133,8 +164,20 @@ func (m *Manifest) ShardPath(shard Shard) string {
 	return path
 }
 
-// VerifyFiles checks every shard's size, SHA-256 and declared record count.
+// VerifyFiles checks the vocabulary digest and each shard's size, SHA-256 and record count.
 func (m *Manifest) VerifyFiles() error {
+	path, err := m.resolve(m.Tokenizer.Vocab)
+	if err != nil {
+		return err
+	}
+	vocab, err := os.ReadFile(path)
+	if err != nil {
+		return invalid("cannot read vocabulary: %v", err)
+	}
+	digest := sha256.Sum256(vocab)
+	if hex.EncodeToString(digest[:]) != m.Tokenizer.VocabSHA256 {
+		return invalid("vocabulary sha256 differs from manifest")
+	}
 	for _, source := range m.Sources {
 		for _, shard := range source.Shards {
 			path := m.ShardPath(shard)
@@ -161,7 +204,7 @@ func (m *Manifest) VerifyFiles() error {
 			if string(header[:4]) != "WRS1" || binary.LittleEndian.Uint32(header[4:8]) != 1 {
 				return invalid("shard %s is not wren-shard-v1", shard.Name)
 			}
-			if int64(binary.LittleEndian.Uint64(header[8:16])) != shard.Records {
+			if int64(binary.LittleEndian.Uint64(header[8:16])) != *shard.Records {
 				return invalid("shard %s record count differs from manifest", shard.Name)
 			}
 		}

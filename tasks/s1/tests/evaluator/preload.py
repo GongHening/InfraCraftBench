@@ -117,7 +117,7 @@ def records(fixture, seed, node, count):
         yield index, key, value, digest, canonical(record)
 
 
-def snapshot(database, keys, include_missing=False):
+def snapshot(database, keys, include_missing=False, *, receipts=None):
     """Read a stopped or evaluator-snapshotted volume using independent RocksDB."""
     with Rocks(database, read_only=True) as db:
         for key in keys:
@@ -132,6 +132,18 @@ def snapshot(database, keys, include_missing=False):
             if row["key"] != key or type(version) is not int or version <= 0 or row["deleted"]:
                 raise ValueError(f"invalid retained record {key}")
             observed = {"key":key,"value_hash":sha256(data),"version":str(version)}
+            if receipts is not None:
+                if row["deleted"] is not False:
+                    raise ValueError(f"invalid ledger deletion flag {key}")
+                observed.update(session_key=row["session_key"], digest=row["digest"], response=row["response"],
+                                receipts={})
+                for token in receipts[key]:
+                    raw = db.read(token.encode())
+                    if raw is None:
+                        observed["receipts"][token] = None
+                    else:
+                        receipt = json.loads(raw)
+                        observed["receipts"][token] = dict(digest=receipt["digest"], response=receipt["response"])
             if include_missing:
                 observed["status"] = "ok"
             yield observed

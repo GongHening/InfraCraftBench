@@ -11,6 +11,7 @@ import urllib.request
 
 from cbtools import kvp
 from _common import no_restarts, now_ms, preload
+from _shutdown import EXIT_MS, all_exited, signal_running, wait_for_exits
 
 
 class _Stream:
@@ -64,9 +65,8 @@ def sigterm_drain(ctx):
     preload(ctx, [key], value)
     c = ctx.connect()
     n, base = 12, 5000
-    # 12 MiB of responses: more than the socket buffers hold, so the server is still writing when SIGTERM
-    # arrives, and below the 16 MiB at which it may stop reading, so a server that obeys RES-003 has read
-    # every frame (and leaves no unread bytes whose close would reset the connection).
+    # Ask for more bytes than typical socket buffers can hold. The server can
+    # apply backpressure early, so only the observed responses prove receipt.
     c.send(b"".join(s.request("GET", base + i, {"Key": key}) for i in range(n)))
     stream = _Stream(ctx, c)
     end = stream.read(3, time.monotonic() + 10.0)
@@ -74,13 +74,9 @@ def sigterm_drain(ctx):
         c.close()
         ctx.fail(f"before SIGTERM only {len(stream.frames)} of {n} pipelined GETs were answered and the third "
                  f"response had not begun to arrive within 10 s ({end})")
-    node = ctx.server_node()
-    services = [v for v in ctx.cluster.services(node)[node.name] if v["state"] == "running"]
-    ctx.check(services, "no running service to signal")
-    t_sig = now_ms()
+    running = [(node, svc) for node, svc in ctx.services() if svc["state"] == "running"]
+    sent, exits = signal_running(ctx, running)
     m_sig = time.monotonic()
-    for svc in services:
-        ctx.cluster.signal(svc["name"], "TERM", node=node)
     time.sleep(0.2)
     # New connections must not be served.
     try:
@@ -97,7 +93,7 @@ def sigterm_drain(ctx):
     exited = [False]
 
     def exit_seen() -> bool:
-        exited[0] = exited[0] or any(e["kind"] == "exit" for e in ctx.restarts_or_exits(t_sig))
+        exited[0] = exited[0] or all_exited(sent, exits())
         return exited[0]
 
     def ready_probe() -> None:
@@ -115,7 +111,9 @@ def sigterm_drain(ctx):
     while time.monotonic() - m_sig < 1.2:
         ready_probe()
         time.sleep(0.1)
-    end = stream.read(None, m_sig + 4.5)
+    # A successful exit can leave data in the kernels. Allow a full response
+    # interval after the exit deadline to receive it, then check the node events.
+    end = stream.read(None, m_sig + EXIT_MS / 1000 + 5.0)
     c.close()
     frames, partial = stream.frames, len(stream.buf)
     ids = [fr.request_id for fr in frames]
@@ -139,13 +137,7 @@ def sigterm_drain(ctx):
             ctx.check(r.ok and r["Value"] == value, f"response {i} after SIGTERM: {r.status}")
     if ctx.rebind:
         ctx.note("answered_without_data", stepped)
-    ok = ctx.wait_until(lambda: (ready_probe(), exit_seen())[1], timeout=6.0 - (time.monotonic() - m_sig), interval=0.1)
-    ctx.check(ok, "the server process did not exit within 5 s of SIGTERM")
-    exits = [e for e in ctx.restarts_or_exits(t_sig) if e["kind"] == "exit"]
-    ctx.note("exits", exits)
-    for e in exits:
-        ctx.check(e["detail"] == "exit_code=0", f"exit after SIGTERM: {e['detail']}, expected exit code 0")
-        ctx.check(e["time_ms"] - t_sig <= 5000, f"exit {e['time_ms'] - t_sig} ms after SIGTERM (limit 5000 ms)")
+    wait_for_exits(ctx, sent, exits, probe=ready_probe)
 
 
 def fill_delete_recover(ctx):

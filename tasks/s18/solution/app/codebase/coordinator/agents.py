@@ -1,5 +1,6 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 """Requests to the node agents. All of them can be repeated, so a dead agent only costs the time to replace it."""
+from concurrent.futures import ThreadPoolExecutor, wait
 from http.client import HTTPException
 import json
 import time
@@ -18,6 +19,24 @@ def call(worker, endpoint, order=None, timeout=5):
             return json.load(response)
     except HTTPException as error:
         raise ConnectionError(f"the agent ended while it answered: {error!r}") from error
+
+
+def healthy_count(workers):
+    """Probe idle and occupied agents concurrently within the job API's five-second response budget."""
+    def responsive(worker):
+        try:
+            return isinstance(call(worker, "processes", timeout=1), list)
+        except (OSError, ValueError):
+            return False
+
+    if not workers:
+        return 0
+    pool = ThreadPoolExecutor(max_workers=len(workers))
+    try:
+        answered, _ = wait([pool.submit(responsive, worker) for worker in workers], timeout=2)
+        return sum(reply.result() for reply in answered)
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
 
 
 def launch(worker, order):

@@ -106,6 +106,12 @@ class Cache:
             release = self.releases[path.name] = Release(manifest, 'published')
             for digest in release.places:
                 self.add(path.name, digest)
+        # A completed rollout can leave a binding to a damaged publication. Keep the
+        # activation history for a possible withdrawal, but never report a missing root.
+        for model, root in self.state['active'].items():
+            if root and not self.is_published(root):
+                self.change('active', model, None)
+        self.flush()
 
     # -- durable state -------------------------------------------------------
 
@@ -235,12 +241,21 @@ class Cache:
         return True
 
     def is_staged(self, root, digest):
-        """Whether an interrupted download has already written this chunk."""
+        """Recover every occurrence if a crash left even one intact staged copy."""
+        repair, intact = [], None
         try:
-            return all(hashlib.sha256(read_part(self.staging / root / name, offset, length)).hexdigest() == digest
-                       for name, offset, length in self.releases[root].places[digest])
+            for name, offset, length in self.releases[root].places[digest]:
+                data = read_part(self.staging / root / name, offset, length)
+                if hashlib.sha256(data).hexdigest() == digest:
+                    intact = data
+                else:
+                    repair.append((name, offset, length))
         except (KeyError, OSError):
             return False
+        if intact is None:
+            return False
+        self.write(root, repair, intact)
+        return True
 
     def write(self, root, places, data):
         for name, offset, _ in places:
@@ -283,6 +298,8 @@ class Cache:
         model, root = order['model'], order['root']
         current = self.state['activation'].get(model, {})
         if current.get('rollout') == order['rollout']:
+            # The same live rollout may have just repaired its discarded publication.
+            self.change('active', model, root)
             return
         self.switch(model, root)
         self.change('activation', model, {'rollout': order['rollout'], 'version': order['version'],

@@ -151,21 +151,32 @@ class CellRun:
     def walk(self, kind="c", client="walk"):
         """Append a recursive stat/readdir walk of every cell to its history.
 
-        Return the slowest call (seconds) and any lost or timed-out replies.
+        Retry a missing final observation once. The live outage probe instead
+        reports every unanswered call, including its original duration.
         """
         testee = self.cluster.testee(kind, f"walk-{self.seed_label}-{client}")
         slowest = 0.0
         problems = []
 
         def call(op, cell, rel):
-            nonlocal slowest
-            reply = testee.call(op, absolute(self.base, cell, rel))
-            slowest = max(slowest, reply.elapsed)
-            if reply.outcome == "info":
-                problems.append(f"{reply.describe()} in {reply.elapsed:.2f}s")
-            with self.lock:
-                self.records[cell].append(record(reply, client, [rel]))
-            return reply
+            nonlocal slowest, testee
+            for attempt in range(2):
+                reply = testee.call(op, absolute(self.base, cell, rel))
+                slowest = max(slowest, reply.elapsed)
+                missing = reply.outcome == "info"
+                retry = missing and client == "walk" and attempt == 0
+                with self.lock:
+                    self.records[cell].append(record(reply, "walk-attempt" if retry else client, [rel]))
+                if not missing:
+                    return reply
+                if client != "walk":
+                    problems.append(f"{reply.describe()} in {reply.elapsed:.2f}s")
+                    return reply
+                if not retry:
+                    raise Incomplete(f"final walk missing {op} in cell {cell} at {rel!r} after retry")
+                if testee.dead:
+                    testee.close()
+                    testee = self.cluster.testee(kind, f"walk-{self.seed_label}-retry-{cell}-{len(self.records[cell])}")
 
         try:
             for k in range(self.cells):

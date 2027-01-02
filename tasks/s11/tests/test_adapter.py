@@ -187,6 +187,35 @@ class Submission(Scratch):
 
 
 class Stages(Scratch):
+    def test_collectors_share_private_per_plan_salts_only_within_a_pair(self):
+        (self.root / "grading").mkdir()
+        private = self.root / "grading/pair-seed"
+        args = SimpleNamespace(scratch=self.root, out=self.root)
+        paced = SimpleNamespace(measure=object())
+
+        def collect(pair):
+            salts = {}
+            if pair is not None:
+                private.write_bytes(pair)
+
+            def capture(measure, arm, *_):
+                self.assertFalse(private.exists())
+                self.assertIs(measure, paced.measure if arm.plan == "mixed" else evaluate.observe.measure)
+                self.assertEqual(len(arm.salt), 16)
+                salts[arm.plan, arm.seed] = arm.salt
+
+            with patch.dict(sys.modules, paced_observe=paced), patch.object(evaluate, "native_arm", capture), \
+                    patch.object(evaluate, "pacing_receipts", return_value=[]), \
+                    patch.object(evaluate, "performance_floor", return_value={}):
+                evaluate.collect_plans(args, self.root, {"client_cpus": [0, 1]}, self.root, [])
+            self.assertEqual(len(set(salts.values())), len(PROFILE["coverage"]["case_ids"]))
+            return salts
+
+        first = collect(b"one pair")
+        self.assertEqual(first, collect(b"one pair"))
+        self.assertFalse(set(first.values()) & set(collect(b"another pair").values()))
+        self.assertNotEqual(collect(None), collect(None))
+
     def test_a_stage_that_fails_is_recorded_and_the_document_is_written(self):
         def broken(args, recorder, checks, infra):
             recorder.finish("S11-BLD-001", "PASS", "built")

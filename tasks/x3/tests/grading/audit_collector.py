@@ -93,7 +93,8 @@ def main():
                 if start_ticks(peer["pid"]) != peer["ticks"]:
                     raise ValueError("audit peer exited or PID reused")
                 with lock:
-                    output.write(json.dumps({"at_ns": time.monotonic_ns(), "node": peer["node"], "pod": peer["pod"],
+                    output.write(json.dumps({"at_ns": time.monotonic_ns(), "at_unix_ns": time.time_ns(),
+                                             "node": peer["node"], "pod": peer["pod"],
                                              "pid": peer["pid"], "record": record}, separators=(",", ":")) + "\n")
                 sequence += 1
         except Exception as error:  # every rejection is evidence, never silently dropped

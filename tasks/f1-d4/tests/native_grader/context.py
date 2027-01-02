@@ -19,9 +19,9 @@ from native_grader import promparse
 from cbtools.runtime import InfraError
 from cbtools.runtime.namespace import LocalCluster, SignalTargetGone
 
-# Defaults of the calibration keys that bound waiting for a leader after a crash (bound_node):
-# REQ-F1-REC-002's rec_ready_s and REQ-F1-REP-004's t_recover_ms.
-REC_READY_S = 30.0
+# General restart budget (deploy.md Section 8). The 30 s requirement
+# applies only to the 1 GiB recovery test, which polls each node directly.
+REC_READY_S = 120.0
 T_RECOVER_MS = 10000
 
 
@@ -93,13 +93,8 @@ class TestContext:
                 self.fail("no leader within 10 s of the readiness gate (REQ-F1-REP-004: within 10000 ms the "
                           "cluster status of every running member must report one and the same leader)")
             return found
-        # After a crash, power loss or restart the members recover first and are not ready meanwhile
-        # (REQ-F1-REC-003). Read with REQ-F1-REC-002, that fault ends for REQ-F1-REP-004 s1 when every node
-        # answers its readiness endpoint again, at the latest rec_ready_s after the crash or restart.
-        # After another t_recover_ms, and never sooner than t_recover_ms after this call, the
-        # members must name a leader. A leader found earlier is bound at once. The rec_ready_s count from the
-        # grader's crash or restart, up to about 1 s before a restart policy starts the processes.
-        rec_s = float(self.cal.get("rec_ready_s", REC_READY_S))
+        # REC-003 permits recovery before leadership is established.
+        rec_s = REC_READY_S
         settle_s = float(self.cal.get("t_recover_ms", T_RECOVER_MS)) / 1000
         first = time.monotonic()
         since, ready = self._recovering_since, None
@@ -122,7 +117,7 @@ class TestContext:
                 self.fail(f"no leader within {settle_s:.0f} s of the end of the crash or restart ({seen}): "
                           f"REQ-F1-REP-004 requires definite answers {settle_s * 1000:.0f} ms after the last "
                           f"fault ended, and a crash ends when every node is ready again, at the latest "
-                          f"{rec_s:.0f} s after it (REQ-F1-REC-002, REC-003)")
+                          f"{rec_s:.0f} s after it (deploy.md Section 8)")
             time.sleep(0.1)
 
     def _all_ready(self) -> bool:
@@ -216,12 +211,15 @@ class TestContext:
                 out.append((n, v))
         return out
 
-    def _sigkill_all(self) -> int:
+    def _sigkill_all(self, signals: dict[str, int] | None = None) -> int:
         t0 = int(time.time() * 1000)
         for n, v in self.services():
             if v["state"] == "running":
                 try:
+                    sent_ns = time.monotonic_ns()
                     self.cluster.signal(v["name"], "KILL", node=n, group=True)
+                    if signals is not None:
+                        signals.setdefault(n.name, sent_ns)
                 except SignalTargetGone:
                     # An fsync fault can make the service exit between enumeration
                     # and KILL. idnode records that exit just after reaping the PID.
@@ -287,7 +285,8 @@ class TestContext:
         dying processes still had in flight survives."""
         self.unbind()
         self._recovering_since = time.monotonic()
-        t0 = self._sigkill_all()
+        signals: dict[str, int] = {}
+        t0 = self._sigkill_all(signals)
         # /crash releases /arm checkpoints. A generic /block gate on a synchronous
         # write must be abandoned explicitly, after SIGKILL and before waiting for exit.
         if blocked_node is not None:
@@ -298,6 +297,7 @@ class TestContext:
         out: dict[str, Any] = {"time_ms": t0, **self._crash_volumes(torn, t0)}
         if blocked_node is not None:
             out["released_gate"] = gate
+            out["signal_ns"] = signals.get(blocked_node)
         self._wait_dead(t0)
         late = self._crash_volumes(False, t0 + 1)
         out["late_dropped_bytes"] = sum(v.get("dropped_bytes", 0) for v in late.values())
@@ -501,7 +501,7 @@ class TestContext:
 
     def cluster_history(self, name: str, duration_s: float, *, rate: float | None = None, clients: int = 32,
                         keys: int = 100, mix: str | None = None, final_read: bool = True,
-                        extra: list[str] | None = None) -> subprocess.Popen:
+                        extra: list[str] | None = None, stop_on_stdin: bool = False) -> subprocess.Popen:
         """Start `idload cluster-history` in the background (sessions, redirects; idload's own retries)
         writing <out>/<name>.jsonl; finish it with wait_history()."""
         args = ["idload", "cluster-history", "--kvp", self.kvp_json(), "--endpoints", self.endpoints_file(True),
@@ -513,10 +513,13 @@ class TestContext:
             args += ["--mix", mix]
         if final_read:
             args.append("--final-read")
+        if stop_on_stdin:
+            args.append("--stop-on-stdin")
         args += extra or []
         cmd = ["taskset", "-c", self.grader_cpus, str(self.tools_bin / args[0]), *args[1:]]
-        return subprocess.Popen(cmd, stdout=open(self.out / f"{name}.summary.json", "w"),
-                                stderr=open(self.out / f"{name}.stderr", "w"))
+        with (self.out / f"{name}.summary.json").open("w") as out, (self.out / f"{name}.stderr").open("w") as err:
+            return subprocess.Popen(cmd, stdout=out, stderr=err,
+                                    stdin=subprocess.PIPE if stop_on_stdin else subprocess.DEVNULL)
 
     def wait_history(self, proc: subprocess.Popen, name: str, timeout: float = 3600) -> dict[str, Any]:
         try:

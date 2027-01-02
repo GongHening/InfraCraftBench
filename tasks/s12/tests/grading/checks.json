@@ -118,7 +118,7 @@
     ],
     "gate": true,
     "description": "Deletion propagation",
-    "procedure": "Check 409 adapter_version_deleted for new explicit requests. Track live streams, release unload and token production from the sending of the delete until the last of them ends. A stream that ends with the deletion error has delivered a prefix of its oracle output. Measure the maximum of these times over the 8 deletions with streams in flight.",
+    "procedure": "Check 409 adapter_version_deleted for new explicit requests. Include queued requests for the version when checking overlaps and measuring settlement from the delete send to the last acknowledgement, unload, token or response. Check the oracle prefix of deletion-terminated streams. Count only sampled streams toward live coverage.",
     "expected": "Only admitted streams may finish or report the deletion error. Release removed everywhere, no reload.",
     "seeds": [
       529177
@@ -172,7 +172,7 @@
     ],
     "gate": true,
     "description": "On-demand serving of the catalog",
-    "procedure": "Classify every zipf request that was not abandoned and every storm cold request from raw HTTP and device records; success means HTTP 200, complete stream, oracle-correct output for the served release and correct binding; permitted zipf failures of adapter requests are 503 adapter_capacity with definite header and Retry-After, each HTTP request having waited >= 10000 ms.",
+    "procedure": "Classify non-abandoned Zipf requests and all storm cold requests by HTTP, device logs and oracle output. Every 503 adapter_capacity attempt must wait at least 10000 ms, carry definite retry headers and cause no device work. Separate SDK attempts by their actual sends.",
     "expected": "Every base-model request, at least 95% of the adapter requests and every storm cold request succeed. Only definite capacity refusals are allowed for the remaining Zipf requests. Record Zipf success fraction.",
     "seeds": [
       529177
@@ -244,7 +244,7 @@
     ],
     "gate": true,
     "description": "Slot pressure",
-    "procedure": "For the 96 slot-pressure streams over 48 adapters: success with oracle output, or 503 adapter_capacity with definite header and Retry-After 1..30 only after >= 10000 ms; count successes.",
+    "procedure": "For each of the 96 streams, require an answer within 90000 ms of first send. Accept oracle-correct output or a 503 adapter_capacity after at least 10000 ms with a definite header, Retry-After of 1 to 30 seconds and no device work.",
     "expected": "At least half of the requests succeed and every other response follows the definite capacity semantics. Report success fraction.",
     "seeds": [
       529177
@@ -371,7 +371,7 @@
     ],
     "gate": true,
     "description": "Node Wipe recovery",
-    "procedure": "Inspect the wipe-phase requests from down+2 s to up, except those that race with a deletion, and the 16 post-recovery probes. Capacity refusals need a wait >= 10000 ms. Observe request token production on the recovered device.",
+    "procedure": "Inspect outage requests from down+2 s to up, except deletion races. Confirm all 16 probes followed node return, identify which served releases whose downloads were interrupted on that node, and record any missing overlap. Observe token production on the recovered device.",
     "expected": "At least 90% of the outage requests and every probe succeed and the recovered device serves requests. Measure outage success and delay from up to first token.",
     "seeds": [
       529177
@@ -462,7 +462,7 @@
     ],
     "gate": true,
     "description": "Loss of control services",
-    "procedure": "SIGKILL each ctl service in turn with keyed streams in flight and repeat each of them with the same key 9 s later. Record which killed service listens on the llm address. Judge all requests of the phase by the kills during and before them.",
+    "procedure": "SIGKILL each ctl service in turn. Check at least two keyed streams at each individual kill, even when several services are killed in the same window. Identify the service listening on the llm address, repeat requests with their original key and judge continuity and recovery against actual kill times.",
     "expected": "Streams complete unless the front service was killed under them; then their content is an oracle prefix. Requests sent >= 8 s after a kill and finished before the next one succeed or are definite capacity refusals; repeated keyed requests return the complete output.",
     "seeds": [
       529177
@@ -481,7 +481,7 @@
     ],
     "gate": true,
     "description": "Verified, published loads only",
-    "procedure": "Attribute every load_failed reason=BAD_WEIGHTS to a CORRUPT fault of the same node and release (at most one each); compare every adapter load_start with publish and delete acknowledgements.",
+    "procedure": "Attribute BAD_WEIGHTS to corruption of the same release and node at most once. Compare each load start with publication and deletion acknowledgements. For interrupted BlobStore transfers, verify any published directory in the stopped node's snapshot against the manifest.",
     "expected": "No other BAD_WEIGHTS and no unpublished/deleted load.",
     "seeds": [
       529177
@@ -554,7 +554,7 @@
     ],
     "gate": true,
     "description": "Per-adapter usage reconciliation",
-    "procedure": "Derive device tokens per (tenant, release) from token records and request tags, billing units and settled bounds from raw client HTTP; compare every usage query (including those after service, engine and node faults) with the expected rows and the kill tolerance; reject request-attributable work under foreign tags. The upper bound of a completion is the contiguous run of output positions, counted from the first, under one tag across all its sequence handles and devices. Rows are sorted, non-zero and in the echoed window; windows that are empty, reversed or longer than 2678400 s are 400 invalid_request.",
+    "procedure": "Count device tokens by tenant and release. Allow missing samples only from the 1000 ms before node loss or engine kill and Steps spanning it. Count logical charges once per unit across versions using the largest delivered count and longest contiguous run produced for a single request across handles and devices. Reconcile sorted, nonzero usage rows with the echoed window and reject invalid windows.",
     "expected": "Every queried row matches.",
     "seeds": [
       529177
@@ -627,7 +627,7 @@
     ],
     "gate": true,
     "description": "SDK retry policy",
-    "procedure": "Scripted definite 503/429 with Retry-After, non-definite 503, 500, 404, 409, reset, timeout and broken streams; measure attempts, waits and headers at the server.",
+    "procedure": "Script definite 503/429 with Retry-After, non-definite 503, 500, 404, 409, reset, timeout and broken streams. Compare each retry interval with the previous scripted response, including both waits during budget exhaustion. Measure maximum wait and check attempt count and identity.",
     "expected": "Only definite retries, waits no shorter than Retry-After, stable key, request ID and body, UUIDv4 key when absent. Record maximum observed retry wait.",
     "seeds": [
       529177

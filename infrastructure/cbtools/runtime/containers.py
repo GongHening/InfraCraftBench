@@ -45,6 +45,14 @@ SLOT_BYTES = 24 << 30          # one pool slot per node index (D3/D4 volumes are
 SECTOR = 512
 APP_MOUNT = "/opt/app"
 SERVICE_UID = "1000:1000"
+# Execute the same entry point for build and deployment. A non-executable
+# shell script remains usable when an archive did not retain its mode.
+DEPLOY_COMMAND = (
+    "bash", "-c",
+    'mkdir -p "$HOME" && if [ -x ./deploy.sh ]; then exec ./deploy.sh "$@"; '
+    'else exec bash ./deploy.sh "$@"; fi',
+    "deploy.sh",
+)
 
 
 def sh(*args: str, check: bool = True, timeout: float = 120, input: str | None = None) -> subprocess.CompletedProcess:
@@ -274,7 +282,7 @@ class ContainerCluster(LocalCluster):
         """`deploy.sh ARGS` as uid 1000 in the deployer container (spec §2.6.1)."""
         cmd = ["docker", "exec", "-u", SERVICE_UID, "-w", APP_MOUNT, "-e", "HOME=/tmp/home", "-e", "LANG=C.UTF-8",
                "-e", f"IDD_APP_DIR={APP_MOUNT}", "-e", "PATH=/usr/local/bin:/usr/bin:/bin", self.deployer_name,
-               "bash", "-c", 'mkdir -p "$HOME" && exec bash ./deploy.sh "$@"', "deploy.sh", *args]
+               *DEPLOY_COMMAND, *args]
         try:
             return subprocess.run(cmd, capture_output=True, timeout=timeout)
         except subprocess.TimeoutExpired:

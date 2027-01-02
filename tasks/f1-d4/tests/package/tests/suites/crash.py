@@ -85,6 +85,9 @@ def snapshot_restart(ctx):
             k = p + b"%03d" % i
             c.put(k, b"v%d" % i)
             exp[k] = (1, b"v%d" % i)
+        # Key 000 is the first delete. The interval from invocation to
+        # recreation's reply bounds the maximum possible tombstone age.
+        delete_sent = time.monotonic()
         for i in range(0, 400, 5):
             k = p + b"%03d" % i
             ctx.check(c.delete(k)["Version"] == 2, "DELETE version")
@@ -109,7 +112,11 @@ def snapshot_restart(ctx):
         _finish_scan(ctx, c, p + b"0", p + b":", page, exp)
         _expect(ctx, c, exp, "after snapshot + crash")
         r = c.put(p + b"000", b"again")
-        ctx.check(r.ok and r["Version"] == 3, f"PUT on a tombstone after restart: version {r.fields}, expected 3")
+        age = time.monotonic() - delete_sent
+        valid = (1, 3) if age >= 60 else (3,)
+        ctx.note("recreation", {"max_age_s": age, "version": r.fields.get("Version")})
+        ctx.check(r.ok and r["Version"] in valid,
+                  f"PUT on a tombstone after restart: version {r.fields}, expected one of {valid}")
         ctx.check(c.get(p + b"long").ok, "a key with a long TTL disappeared across the restart")
         left = t_short + 4.0 - time.monotonic()
         if left > 0.2:

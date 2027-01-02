@@ -12,6 +12,7 @@ import random
 import re
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -33,6 +34,7 @@ from native_grader import promparse, run as grading  # noqa: E402
 from native_grader.context import Inconclusive, InfraError, TestFailure  # noqa: E402
 from native_grader.f2 import api, inference, operations, paired, registry, wire, workloads  # noqa: E402
 from native_grader.f2.context import InferenceContext  # noqa: E402
+from native_grader.f2.device import Device  # noqa: E402
 import result  # noqa: E402
 
 PARAMS = json.loads((HERE / "package/tests/params.json").read_text())
@@ -179,7 +181,8 @@ class PairedLatency(unittest.TestCase):
 
     def test_drain_covers_warmup_and_is_tied_to_last_planned_arrival(self):
         for late in (False, True):
-            ctx = fake(test={"id": "F2-D2-SLO-001"}, verify=mock.Mock())
+            device = SimpleNamespace(step_lateness=lambda *_: {"wake_late_p99_ns": MS})
+            ctx = fake(test={"id": "F2-D2-SLO-001"}, verify=mock.Mock(), devices=[device])
             origin = 1_000_000_000
             clock = SimpleNamespace(monotonic_ns=lambda: origin, monotonic=lambda: 3.0)
             # Two observations, one warm-up. Only the warm-up can violate the bound.
@@ -198,6 +201,24 @@ class PairedLatency(unittest.TestCase):
                     self.assertEqual(measured, ctx.slo_schedule[1:])
                     self.assertEqual(len(ctx.slo_schedule), 2)
                 self.assertEqual(ctx.verify.call_count, 2)
+
+    def test_simulator_late_wake_requires_a_retry(self):
+        def replay(wake, release):
+            device = Device.__new__(Device)
+            device.sync = mock.Mock()
+            # The extra observation outside the window must not change rank 99.
+            device.steps = {i: (i, 1, 0, 0, 99 if i == 0 else 101, 0, 0, release, late)
+                            for i, late in enumerate([10 * MS] + [0] * 98 + [wake, 10 * MS])}
+            ctx = fake(test={"id": "F2-D2-SLO-001"}, devices=[device], verify=mock.Mock(),
+                       chat=lambda *a, **k: wire.Response(status=200, ended_ns=102))
+            clock = SimpleNamespace(monotonic_ns=mock.Mock(side_effect=[100, 103]), monotonic=lambda: 1)
+            with mock.patch.object(workloads, "Workloads") as generator, mock.patch.object(workloads, "time", clock):
+                generator.return_value.schedule.return_value = [(0, {}, "bench", {})]
+                workloads.replay(ctx, "CONV", rate=1, window=1)
+            return ctx.notes["simulator_timing"]
+        self.assertEqual(replay(MS, 2 * MS), {"steps": 100, "wake_late_p99_ns": MS, "release_late_p99_ns": 2 * MS})
+        with self.assertRaisesRegex(InfraError, "wake-up P99"):
+            replay(MS + 1, 900000)
 
     def test_nearest_rank_boundaries_and_incomplete_windows(self):
         for n, rank in ((199, 190), (200, 190), (201, 191), (203, 193)):
@@ -407,6 +428,31 @@ class Adapter(unittest.TestCase):
         self.assertEqual(calls, ["run", "wait", "kill", "logs", "rm"])
         self.assertTrue(json.loads((self.root / "build.json").read_text())["timeout"])
 
+    def test_deploy_uses_the_declared_interpreter(self):
+        for script, mode in (("#!/usr/bin/env python3\nimport sys\nprint(sys.argv[1])\n", 0o755),
+                             ("#!/usr/bin/env bash\necho \"$1\"\n", 0o755), ("echo \"$1\"\n", 0o644)):
+            with self.subTest(script=script, mode=mode):
+                path = self.root / "submission/deploy.sh"
+                path.write_text(script)
+                path.chmod(mode)
+                with mock.patch.object(self.evaluate, "container") as container:
+                    self.build(b"0\n")
+                args = container.call_args.args
+                build = args[args.index(self.evaluate.BUILD) + 1:]
+                app = self.root / "app"
+                output = subprocess.check_output(build, cwd=app, env=dict(os.environ, HOME=str(self.root)))
+                self.assertEqual(output, b"build\n")
+                cluster = self.evaluate.SingleHostCluster.__new__(self.evaluate.SingleHostCluster)
+                cluster.deployer_name = "local-test"
+                for command in ("up", "status", "down"):
+                    with mock.patch.object(subprocess, "run") as capture:
+                        cluster.deployer([command, "--inventory", "file name"], 10)
+                    args = capture.call_args.args[0]
+                    deploy = args[args.index(cluster.deployer_name) + 1:]
+                    output = subprocess.check_output(deploy, cwd=app, env=dict(os.environ, HOME=str(self.root)))
+                    self.assertEqual(output, command.encode() + b"\n")
+                shutil.rmtree(app)
+
     def test_tree_that_cannot_be_copied_is_a_failed_build(self):
         os.mkfifo(self.root / "submission/pipe")
         built, calls = self.build(b"0\n")
@@ -430,6 +476,38 @@ class Judged(unittest.TestCase):
 
 
 class Rules(Judged):
+    def test_sampling_parameters_even_without_a_seed(self):
+        def check(kind, wrong=None):
+            sequences, records = {}, []
+            device = SimpleNamespace(seqs=sequences.__getitem__)
+            ctx = fake(test={"id": "F2-D2-" + kind}, rng=random.Random(7), devices=[device],
+                       body=lambda **k: k, records=records, tokens=lambda tag: [{"token": int(tag)}])
+            def chat(body):
+                tag = str(len(records))
+                records.append(wire.Response(body=body, tag=tag))
+                bits = lambda key: struct.unpack("<I", struct.pack("<f", body[key]))[0]  # noqa: E731
+                seq = {"seed": body.get("seed", 123) % 2**64, "temp_bits": bits("temperature"), "top_p_bits": bits("top_p")}
+                sequences[tag] = [seq, seq.copy()]
+                if wrong:
+                    sequences[tag][1][wrong] ^= 1
+                return records[-1]
+            ctx.chat = chat
+            inference.semantics(ctx)
+            return records
+        for kind in ("COMP-007", "COMP-009"):
+            records = check(kind)
+            self.assertEqual(len(records), 24)
+            for key in ("temp_bits", "top_p_bits"):
+                self.rejects(check, kind, key)
+        self.rejects(check, "COMP-009", "seed")
+        unseeded = check("COMP-007", "seed")   # the server chooses its own seed
+        for i in range(6):
+            for field, offset in (("temperature", 6), ("top_p", 12)):
+                a, b = unseeded[i].body, unseeded[i + offset].body
+                self.assertNotIn("seed", b)
+                self.assertNotEqual(a[field], b[field])
+                self.assertEqual({**a, field: b[field]}, b)
+
     def test_token_pacing(self):
         lags = lambda late, n: [wire.Response(lag_ns=[250 * MS] * (n - late) + [251 * MS] * late)]  # noqa: E731
         inference.pacing(fake(), lags(1, 100))
@@ -488,7 +566,6 @@ class Rules(Judged):
         self.rejects(verify, first, again, second, fault=9 * SECOND)           # the fault was over long before
 
     def test_device_accounting_is_read_to_the_end(self):
-        from native_grader.f2.device import Device
         rows = [{"tag": tag, "device_ns": charged} for tag, charged in (("a", "5"), ("b", "6"), ("c", "7"))]
         pages = {0: {"tag": rows[:2], "next_tag_id": "2", "tags_total": "3"},
                  2: {"tag": rows[2:], "next_tag_id": "3", "tags_total": "3"}}
@@ -508,15 +585,23 @@ class Rules(Judged):
             body_sent_ns=int(sent * second), ended_ns=int(end * second), **k)
         served = lambda **k: wire.Response(status=200, **k)  # noqa: E731
         seen = lambda *probes, file=1, refused=(): {"file_ns": file * second, "refused": list(refused),  # noqa: E731
+                                                    "last_missing_ns": file * second - MS,
                                                     "load_end_ns": 7 * second, "probes": list(probes)}
         inference.judge_start(fake(), seen((ready(503), chat(4.1)), (ready(200, 8), chat(8, served, sent=6.5))))
         for bad in (seen((ready(200), chat(4.1))), seen((ready(503), chat(4.1, served))),
                     seen((ready(503), chat(5.5))), seen((ready(503), chat(8, served)),),
                     seen((ready(503), chat(4.1, headers={}))), seen((ready(503), chat(4.1)), file=8),
-                    seen((ready(503), chat(4.1)), refused=["a"]), {}):
+                    seen((ready(503), chat(4.1)), refused=["a"])):
             self.rejects(inference.judge_start, fake(), bad)
-        with self.assertRaises(Inconclusive):
+        with self.assertRaises(InfraError):
+            inference.judge_start(fake(), {})
+        with self.assertRaises(InfraError):
             inference.judge_start(fake(), seen())
+        crossing = (ready(200, 8), chat(7.1, served, sent=6.999))
+        with self.assertRaises(InfraError):
+            inference.judge_start(fake(), seen(crossing, file=6.998))
+        self.rejects(inference.judge_start, fake(), seen(crossing, file=7.002))
+        self.rejects(inference.judge_start, fake(), seen((ready(200, 6.999), crossing[1]), file=6.998))
 
     def watch(self, ready_status, chat_status):
         """watch_load against a local server whose model is loaded after 0.6 s."""
@@ -547,7 +632,7 @@ class Rules(Judged):
         def chat(body, **kwargs):
             now = time.monotonic_ns()
             return overloaded(body_sent_ns=now, ended_ns=now + 1, status=200 if now > end else chat_status)
-        ctx = fake(cluster=SimpleNamespace(name="old"), chat=chat, body=lambda **k: k)
+        ctx = fake(cluster=SimpleNamespace(name="old"), chat=chat, body=lambda **k: k, pkg=HERE.parent / "environment")
 
         def redeploy():
             ctx.cluster = None
@@ -566,6 +651,30 @@ class Rules(Judged):
         self.assertGreaterEqual(self.watch(503, 503)["chats"], 1)
         self.rejects(self.watch, 200, 503)
         self.rejects(self.watch, 503, 200)
+
+    def test_startup_chat_does_not_wait_for_readiness_or_tcp_probes(self):
+        sent, clock, seen = threading.Event(), Clock(), {}
+        loaded = clock.now + 10 * MS
+        def chat(*args, **kwargs):
+            sent.set()
+            return overloaded(body_sent_ns=clock.now, ended_ns=clock.now+MS)
+        def ready(*args, **kwargs):
+            self.assertTrue(sent.wait(1))
+            return wire.Response(status=200, ended_ns=loaded+MS)
+        def connect(*args, **kwargs):
+            self.assertTrue(sent.wait(1))
+            return mock.Mock()
+        def rpc(method):
+            return {"item": [{"release": "sim-7b-v1", "state": "LOADED_LOADED", "t_load_end_ns": loaded}]}
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(wire, "request", ready), \
+                mock.patch.object(socket, "create_connection", connect), mock.patch.object(inference, "time", clock):
+            cluster = SimpleNamespace(deploy_dir=Path(directory), devices=[SimpleNamespace(rpc=rpc)])
+            services = {name: ["127.0.0.1:1234"] for name in ("llm", "admin", "metrics")}
+            (cluster.deploy_dir / "endpoints.json").write_text(json.dumps({"services": services}))
+            ctx = fake(cluster=cluster, body=lambda **k: k, chat=chat, pkg=HERE.parent / "environment")
+            inference.watch_load(ctx, None, threading.Event(), seen)
+            inference.judge_start(ctx, seen)
+            self.assertEqual(ctx.notes["start"]["chats"], 1)
 
     def test_metrics_follow_the_responses_and_the_device(self):
         def answered(status, tokens=0, **members):
@@ -710,18 +819,51 @@ class Operations(Judged):
         self.rejects(scenario, "restart", 5000)
 
     def test_service_is_back_within_fifteen_seconds(self):
-        def back(seconds):
+        def back(seconds, *, elapsed=0, duration=.5):
             clock = Clock()
+            affected_end = clock.now
             up = clock.now + seconds * SECOND
+            clock.sleep(elapsed)
 
-            def chat(body, verify, timeout):
-                clock.sleep(.5)
-                return wire.Response(status=200, events=["[DONE]"]) if clock.now >= up else overloaded()
+            def chat(body, verify, timeout, deadline_ns):
+                sent = clock.now
+                self.assertLessEqual(deadline_ns, min(sent + 2 * SECOND, affected_end + 15 * SECOND))
+                self.assertAlmostEqual(timeout, (deadline_ns - sent) / SECOND)
+                clock.sleep(duration)
+                if clock.now >= up:
+                    return wire.Response(status=200, events=["[DONE]"], sent_ns=sent, ended_ns=clock.now)
+                return overloaded()
             with mock.patch.object(operations, "time", clock):
-                operations.recover(fake(chat=chat, body=lambda **k: k, verify=lambda response: None))
+                ctx = fake(chat=chat, body=lambda **k: k, verify=lambda response: None)
+                operations.recover(ctx, ended_ns=affected_end)
+                self.assertEqual(ctx.notes["recovery"]["attempts"][-1]["ended_ns"], clock.now)
         back(0)
         back(14)
+        back(14, elapsed=14.5)
         self.rejects(back, 16)
+        self.rejects(back, 14, elapsed=14.8)
+        self.rejects(back, 0, duration=2.001)
+        self.rejects(back, 0, elapsed=15)
+
+    def test_read_stops_at_absolute_deadline(self):
+        with socket.create_server(("127.0.0.1", 0)) as server:
+            address = "127.0.0.1:%d" % server.getsockname()[1]
+            def serve():
+                with server.accept()[0] as conn:
+                    conn.recv(4096)
+                    conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: {")
+                    conn.settimeout(3)
+                    # A partial event has no terminating LF. Only the client can end the read.
+                    while conn.recv(4096):
+                        pass
+            thread = threading.Thread(target=serve, daemon=True)
+            thread.start()
+            deadline = time.monotonic_ns() + 100 * MS
+            response = wire.request(address, "/", {"stream": True}, timeout=2, deadline_ns=deadline)
+            thread.join(3)
+            self.assertFalse(thread.is_alive())
+            self.assertTrue(response.cancelled)
+            self.assertLess(response.ended_ns, deadline + SECOND)
 
     def test_client_looks_at_its_response_and_leaves(self):
         with socket.create_server(("127.0.0.1", 0)) as server:
@@ -745,12 +887,8 @@ class Operations(Judged):
             self.assertIsNone(client.answer())
             connection.sendall(b"HTTP/1.1 200 OK\r\n")
             self.assertEqual(answer(client)[9:12], b"200")
-            reader = threading.Thread(target=client.read, daemon=True)
-            reader.start()
             self.assertEqual(client.ended_ns, 0)
             client.leave()
-            reader.join(10)
-            self.assertFalse(reader.is_alive())
             left = client.ended_ns
             client.leave()
             self.assertTrue(client.sent_ns <= left == client.ended_ns)
@@ -763,16 +901,24 @@ class Operations(Judged):
         clock = Clock()
         first, second = (wire.Response(tag=tag, ended_ns=clock.now + at) for tag, at in (("a", 0), ("b", SECOND // 2)))
 
-        def gone(held=None, last=SECOND):
+        def gone(held=None, last=SECOND, closed=SECOND, reopened=False):
             """`last` is the time from the first client's end to the last token of its request."""
             def rpc(method, body):
                 self.assertGreaterEqual(clock.now, second.ended_ns + SECOND)
                 return {"tag": [{"tag": tag, "seqs_open": int(tag == held)} for tag in body["tag"]]}
             tokens = {"a": [{"produced_ns": first.ended_ns + at} for at in (-MS, last)], "b": []}
-            device = SimpleNamespace(rpc=rpc, productions=lambda tags: {tag: tokens[tag] for tag in tags})
+            seq = {"tag": "a", "opened": first.ended_ns - MS,
+                   "closed": first.ended_ns + closed if closed is not None else None}
+            sequences = {1: seq}
+            if reopened:
+                sequences[2] = dict(seq, opened=first.ended_ns + SECOND, closed=None)
+            device = SimpleNamespace(rpc=rpc, sequences=sequences, productions=lambda tags: {tag: tokens[tag] for tag in tags})
             with mock.patch.object(operations, "time", clock):
                 self.assertEqual(operations.gone(fake(devices=[device]), [first, second]), tokens)
         gone()
+        gone(closed=None)   # a reset can remove a sequence without a CloseSeq record
+        self.rejects(gone, closed=1200 * MS)
+        self.rejects(gone, reopened=True)
         self.rejects(gone, held="b")
         self.rejects(gone, last=SECOND + 1)   # the other client left half a second later, which changes nothing for this one
 
@@ -787,18 +933,22 @@ class Operations(Judged):
                        verify=lambda response: self.assertFalse(response.cancelled), empty=lambda: None,
                        oracle=SimpleNamespace(expected=lambda body: ({"completion_tokens": body["max_tokens"]}, [])))
             with mock.patch.multiple(operations, time=Clock(), lasting=lambda ctx, prompt_tokens, **members: members,
-                                     Client=mock.DEFAULT, Workloads=mock.DEFAULT, gone=mock.DEFAULT,
+                                     Client=mock.DEFAULT, Workloads=mock.DEFAULT, gone=mock.DEFAULT, no_open_sequences=mock.DEFAULT,
                                      recover=mock.DEFAULT) as fakes:
+                fakes["Client"].return_value.ended_ns = 0
                 fakes["Workloads"].return_value.sample.return_value = ({"temperature": .5, "max_tokens": 64}, "bench", [])
                 operations.disconnects(ctx)
             early = [call.args[1]["messages"] for call in fakes["Client"].call_args_list]
-            self.assertEqual([len(call.args[1]) for call in fakes["gone"].call_args_list], [8 + len(early)] * 2)
+            self.assertEqual([len(call.args[1]) for call in fakes["gone"].call_args_list], [8 + len(early)])
+            self.assertEqual([len(call.args[1]) for call in fakes["no_open_sequences"].call_args_list],
+                             [1] * 9 if early else [8])
             return early, sorted(event for event in planned if event), planned.count(None)
         self.assertEqual(leave("FLT-004"), ([], [2] * 8, 0))
         self.assertEqual(leave("FLT-005"), ([7800], list(range(2, 10)), 4))
         self.rejects(leave, "FLT-005", cancelled=False)   # a stream that ended although its client was to leave
 
-    def interrupted(self, check, *, before=4, pause=2.0, failed=False, effect=1, held=0, last=0):
+    def interrupted(self, check, *, before=4, pause=2.0, failed=False, effect=1, held=0, last=0,
+                    early=False, status=0, target_tokens=1):
         """Run a check with a DEVICE_ERROR. Responses have 8 tokens, `before` of them when the fault comes, the next after `pause`
         seconds. The request of a client that leaves at the fault has `held` sequences and gets its last token `last` ns later."""
         clock, faults, applied, numbers, produced = Clock(), [], threading.Event(), itertools.count(), {}
@@ -809,8 +959,20 @@ class Operations(Judged):
             applied.set()
             return {"applied_ns": str(clock.now), "first_effect_ns": str(effect)}
 
-        def chat(body, verify=True, on_sent=None, on_event=None):
+        targets = []
+        def chat(body, verify=True, on_sent=None, on_event=None, interrupt=None):
             tag = f"r{next(numbers)}"
+            if interrupt:
+                targets.append(tag)
+                if early and len(targets) == 1:
+                    on_sent(begin)
+                    return wire.Response(status=200, body=body, tag=tag, body_sent_ns=begin, ended_ns=begin + MS,
+                                         events=["[DONE]"], expected={"completion_tokens": 1200})
+                left = threading.Event()
+                interrupt.close = left.set
+                on_sent(begin)
+                self.assertTrue(left.wait(10))
+                return wire.Response(status=status, body=body, tag=tag, cancelled=True, ended_ns=faults[-1])
             if on_sent is not None:
                 on_sent(begin)
             if on_event is not None:
@@ -823,28 +985,31 @@ class Operations(Judged):
             return wire.Response(status=500 if failed else 200, body=body, tag=tag, body_sent_ns=begin, event_ns=[begin, *times],
                                  expected={"completion_tokens": 8})
 
-        class Leaving:
-            tag, ended_ns = "left", 0
-
-            def __init__(self, ctx, body):
-                pass
-
-            def read(self):
-                pass
-
-            def leave(self):
-                self.ended_ns = clock.now
-        device = SimpleNamespace(inject=inject, stats=lambda: {"step_in_flight": 1},
+        device = SimpleNamespace(inject=inject, stats=lambda: {"step_in_flight": 1}, sequences={},
                                  rpc=lambda method, body: {"tag": [{"tag": tag, "seqs_open": held} for tag in body["tag"]]},
-                                 productions=lambda tags: {tag: [{"produced_ns": faults[0] + last}] for tag in tags})
+                                 productions=lambda tags: {tag: [{"produced_ns": faults[0] + last, "position": i}
+                                                                 for i in range(target_tokens)] for tag in tags})
         ctx = fake(devices=[device], rng=random.Random(1), chat=chat, body=lambda **k: k, prompt=lambda n, prefix="": n,
                    tokens=produced.__getitem__, verify=lambda response: wire.require(response.status == 200, "failed"),
                    empty=lambda: None)
-        with mock.patch.multiple(operations, time=clock, Client=Leaving, lasting=lambda ctx, prompt_tokens, **members: members,
+        with mock.patch.multiple(operations, time=clock, lasting=lambda ctx, prompt_tokens, **members: members,
                                  holding=lambda ctx, tokens, prompt_tokens, **members: members,
                                  accounts=mock.DEFAULT, reconcile=mock.DEFAULT) as fakes:
             check(ctx)
         return ctx, fakes["reconcile"]
+
+    def test_finished_stream_gets_counted_and_another_client_leaves(self):
+        for early in (False, True):
+            for status in (0, 200):
+                with self.subTest(early=early, status=status):
+                    _, reconcile = self.interrupted(operations.generations_go_on, early=early, status=status)
+                    (_, _, responses), options = reconcile.call_args
+                    self.assertEqual(len([r for r in responses if not r.cancelled]), 7 + int(early))
+                    self.assertEqual(len([r for r in responses if r.cancelled]), int(bool(status)))
+                    self.assertEqual(options["unseen"], int(not status))
+                    self.assertEqual(sum(r.events == ["[DONE]"] for r in responses), int(early))
+        with self.assertRaisesRegex(InfraError, "cancellation boundary"):
+            self.interrupted(operations.generations_go_on, target_tokens=1200)
 
     def test_device_error_during_a_prefill(self):
         self.interrupted(operations.prefill_fault, before=0)
@@ -917,7 +1082,7 @@ class Operations(Judged):
                          overloaded(status=500), overloaded(headers={}), wire.Response(error="reset")):
             self.rejects(follow, response)
 
-    def house(self, check, *, places=4, release=1, delay=100, seconds=3, worked=0):
+    def house(self, check, *, places=4, release=1, delay=100, header=None, seconds=3, worked=0):
         """Run an overload check with an in-flight limit of 4. The server serves `places` requests at a time, each for `seconds`,
         frees `release` places when a client leaves, refuses after `delay` ms and has `worked` tokens for each request."""
         clock, lock, numbers, held = Clock(), threading.Lock(), itertools.count(), 0
@@ -933,7 +1098,7 @@ class Operations(Judged):
         def chat(body, verify, on_sent=None):
             now, tag = clock.now, f"r{next(numbers)}"
             response = (wire.Response(status=200, tag=tag, body_sent_ns=now, ended_ns=now + seconds * SECOND) if admitted() else
-                        overloaded(tag=tag, body_sent_ns=now, header_ns=now + delay * MS, ended_ns=now + delay * MS))
+                        overloaded(tag=tag, body_sent_ns=now, header_ns=now + (header or delay) * MS, ended_ns=now + delay * MS))
             if on_sent is not None:
                 on_sent(now)
             return response
@@ -949,21 +1114,26 @@ class Operations(Judged):
                 nonlocal held
                 held -= release
                 self.ended_ns = clock.now
-        device = SimpleNamespace(rpc=lambda method, body: {"tag": [{"tag": tag, "seqs_open": 0} for tag in body["tag"]]},
+        device = SimpleNamespace(sequences={}, rpc=lambda method, body: {"tag": [{"tag": tag, "seqs_open": 0} for tag in body["tag"]]},
                                  productions=lambda tags: {tag: [{"produced_ns": clock.now - SECOND}] * worked for tag in tags})
+        def verify(response, *, productions):
+            wire.require(response.status == 200, "refused")
+            self.assertIn(response.tag, productions)
+            self.assertEqual(len(productions), 12)
         ctx = fake(params={**PARAMS["params"], "limits": {**PARAMS["params"]["limits"], "max_in_flight": 4}}, devices=[device],
-                   chat=chat, verify=lambda response, provenance: wire.require(response.status == 200, "refused"),
-                   empty=lambda: None)
+                   chat=chat, verify=verify, empty=lambda: None)
         with mock.patch.multiple(operations, time=clock, Client=Visitor, lasting=lambda ctx, prompt_tokens, **members: members,
                                  accounts=mock.DEFAULT, reconcile=mock.DEFAULT, recover=mock.DEFAULT) as fakes:
             check(ctx)
+            if check == operations.overload:
+                fakes["recover"].assert_called_once_with(ctx, ended_ns=clock.now + (seconds - 1) * SECOND)
         return fakes["reconcile"]
 
     def test_overload_and_abandoned_requests(self):
         for check in (operations.overload, operations.abandoned_places):
             with self.subTest(check=check.__name__):
                 self.house(check)
-                for wrong in (dict(places=3), dict(places=5), dict(delay=101), dict(worked=1)):
+                for wrong in (dict(places=3), dict(places=5), dict(delay=101), dict(header=80, delay=150), dict(worked=1)):
                     self.rejects(self.house, check, **wrong)
                 with self.assertRaises(InfraError):
                     self.house(check, seconds=1)   # the first response ended before the requests above the limit were sent
@@ -973,6 +1143,55 @@ class Operations(Judged):
             self.rejects(self.house, operations.abandoned_places, **wrong)
         with self.assertRaises(InfraError):
             self.house(operations.abandoned_places, worked=256)   # the generations ended before the clients left
+
+    def test_full_house_checks_every_tag_in_one_device_read(self):
+        def run(defect=None):
+            ctx = InferenceContext.__new__(InferenceContext)
+            ctx.depth, ctx.faults, ctx.notes = 2, [], {}
+            ctx.note = ctx.notes.__setitem__
+            ctx.params = dict(PARAMS["params"], limits={"max_in_flight": 2})
+            model, clock = "sim-7b-v1", Clock()
+            start = clock.now
+            expected = dict(prompt_tokens=5, completion_tokens=2, tokens=[7, 8], text="xy", finish_reason="length")
+            oracle = SimpleNamespace(expected=lambda *a, **k: (expected, ["x", "y"]), release_ids=lambda release: (1, 0))
+            ctx.validate = lambda *a: None
+            def evidence(tags):
+                def tokens():
+                    return [dict(position=4+i, token=7+i, produced_ns=start+(1+i)*MS, model_release=1, lora_release=0)
+                            for i in range(2)]
+                data = {tag: tokens() if tag in ("a", "b") else [] for tag in tags}
+                if defect and "a" in data:
+                    if defect == "misplaced":
+                        data["b"].append(data["a"].pop())
+                    else:
+                        data["a"][0].update(defect)
+                return data
+            device = SimpleNamespace(productions=mock.Mock(side_effect=evidence))
+            ctx._get_cluster = lambda: SimpleNamespace(devices=[device], oracle=oracle)
+            ids = itertools.count()
+            def chat(body, verify, on_sent=None):
+                if not on_sent:
+                    return overloaded(tag=str(next(ids)), body_sent_ns=clock.now, ended_ns=clock.now+100*MS)
+                on_sent(start)
+                msg = {"role": "assistant", "content": "xy"}
+                doc = {"model": model, "object": "chat.completion", "choices": [
+                    {"index": 0, "message": msg, "finish_reason": "length"}],
+                    "usage": {"prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7}}
+                events = [{"model": model, "object": "chat.completion.chunk", "id": "1", "created": 1,
+                           "choices": [{"index": 0, "delta": delta, "finish_reason": "length" if not delta else None}]}
+                          for delta in ({"role": "assistant"}, {"content": "x"}, {"content": "y"}, {})]
+                return wire.Response(status=200, sent_ns=start, body_sent_ns=start, ended_ns=start+3*SECOND,
+                                     tag="a" if body["stream"] else "b", body=body, events=events+["[DONE]"],
+                                     event_ns=[start, start+MS, start+2*MS], raw=json.dumps(doc).encode(),
+                                     headers={"content-type": "application/json"})
+            ctx.chat = chat
+            with mock.patch.object(operations, "time", clock):
+                operations.full_house(ctx, [ctx.body(stream=True), ctx.body(stream=False)])
+            device.productions.assert_called_once()
+        run()
+        for defect in ("misplaced", {"token": 8}, {"position": 3}, {"model_release": 2}):
+            self.rejects(run, defect)
+        self.rejects(run, {"produced_ns": Clock().now + MS + 1})
 
     def test_malformed_and_stuck_clients(self):
         for answer, accepted in ((b"HTTP/1.1 400 Bad Request\r\n", True), (b"HTTP/1.1 200 OK\r\n", False), (b"", False)):

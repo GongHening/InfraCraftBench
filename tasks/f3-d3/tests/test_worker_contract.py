@@ -130,6 +130,18 @@ class LoaderTests(unittest.TestCase):
                   for r in range(2)]
         return SimpleNamespace(attempts=dict(enumerate(actors)), lock=threading.Lock(), probe_hash="probe")
 
+    def test_loader_mount_uses_the_second_public_entrypoint_digest_only_in_isolation(self):
+        task = HERE.parent / "environment/app/task"
+        manifest = json.loads((task / "immutable.json").read_text())["files"]
+        staged = loader.probe_workload(self.canonical, self.root / "probe")
+        self.assertNotEqual(loader.digest(staged / "train.py"), loader.digest(self.canonical / "train.py"))
+        for relative, expected in manifest.items():
+            name = Path(relative).name
+            self.assertEqual(loader.digest(task.parent / relative), expected)
+            self.assertEqual(loader.digest(self.canonical / name), expected)
+            selected = "codebase/workload/loader_probe.py" if name == "train.py" else relative
+            self.assertEqual(loader.digest(staged / name), manifest[selected])
+
     def test_submit_does_not_depend_on_worker_payload_or_status_method(self):
         # This controller accepts the public submit call only. There is no
         # evaluator-accessible worker POST /status or custom launch protocol.

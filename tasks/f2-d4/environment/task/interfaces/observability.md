@@ -151,9 +151,9 @@ Served by the `admin` service (`admin.yaml`):
 - `GET /readyz` returns 200 or 503 at every address of the `admin` service, as `admin.yaml` specifies. The server is
   **ready** while, for at least the preceding 15000 ms, the model sim-7b-v1 has been loaded on every
   device, every node has been up, no device has been faulted and no server process has been killed, paused or told
-  to shut down, and while the server is not shutting down; then `/readyz` returns 200 (REQ-F2-DEP-001). A device is faulted from a DEVICE_ERROR
-  until the server's Reset and LoadModel calls on it have returned; a SLOW fault does not make a device faulted
-  (`spec.md` Section 3). `/readyz` does not return 200 while the model is loaded on no device, which includes the time
+  to shut down, and while the server is not shutting down; then `/readyz` returns 200 (REQ-F2-DEP-001).
+  `spec.md` Section 3 defines when a device is faulted, including recovery when Reset preserves the model.
+  `/readyz` does not return 200 while the model is loaded on no device, which includes the time
   until the first LoadModel call of `interfaces/simaccel.md` Section 7.2 has returned, even if the device sockets
   already accept connections (REQ-F2-DEP-001). In every other state, which includes a replica that is down, being
   restarted, recovering from a DEVICE_ERROR, or back for less than 15000 ms, either status is allowed.

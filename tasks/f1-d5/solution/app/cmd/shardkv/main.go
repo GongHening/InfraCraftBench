@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"kvref/internal/proto"
+	"kvref/internal/raftlog"
+	"kvref/internal/replica"
 	"kvref/internal/server"
 )
 
@@ -90,11 +92,32 @@ func (s *Service) serve(ctx context.Context) error {
 	if err := os.MkdirAll(s.dir, 0755); err != nil {
 		return err
 	}
+	clock, err := replica.OpenClock(s.dir)
+	if err != nil {
+		var damaged *raftlog.CorruptionError
+		if errors.As(err, &damaged) {
+			s.log.Event("error", "corruption_detected", damaged.Why, "file", damaged.File, "offset", damaged.Offset)
+			os.Exit(3)
+		}
+		return err
+	}
+	s.clock = clock
 	peer, err := net.Listen("tcp", net.JoinHostPort(s.bind, "8050"))
 	if err != nil {
 		return err
 	}
 	defer peer.Close()
+	raftListener, err := net.Listen("tcp", net.JoinHostPort(s.bind, "11000"))
+	if err != nil {
+		return err
+	}
+	defer raftListener.Close()
+	go replica.ServeGroups(raftListener, func(id string) *replica.Node {
+		if g := s.local(id); g != nil {
+			return g.node
+		}
+		return nil
+	})
 	rpcServer := rpc.NewServer()
 	if err := rpcServer.RegisterName("Storage", &Internal{s}); err != nil {
 		return err
@@ -229,6 +252,8 @@ func (s *Service) shutdown(admin *http.Server, refreshDone, hotDone <-chan struc
 	}
 }
 
+const drainReadIdle = 250 * time.Millisecond
+
 func (s *Service) drainClients() {
 	// Accept may have returned just before Close. Let the listener register
 	// that connection before setting deadlines and waiting for workers.
@@ -240,9 +265,10 @@ func (s *Service) drainClients() {
 			f(conn)
 		}
 	}
-	// Requests that arrived before the signal are still answered: reading ends
-	// shortly, and serveKVP writes the pending responses before it closes.
-	each(func(conn net.Conn) { conn.SetReadDeadline(time.Now().Add(250 * time.Millisecond)) })
+	// Wake blocked readers. Active connections refresh the idle deadline as
+	// they consume queued frames, subject to the shared drain limit below.
+	s.draining.Store(true)
+	each(func(conn net.Conn) { conn.SetReadDeadline(time.Now().Add(drainReadIdle)) })
 	drained := make(chan struct{})
 	go func() {
 		s.kvWG.Wait()

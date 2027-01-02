@@ -1,9 +1,11 @@
 """Launch and observe one Juniper case on a private single-host network."""
+import codecs
 import concurrent.futures
 import contextlib
 import json
 import os
 from pathlib import Path
+import select
 import shlex
 import shutil
 import signal
@@ -102,7 +104,7 @@ class AuditReceiver:
                                   env={k:env[k] for k in ENV_KEYS},job_file=json.loads((root/env["IDTRAIN_JOB_SPEC"].lstrip("/")).read_text()),
                                   work_sha256=self.script, rendezvous=env.get("IDTRAIN_RENDEZVOUS"))
                 with self.cv:
-                    self.peers[pid] = start
+                    self.peers[pid, start] = os.pidfd_open(pid)
                 with client.makefile("rb") as stream:
                     for seq,line in enumerate(stream):
                         record = json.loads(line)
@@ -120,12 +122,26 @@ class AuditReceiver:
                 self.rejected.append(str(error))
                 self.trace.record(op="reject",reason=str(error))
 
+    def exits(self):
+        """Sample the kernel's exit state for every authenticated training process without waiting."""
+        with self.cv:
+            poller = select.poll()
+            for fd in self.peers.values():
+                poller.register(fd, select.POLLIN)
+            dead = {fd for fd, events in poller.poll(0) if events & select.POLLIN}
+            return [{"pid": pid, "start_ticks": start, "exited": fd in dead}
+                    for (pid, start), fd in self.peers.items()]
+
     def close(self):
         self.alive = False
         self.sock.close()
         self.thread.join(2)
         for t in self.clients:
             t.join(3)
+        with self.cv:
+            for fd in self.peers.values():
+                os.close(fd)
+            self.peers.clear()
 
 
 
@@ -343,6 +359,47 @@ class Cluster:
             time.sleep(.1)
         raise TimeoutError(f"no step on all four ranks in {seconds} seconds")
 
+    def job_reply(self, response):
+        """Sample when the top-level state arrives, even in a streamed response."""
+        body = bytearray()
+        utf8 = codecs.getincrementaldecoder("utf-8-sig")()
+        decode = json.JSONDecoder().raw_decode
+        pending = ""
+        while block := response.read1(65536):
+            received = time.monotonic_ns()
+            body.extend(block)
+            pending = (pending + utf8.decode(block)).lstrip()
+            # Consume complete members only. Events can contain their own
+            # state fields, and the wire can split a key or an escaped string.
+            while pending.startswith(("{", ",")):
+                field = pending[1:].lstrip()
+                try:
+                    key, index = decode(field)
+                    suffix = field[index:].lstrip()
+                    if not suffix.startswith(":"):
+                        break
+                    field = suffix[1:].lstrip()
+                    value, index = decode(field)
+                except json.JSONDecodeError:
+                    break
+                if key == "state" and isinstance(value, str):
+                    if value == "COMPLETED":
+                        probe = {"response_ns": received}
+                        try:
+                            probe["peers"] = self.audit.exits()
+                            probe["local"] = sha(self.shared / "ckpt" / self.job / "final.safetensors")
+                        except OSError as error:
+                            probe["error"] = repr(error)
+                        self.completion = probe
+                    # Still validate the entire response before accepting the job.
+                    body.extend(response.read())
+                    return json.loads(body)
+                suffix = field[index:].lstrip()
+                if not suffix.startswith((",", "}")):
+                    break
+                pending = suffix
+        return json.loads(body)
+
     def call(self, endpoint, body=None, role="controller"):
         addr = self.addresses[role]
         port = {"controller": 8080, "io": 9100}.get(role, 8081)
@@ -355,7 +412,11 @@ class Cluster:
         except urllib.error.HTTPError as error:
             response = error
         with response:
-            result = response.status, json.load(response)
+            if (response.status == 200 and role == "controller" and self.job
+                    and endpoint == f"/api/v1/jobs/{self.job}" and not hasattr(self, "completion")):
+                result = response.status, self.job_reply(response)
+            else:
+                result = response.status, json.load(response)
         self.trace.record(op="http", role=role, endpoint=endpoint, body=body, status=result[0], reply=result[1],
                           started_ns=started)
         return result

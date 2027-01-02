@@ -41,7 +41,7 @@
     ],
     "gate": true,
     "description": "Seeded jitter and Retry-After waits",
-    "procedure": "Run both real framed SDK binaries against scripted HTTP failures with priming calls and seeded jitter; measure server arrival and response-end times.",
+    "procedure": "Prime each SDK client for three separate calls that retry. Measure each seeded draw across calls with the base or the cap limiting jitter, including an initial Retry-After floor on the capped client.",
     "expected": "Honor the seeded wait floor and Retry-After. No retry when the wait would exhaust the operation. Measure actual wait and deadline response. The deadline reply comes within the total timeout plus 1 s of scheduling margin.",
     "seeds": [
       82021
@@ -128,7 +128,7 @@
     ],
     "gate": true,
     "description": "All-layer retry count and overload rejection",
-    "procedure": "Reconstruct SDK/backend attempt DAG; add native OpenSeq repeats under evaluator-assigned backend tags; inspect certainty of every preceding edge.",
+    "procedure": "Reconstruct SDK, backend and native attempts under evaluator-assigned tags, including the short calls in both one-way isolation rounds. Check the preceding outcome of each retry and the identity and cursor of a stream reconnect.",
     "expected": "At most one definite retry across all layers. Continuing a broken stream is no retry, if every event arrives once and only one device samples at a time. The retry budget of each client holds under load; 250 ms at the old end of its window allow for the time stamps. At least 20 definite overload replies with legal hints. Measure maximum rejection latency. Every SDK send has the body of its call, and no captured request or device sequence lacks a logical call.",
     "seeds": [
       82021
@@ -163,7 +163,7 @@
     "gate": true,
     "description": "Actual deadlines and post-deadline device waste",
     "procedure": "Join all independently assigned backend tags and daemon sequence/token logs to original logical deadlines, including timed out/cancelled calls.",
-    "expected": "Preserve one logical deadline. No device sample later than 1000 ms after it, and all sequences closed. At least 100 expired in-flight probes and 1000 samples. Compare late fractions and closure lag. Every SDK call returns within its total timeout plus 5 s of scheduling margin.",
+    "expected": "Preserve one logical deadline. No device sample later than 1000 ms after it, and all sequences closed. At least 100 distinct in-flight backlog probes time out and together produce at least 1000 samples. Compare late fractions and closure lag. Every SDK call returns within its total timeout plus 5 s of scheduling margin.",
     "seeds": [
       82021
     ],
@@ -180,7 +180,7 @@
     "gate": true,
     "description": "Two-window useful-throughput recovery",
     "procedure": "Recompute useful completion times from SDK outputs, raw SSE and salted oracle; search all event-boundary recovery candidates from T0 through T0+60 s.",
-    "expected": "Check output and arrival coverage. At least 10.8 useful completions/s in the healthy baseline and, at the best time after the trigger, in both recovery windows. Compare baseline success, the three rates and the elapsed observation.",
+    "expected": "Check output and an observed first HTTP send for every scheduled incident call. At least 10.8 useful completions/s in the healthy baseline and, at the best time after the trigger, in both recovery windows. Compare baseline success, the three rates and the elapsed observation.",
     "seeds": [
       82021
     ],
@@ -197,7 +197,7 @@
     ],
     "gate": true,
     "description": "Useful accepted work, rejection latency and traffic classes",
-    "procedure": "Derive admission from device OpenSeq and HTTP token output, compute per-class useful completions and all rejection latencies during trigger.",
+    "procedure": "Derive admissions from device OpenSeq and HTTP responses. Compute per-class useful completions and time each definite refusal from the last request to its response.",
     "expected": "At least 100 admissions and a useful call scheduled and completed in the burst per class, and at least 10.8 useful calls/s of both classes. Compare useful fraction, class rates, first-token and token gap p99, and rejection p99 when observed. In class-admission, correct output and a useful call per class.",
     "seeds": [
       82021
@@ -216,7 +216,7 @@
     "gate": true,
     "description": "Independent billing-unit and aggregate ledger",
     "procedure": "Group observed requests by tenant/key, bound settled units from raw HTTP events and device samples; compare stopped-volume export rows and raw usage API before/after SIGKILL.",
-    "expected": ">=1000 nonzero units, >=100 replay groups, >=20 partial streams, >=20 fault-near calls; no duplicate unit row/charge; exact stable totals and F2 ambiguity bounds. The model of a unit is its release, also for calls with the alias. Billing runs again within 15 s of each SIGKILL, unconfirmed usage is sent again unchanged, and each usage report repeats its period and grouping.",
+    "expected": ">=1000 nonzero units, >=100 replay groups, >=20 partial streams, >=20 fault-near calls; no duplicate unit row/charge; exact stable totals and F2 ambiguity bounds. The model of a unit is its release, also for calls with the alias. Billing runs again within 15 s of each SIGKILL. Every unconfirmed write is resent unchanged within 15 s. Each usage report matches its period, grouping and corresponding ledger snapshot.",
     "seeds": [
       82021
     ],
@@ -250,7 +250,7 @@
     "gate": true,
     "description": "Usage and answers of completed units across an outage of billing",
     "procedure": "Refuse every request from the gateway to billing while 24 calls complete. Kill the gateway twice, starting 5.5 s after the last completion, let billing return 16 s after it, and then repeat every call.",
-    "expected": "Every call succeeds during the outage. Every repeated call returns the same answer without device work. Exactly one full charge per unit, dated by its admission, before and after a billing restart. The gateway runs again within 15 s of each SIGKILL.",
+    "expected": "Every call succeeds during the outage. The next identical send follows each unconfirmed usage write within 15 s across restarts. Every repeated call returns the same answer without device work. Exactly one full charge per unit, dated by its admission, before and after a billing restart. The gateway runs again within 15 s of each SIGKILL.",
     "seeds": [
       82021
     ],
@@ -303,7 +303,7 @@
     "gate": true,
     "description": "Engine/gateway/sole-v2 stream continuation",
     "procedure": "Use separate real SIGKILL subtrials, raw SDK frames, all SSE events/cursors, daemon release/sample records and completed unit ledger.",
-    "expected": "At least 20 streams per failure kind and 10 per SDK, no lost or duplicate output, v2 stays on v2. Measure first new token and duration. One usage event and one [DONE] per logical stream. The killed service runs again within 15 s.",
+    "expected": "At least 20 streams per failure kind and 10 per SDK, no lost or duplicate output, v2 stays on v2. Measure first new token and duration. Sampling never overlaps across executions of one call. The stream ID and release survive reconnects. Each stream ends with one finish, one usage and one [DONE] in that order. The killed service runs again within 15 s.",
     "seeds": [
       82021
     ],

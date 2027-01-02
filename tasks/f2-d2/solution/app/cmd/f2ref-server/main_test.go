@@ -867,8 +867,10 @@ func TestRealSigtermDuringLoad(t *testing.T) {
 // SIGTERM in the window between the registration and the start of run (the start-up of the real server: parameters, tokenizer,
 // listeners): it waits in the channel and the process still exits with 0.
 func TestRealSigtermBeforeStartup(t *testing.T) {
-	llm, adm := freeAddr(t), freeAddr(t)
-	h := startHelper(t, llm, adm, "F2REF_HELPER_PAUSE=500ms")
+	// No client dials the helper. Let the kernel allocate both ports after its pause,
+	// since a port selected earlier can be reused. Two loopback spellings keep
+	// the API and admin on separate listeners without requiring DNS or IPv6.
+	h := startHelper(t, "127.0.0.1:0", "[::ffff:127.0.0.1]:0", "F2REF_HELPER_PAUSE=500ms")
 	h.waitLine(t, "signals registered", 10*time.Second)
 	h.cmd.Process.Signal(syscall.SIGTERM)
 	code, sig := h.exit(t, 15*time.Second)

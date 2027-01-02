@@ -124,6 +124,8 @@ def build(source, runtime, output, docker, image, run_id, requirements):
 
 
 def main():
+    # Keep the supervisor's private input out of build and client subprocess environments.
+    pair_seed = os.environ.pop("ICB_PAIR_SEED", None)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
@@ -181,7 +183,7 @@ def main():
                              detail=build_result)
             if built:
                 from trial import evaluate
-                evaluate(args, grading, source, digest, image, run_id, result)
+                evaluate(args, grading, source, digest, image, run_id, result, pair_seed)
         if source is None or not built:
             for row in result["checks"][1:]:
                 row["detail"] = "not observed: there is no build to run"

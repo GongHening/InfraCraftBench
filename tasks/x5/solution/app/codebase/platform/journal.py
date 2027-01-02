@@ -32,6 +32,7 @@ class Journal:
     def __init__(self, path):
         directory = Path(path)
         directory.mkdir(parents=True, exist_ok=True)
+        self.directory = directory
         self.blobs = directory / "blobs"
         self.blobs.mkdir(exist_ok=True)
         for unfinished in self.blobs.glob(".incoming-*"):    # left by a killed predecessor

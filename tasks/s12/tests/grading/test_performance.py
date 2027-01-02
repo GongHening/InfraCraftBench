@@ -123,7 +123,7 @@ class Routing(unittest.TestCase):
         return slow_device(SimpleNamespace(
             faults_of=lambda kind: [{"target": "d2", "started_ms": begin, "ended_ms": end}], sequences=sequences,
             tags=sequences, phase=lambda phase: [{"id": "served"}], success=lambda call: True,
-            hasty_refusal=lambda call, wait: False))["slow_max_share"]
+            capacity_error=lambda call, wait: None))["slow_max_share"]
 
     def test_a_slow_device_gets_few_new_sequences(self):
         self.assertEqual(self.slow_share(20, 3, 0, 1), 0.2)

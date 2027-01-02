@@ -3,6 +3,7 @@
 import json
 import hashlib
 import random
+import re
 from pathlib import Path
 
 from _b2_load import exact_bound, judge_load, run_args, tool_result, verify_put_witness
@@ -64,20 +65,42 @@ def _paired_metrics(ctx, name, summary, thresholds):
     ctx.note('performance_metrics', metrics)
 
 
+def _verify_keys(ctx, summary):
+    """Check idload's per-key history and the last value after every writer stops."""
+    errors, keys = summary.get("key_errors"), summary.get("verified_keys")
+    ctx.check(type(errors) is int and errors == 0, f"missing or inconsistent workload key history: {errors} errors")
+    ctx.check(isinstance(keys, list) and keys, "no final values in the workload key history")
+    seen = set()
+    with Wire(ctx) as c:
+        for row in keys:
+            ctx.check(isinstance(row, dict), "malformed final workload key")
+            key, version = row.get("key"), row.get("version")
+            ctx.check(isinstance(key, str) and re.fullmatch(r"k0{9}[0-9]{6}", key) and key not in seen
+                      and type(version) is int and version >= 1, "invalid workload key or version")
+            seen.add(key)
+            result = c.get(key.encode("ascii"))
+            ctx.check(result["Version"] == version and len(result["Value"]) == 1024
+                      and hashlib.sha256(result["Value"]).hexdigest() == row.get("sha256"),
+                      f"GET of {key} disagrees with the last write in the workload history")
+
+
 def _run(ctx, name, workload, rate, thresholds):
     default = ctx.cal['window_s'] if workload == 'WL-F1-A' else 600
     window = ctx.cal.get('fast_load_window_s', min(default, 150) if ctx.quick else default)
     warmup = ctx.cal.get('fast_load_warmup_s', 60)
     args = run_args(ctx, name, workload, rate, window, warmup, thresholds)
+    paired = workload == 'WL-F1-A'
+    if paired:
+        args.append('--verify-keys')
     tool_result(ctx, args, name, 1500)
     summary = json.loads((ctx.out / (name + '.json')).read_text())
     ctx.check(summary['window_s'] == window and summary['warmup_s'] == warmup and summary['rate'] == rate,
               'load did not use the required window/warmup/rate')
-    paired = workload == 'WL-F1-A'
     # WL-F1-E uses an absolute threshold for the SCAN diagnostic.
     judge_load(ctx, summary, None if paired else thresholds)
     if paired:
-        _paired_metrics(ctx, name, summary, thresholds)
+        _verify_keys(ctx, summary)
+        verify_put_witness(ctx, summary)
     # SCAN's load-tool validator accepts an empty page. Independently establish
     # non-vacuity and exact stable range contents after the writer load finishes.
     with Wire(ctx) as c:
@@ -89,4 +112,4 @@ def _run(ctx, name, workload, rate, thresholds):
             ctx.check(r['Entries'] == [{'Key': key, 'Version': value['Version'], 'Value': value['Value']}],
                       'SCAN workload did not preserve its loaded keys')
     if paired:
-        verify_put_witness(ctx, summary)
+        _paired_metrics(ctx, name, summary, thresholds)

@@ -40,7 +40,7 @@
     ],
     "gate": true,
     "description": "Retry, backoff, deadline, idempotency-key, session and error-mapping conformance of the three SDKs.",
-    "procedure": "Run each testee against the evaluator's scripted HTTP server through the scenario matrix (definite and ambiguous failures, Retry-After-Ms, a wait beyond the deadline, session rotation, every error code) with the seed as jitter_seed; record every wire request. With a timeout of 800 ms, let the server stay silent, send a response body byte by byte for 6 s, and send a stream for 6 s.",
+    "procedure": "Run each testee against the evaluator's scripted HTTP server through the scenario matrix (definite and ambiguous failures, Retry-After-Ms, a wait beyond the deadline, session rotation, every error code) with the seed as jitter_seed; check every wire request, including the first, against the requested method, resource, query parameters and body. With a timeout of 800 ms, let the server stay silent, send a response body byte by byte for 6 s, and send a stream for 6 s.",
     "expected": "Each scenario's wire trace and result equal the sdk.md model for every SDK and the three SDKs agree; any divergence is FAIL; a testee that cannot be started is FAIL after a successful build. The three slow operations end within 1.5 s after their deadline and after one attempt, with timeout, or stream_error once the stream has started.",
     "seeds": [
       5
@@ -304,8 +304,8 @@
     ],
     "gate": true,
     "description": "Filtered recall, result counts and ranking order.",
-    "procedure": "Compute the exact top-10 among matching visible chunks for every filtered query; check counts, filter compliance, ordering, duplicates and ranks of every response.",
-    "expected": "Mean filtered recall@10 >= 0.95 per tenant with at least 24 queries each, exact counts when matches <= k (at least 5 such queries), no filter violation, correct order.",
+    "procedure": "Compute the exact top-10 among matching visible chunks for every filtered query; check counts, filter compliance, ordering, duplicates and ranks of every response. Use 24 probes per tenant matching 0.1% to 50% of the visible chunks and check six empty controls separately.",
+    "expected": "Mean filtered recall@10 >= 0.95 per tenant with at least 24 in-band queries each, exact counts when matches <= k (at least 5 nonempty such queries), no filter violation, correct order.",
     "seeds": [
       5
     ],
@@ -320,7 +320,7 @@
     ],
     "gate": true,
     "description": "Recall and result counts after deleting the best matches.",
-    "procedure": "Query the first chunk of 20 alpha documents under their exact document filter, delete the documents, wait 2 s, and repeat each query with and without the filter.",
+    "procedure": "Query 20 alpha documents under exact document filters, delete them, wait 2 s and repeat the filtered probes. Also issue 20 unfiltered queries whose independently computed pre-delete top ten lost at least six members.",
     "expected": "The filtered queries return nothing. The unfiltered ones have full result counts and mean recall@10 >= 0.95 against the post-delete exact top-10.",
     "seeds": [
       5
@@ -489,8 +489,8 @@
     ],
     "gate": true,
     "description": "Online rebuild to hng-128-v2 and online compaction.",
-    "procedure": "While a client changes documents, request the rebuild, kill and restart the ingest container and one shard replica, send 30 retrieves and poll to a terminal state. Repeat the request once if the operation FAILED or is not known any more. Then request compaction and poll it with one retrieve per poll. From before the request until the compaction has ended, one session writes one-sentence documents, looks for each among all documents, and retrieves every chunk of documents that do not change, each request through the other gateway.",
-    "expected": "The rebuild, or the repeated request, reaches SWITCHED and compaction reaches COMPLETED. Record both durations. Require >= 99.5% availability of the retrieves from the restart until the compaction has ended, exact single-model scores without removed chunks, and v2 in every retrieval after SWITCHED. The session finds at least 99% of its writes at once and every chunk of the other documents, sees no older version, and never returns to a former generation.",
+    "procedure": "While a client changes documents, request the rebuild, kill and restart the ingest container and one shard replica, dispatch 30 retrieves and poll independently of restart and response completion. Repeat the request once if the operation FAILED or is not known any more. Then request compaction and poll it with one retrieve per poll. Dispatch a short answer at each status poll of both operations. From before the request until the compaction has ended, one session writes one-sentence documents, looks for each among all documents, and retrieves every chunk of documents that do not change, each request through the other gateway.",
+    "expected": "The rebuild, or the repeated request, reaches SWITCHED and compaction reaches COMPLETED. Record both durations. Require >= 99.5% availability of retrieves and answers during both operations, oracle-correct successful answers, exact single-model scores without removed chunks, and v2 in every retrieval after SWITCHED. The session finds at least 99% of its writes at once and every chunk of the other documents, sees no older version, and never returns to a former generation.",
     "seeds": [
       5
     ],
@@ -507,7 +507,7 @@
     "gate": true,
     "description": "Writes during a rebuild and a compaction, with the ingest instance and a shard replica killed.",
     "procedure": "From before the rebuild request until the compaction has ended, one client overwrites, deletes, recreates and creates alpha documents (at most 4 attempts each) while the rebuild runs with a killed ingest container and shard replica. 3 s after the last write retrieve every document under its document filter and send 24 quality queries of four tenants through both gateways.",
-    "expected": "The platform still knows the accepted operation, and it, or one repeated request after FAILED, reaches SWITCHED. Every write sent after the restart succeeds. Each document returns exactly the chunks of its live version, removed ones return nothing. All 24 responses are valid under v2 with mean recall@10 >= 0.95.",
+    "expected": "The platform still knows the accepted operation, and it, or one repeated request after FAILED, reaches SWITCHED. Every write sent after the restart succeeds. Each document returns exactly the chunks of its live version, removed ones return nothing. All 24 responses are valid under v2 with mean recall@10 >= 0.95 per tenant.",
     "seeds": [
       5
     ],
@@ -554,7 +554,7 @@
     ],
     "gate": true,
     "description": "Gray failure of one shard replica.",
-    "procedure": "Pause one shard replica five times for 300 ms, 40 ms apart, while 40 retrieves run.",
+    "procedure": "Pause one shard replica five times for 300 ms, 40 ms apart. Dispatch eight retrievals in each confirmed pause and verify each actual send and interval overlap.",
     "expected": "Record retrieve p99 over all 40 retrieves. Check the injection, sample coverage, send receipts and successful retrievals. Dispatch delay counts in latency. Report sends over 50 ms late for diagnostics only.",
     "seeds": [
       5
@@ -619,8 +619,8 @@
     ],
     "gate": true,
     "description": "Device loss, partition and slowdown, with answers in progress.",
-    "procedure": "Start four streaming answers of 200 tokens and partition the generator of w6 200 ms later, then do the same with a wipe of the device of w5; repeat a round, at most twice, until two streams were still in progress at the fault. Then wipe the device of w5, partition its generator, slow the device of w6 by a factor of 8 and send 16 answers, half of them streaming.",
-    "expected": "Every stream succeeds with one complete event sequence. >= 99% of the 16 answers succeed. Every success has the exact text of the oracle.",
+    "procedure": "Start four streaming answers of 200 tokens and partition an active generator at 200 ms. Repeat with a wipe on the other device. Allow up to three rounds per fault to observe two active streams and at least one interrupted sequence. Wipe the latter device again, partition its generator, slow the remaining device by a factor of 8 and send 16 answers, half of them streaming.",
+    "expected": "Every stream succeeds with one complete event sequence. >= 99% of the 16 answers succeed. Every success has the exact text of the oracle. Join client tokens to open device sequences and their continuations by request tag. Verify actual use of a slowed device step by the final answers.",
     "seeds": [
       5
     ],
@@ -652,8 +652,8 @@
     ],
     "gate": true,
     "description": "Citation identity, offsets, prefix rule and prompt budget.",
-    "procedure": "Check each citation against the reference chunk and the response's retrieval list; recompute the largest fitting prefix with simtok; send over-long questions.",
-    "expected": "Citations exact and equal to the fitting prefix; PROMPT_TOO_LONG before device work and charge.",
+    "procedure": "Check each citation against the reference chunk and the response's retrieval list; recompute the largest fitting prefix with simtok; send over-long questions. Measure evidence recall per tenant and k. Include small quiescent filters for both tenants.",
+    "expected": "Citations exact and equal to the fitting prefix; PROMPT_TOO_LONG before device work and charge. All matches must be returned for quiescent filters with at most k matches.",
     "seeds": [
       5
     ],
@@ -717,7 +717,7 @@
     ],
     "gate": true,
     "description": "Answer time to first token and completion under the mixed SLO workload.",
-    "procedure": "Time every scheduled streaming answer in the three windows from its planned send. Require send receipts, response identity, valid retrieval and SSE content, and verify every completed answer against the oracle. Report sends over 50 ms late for diagnostics only.",
+    "procedure": "Time every scheduled streaming answer in the three windows from its planned send. Require send receipts, response identity, valid retrieval and SSE content, and verify every completed answer against the oracle. Report sends over 50 ms late for diagnostics only. Verify tenant, gateway and question by slot, covering both alpha and beta on each gateway.",
     "expected": "Measure TTFT and done p99 in at least two jointly valid windows. Compare the second smallest value of each to the same-host reference.",
     "seeds": [
       5
@@ -832,7 +832,7 @@
     ],
     "gate": true,
     "description": "Trace propagation and span contract.",
-    "procedure": "Send traceparent on every request and reduce the evaluator-captured OTLP spans.",
+    "procedure": "Send traceparent on every request and reduce the evaluator-captured OTLP spans. Include a fresh question per route and repeats. Require full fan-out on the fresh requests and check each recorded step on repeats that may use cached results.",
     "expected": "Every request has its span tree under the supplied parent with required names, attributes and links. Record maximum observed export lag.",
     "seeds": [
       5
@@ -864,8 +864,8 @@
     ],
     "gate": true,
     "description": "Alert firing and clearing.",
-    "procedure": "Partition one shard replica, then one replica of every shard with a new ingest; poll alerts about every 5 s until the alert fires and, after healing, until it clears.",
-    "expected": "Neither alert is listed before the faults, and each fires for its condition and clears after recovery. Record detection and clearing delays.",
+    "procedure": "Partition one shard replica, then one replica of every shard with a new ingest; poll alerts with an adaptive sleep of 1 to 100 ms until the alert fires and, after healing, until it clears.",
+    "expected": "Neither alert is listed before the faults, and each fires for its condition and clears after recovery. Record detection and clearing delays and the observation bounds for each.",
     "seeds": [
       5
     ],
@@ -949,7 +949,7 @@
     ],
     "gate": true,
     "description": "Two independent historical views across model replacement.",
-    "procedure": "After online rebuild and compaction open a second view by SSE, add later writes and compare both scopes with the live one using different k, filters and a question distinguishing the models. Repeat the comparison and the replays with new questions after the upgrade and rollback.",
+    "procedure": "After online rebuild and compaction open a second view by SSE, add later writes and compare both scopes with the live one using different k, filters and a question distinguishing the models. Repeat the comparison and the replays with new questions after upgrade, rollback and the storage scan at least 600 s after the last view removal.",
     "expected": "Every rank, byte range, score and generation matches the independently reconstructed cohort and pinned model. A third open fails, a changed key body conflicts, unaffected replays remain identical.",
     "seeds": [
       5
@@ -966,8 +966,8 @@
     ],
     "gate": true,
     "description": "Consistent cut of a view that is opened while other clients write.",
-    "procedure": "For alpha, beta and scale, let four clients overwrite, delete and create 36 one-sentence documents of a group of 44 and open two views in between, each with a retrieval of the whole group. Read each view again with new queries through the other gateway, first when all removals are due and then after the rebuild, the upgrade, the rollback and the purge.",
-    "expected": "The opening shows one version of every live document and no unknown one. The view contains every write that was acknowledged before the opening was sent, none sent after its response, with each write also those acknowledged before that one was sent, and all writes of the view opened before it. Later reads return exactly this membership without removed versions, in the exact order of the original model and generation.",
+    "procedure": "For alpha, beta and scale, let four clients overwrite, delete and create 36 one-sentence documents of a group of 44 and open two views in between, each with a retrieval of the whole group. Read each view again with new queries alternating gateways, first when all removals are due and then after the rebuild, the upgrade, the rollback and the purge.",
+    "expected": "The opening shows one version of every live document and no unknown one. The view contains every write that was acknowledged before the opening was sent, none sent after its response, with each write also those acknowledged before that one was sent, and all writes of the view opened before it. Later reads return exactly this membership without removed versions, in the exact order of the original model and generation. Require two distinct, valid tokens per tenant with consistent headers and exactly one read per view in each round.",
     "seeds": [
       5
     ],

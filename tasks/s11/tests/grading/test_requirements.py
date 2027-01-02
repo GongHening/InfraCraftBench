@@ -84,6 +84,24 @@ class Sampling(unittest.TestCase):
             self.check(({"temperature": 0.9}, "0", "0"), ({"temperature": 0.9}, "0"))
 
 
+class DuplicateCase(unittest.TestCase):
+    def check(self, sent, status, closed):
+        primary = dict(id="a", case="duplicate-id", phase="ex-coloc", body={}, sent_ms=1, ended_ms=25)
+        duplicate = dict(primary, kind="existing-dup", request_id="a", id="a#dup", sent_ms=sent,
+                         status=status, response_headers={"retry-after": "1", "x-fennel-definite": "true"})
+        parsed = SimpleNamespace(error={"type": "conflict_error", "code": "request_in_progress"})
+        view = SimpleNamespace(calls=[duplicate], parsed={"a#dup": parsed}, by_id={"a": primary},
+                               sequences=lambda tag: [("n1", {"opened_ms": 4, "closed_ms": closed})])
+        return predicates.existing_api(view)
+
+    def test_only_an_overlapping_duplicate_must_be_rejected(self):
+        with self.assertRaisesRegex(evidence.Violation, "duplicate request id"):
+            self.check(sent=10, status=200, closed=24)
+        for sent, closed in ((30, 24), (10, 8)):
+            with self.assertRaisesRegex(evidence.Missing, "did not overlap"):
+                self.check(sent, 200, closed)
+
+
 def event(at, document):
     data = document if isinstance(document, str) else json.dumps(document)
     return {"at_ms": at, "data_b64": base64.b64encode(f"data: {data}\n\n".encode()).decode()}
@@ -197,6 +215,29 @@ class DecodeFailures(Faults):
         with self.assertRaisesRegex(evidence.Violation, "a3: continued on the failed device n2"):
             self.judge("decode_failure")
 
+    def test_unapplied_import_requires_takeover_even_without_streaming(self):
+        call = stream("pending", 750, [1150.0])
+        call.update(body={"stream": False}, response_headers={"content-type": "application/json"}, chunks=[],
+                    body_b64=b64({"choices": [{"message": {"content": "x"}, "finish_reason": "length"}],
+                                  "usage": {"prompt_tokens": 1100, "completion_tokens": 1, "total_tokens": 1101}}))
+        self.add(call)
+        self.work("n2", "pending", 900, 1000)
+        device = self.devices["n2"]
+        interrupted = device["sequences"][-1]
+        line = {"event": "import", "seq": interrupted["seq"], "tag_id": interrupted["tag_id"],
+                "outcome": "DEVICE_ERROR", "t_start_ms": 950, "at_ms": 1005}
+        device["xfers"].append(line)
+        self.work("n3", "pending", 1030, 1150, 1130)
+        self.assertEqual(self.judge("decode_failure")["faults"][0]["pending_imports"], 1)
+        self.devices["n3"]["tokens"].pop()
+        self.work("n2", "pending", 1030, 1150, 1130)
+        for start in (950, None):
+            line.update(t_start_ms=start)
+            with self.assertRaisesRegex(evidence.Violation, "unapplied import resumed"):
+                self.judge("decode_failure")
+        line.update(t_start_ms=950, at_ms=999)
+        self.assertEqual(self.judge("decode_failure")["faults"][0]["pending_imports"], 0)
+
     def test_without_a_second_failure(self):
         del self.faults[1]
         with self.assertRaises(evidence.Missing):
@@ -231,6 +272,23 @@ class FaultWindows(Faults):
         self.lose_one("link_down", 40000.0)
         self.spare_one("link_down", 42000.0)
 
+    def test_avoided_link_outage_still_requires_device_confirmation(self):
+        for node, start in (("n1", 1000), ("n2", 90000)):
+            self.faults.append(fault("LINK_DOWN", node, start, end_ms=start + 30000, effects=0, first_effect_ms=None))
+            self.devices[node]["stats"] = [{"at_ms": start + offset, "link_up": up}
+                                            for offset, up in [(-50, True), (50, False), (30050, True)]]
+            self.add(*(stream(f"{start}-{i}", start + 1000 * i, [start + 1000 * i + 50]) for i in range(20)))
+        self.assertEqual(self.judge("link_down")["link_ttft_max_ms"], 50)
+        self.lose_one("link_down", 102000.0)
+        self.calls.pop("lost")
+        self.devices["n2"]["stats"][1]["link_up"] = True
+        with self.assertRaises(evidence.Missing):
+            self.judge("link_down")
+        self.devices["n2"]["stats"][1]["link_up"] = False
+        self.devices["n2"]["stats"].pop()
+        with self.assertRaises(evidence.Missing):
+            self.judge("link_down")
+
     def test_prefill_device(self):
         self.faults += [fault("DEVICE_ERROR", "n1", 1000.0), fault("ENGINE_KILL", "n1", 100000.0)]
         for start in (1000.0, 100000.0):
@@ -239,6 +297,96 @@ class FaultWindows(Faults):
         self.lose_one("prefill_failure", 60000.0)
         self.lose_one("prefill_failure", 185000.0)
         self.spare_one("prefill_failure", 62000.0)
+
+
+class CancelCoverage(Faults):
+    def setUp(self):
+        super().setUp()
+        for i in range(200):
+            tag = str(i)
+            self.add(dict(stream(tag, 0, [1]), client_close_ms=10))
+            self.work("n1", tag, 1, 15)
+            self.devices["n1"]["sequences"][-1]["end"] = "close"
+            self.devices["n2"]["tags"][tag] = tag
+            if i < 39:
+                self.transfer(i, tag)
+
+    def transfer(self, tag, identity, start=5, end=15, release=16):
+        src, dst = self.devices["n1"], self.devices["n2"]
+        src["xfers"].append(dict(event="export", export_id=identity, tag_id=tag, at_ms=2, epoch=1))
+        if start is not None:
+            dst["xfers"].append({"event": "import", "export_id": identity, "tag_id": tag, "from_epoch": 1,
+                                  "at_ms": end + 4, "from": src["uid"], "t_start_ms": start, "t_end_ms": end})
+        src["xfers"].append(dict(event="release", export_id=identity, cause="ReleaseExport", at_ms=release))
+
+    def test_distinct_closes_during_link_transfers(self):
+        self.transfer(2, "second")
+        self.transfer(40, "unused", None)
+        self.transfer(41, "released", None, release=4)
+        self.transfer(42, "queued", 11)
+        self.transfer(43, "waiting-reply", 5, 9)
+        with self.assertRaisesRegex(evidence.Missing, "39 closes"):
+            self.judge("cancellation")
+        self.transfer(44, "active")
+        self.assertEqual(self.judge("cancellation")["during_transfer"], 40)
+
+
+class OneToken(Faults):
+    def setUp(self):
+        super().setUp()
+        for i in range(30):
+            tag = str(i)
+            call = stream(tag, 12000, [12500])
+            call.update(phase="disagg", kind="burst")
+            call["body"].update(model=timeline.RELEASE, max_tokens=1)
+            token = 16 + ord("x")
+            if i % 2:
+                token = 2  # EOS has no bytes and still generates one event.
+                call["body"].update(max_tokens=16)
+                call["oracle"].update(finish_reason="stop", token_events=[""])
+                call["chunks"][0] = event(12500, {"choices": [{"delta": {"content": ""}}]})
+                call["chunks"][-2] = event(12501, {"choices": [{"delta": {}, "finish_reason": "stop"}]})
+            call["oracle"].update(token_ids=[token], token_bytes_hex=["" if token == 2 else "78"])
+            evidence.check_oracle(call)
+            self.add(call)
+            self.work("n1", tag, 12000, 12500, 12490)
+            device = self.devices["n1"]
+            device["tokens"][-1]["token"] = token
+            device["steps"].append(dict(step_id=i, start_ms=12001, end_ms=12490))
+            device["entries"].append(dict(step_id=i, seq=i + 1, pos=0, n_in=1100, flags=timeline.FLAG_PREFILL))
+
+    def test_prefill_ends_at_length_or_stop_in_burst_and_normal_placement(self):
+        self.assertEqual(self.judge("placement")["checked"], 30)
+        self.assertEqual(self.judge("transfer_budgets")["burst"], 30)
+
+    def test_optional_import_still_checks_the_prefill_export(self):
+        src, dst = self.devices["n1"], self.devices["n2"]
+        for i in range(30):
+            dst["tags"][str(i)] = str(i)
+            src["xfers"].append(dict(event="export", export_id=i, epoch=1, tag_id=i, blocks=35))
+            dst["xfers"].append({"event": "import", "export_id": i, "from_epoch": 1, "tag_id": i,
+                                 "from": src["uid"], "t_end_ms": 12540, "outcome": "applied"})
+        self.assertEqual(self.judge("transfer_identity")["transfers"], 30)
+        dst["xfers"][0]["export_id"] = 1
+        with self.assertRaisesRegex(evidence.Violation, "another request"):
+            self.judge("transfer_identity")
+
+    def test_decoder_sampling_still_requires_transfer(self):
+        self.devices["n1"]["entries"][0].update(n_in=1099, flags=timeline.FLAG_PREFILL | timeline.FLAG_NO_SAMPLE)
+        self.devices["n1"]["tokens"].pop(0)
+        self.work("n2", "0", 12490, 12500, 12499)
+        self.devices["n2"]["tokens"][0]["token"] = self.calls["0"]["oracle"]["token_ids"][0]
+        self.devices["n2"]["steps"].append(dict(step_id=1, start_ms=12491, end_ms=12499))
+        self.devices["n2"]["entries"].append(dict(step_id=1, seq=1, pos=1099, n_in=1, flags=timeline.FLAG_PREFILL))
+        for check in ("placement", "transfer_budgets"):
+            with self.assertRaises(evidence.Violation):
+                self.judge(check)
+
+    def test_attempted_burst_import_must_succeed(self):
+        self.devices["n2"]["tags"]["0"] = "0"
+        self.devices["n2"]["xfers"].append(dict(tag_id=0, event="import", outcome="ABORTED"))
+        with self.assertRaises(evidence.Violation):
+            self.judge("transfer_budgets")
 
 
 class Billing(unittest.TestCase):
@@ -311,9 +459,42 @@ class Billing(unittest.TestCase):
         self.calls[0]["status"] = 503
         self.fails("rejected request billed")
 
+    def test_rejected_duplicate_shares_only_the_admitted_record(self):
+        self.calls.append(dict(self.calls[0], id="r0#dup", request_id="r0", status=409, oracle=None))
+        self.assertEqual(self.bill()["records"], 60)
+        self.rows.insert(1, dict(self.rows[0]))
+        self.fails("2 usage records")
+
+
+class RatioCounters(unittest.TestCase):
+    def view(self, transferred=32, applied=2):
+        def scrape(phase, at, amount, count):
+            text = (f"fennel_kv_transfer_bytes_total {amount}\n"
+                    f'fennel_kv_transfers_total{{outcome="applied"}} {count}\n')
+            for node in evidence.ENGINE_NODES:
+                text += f'fennel_kv_exports_open{{node="{node}"}} 0\n'
+            return dict(label="quiesce:" + phase, at_ms=at, status=200, endpoint="metrics",
+                        body_b64=base64.b64encode(text.encode()).decode(), process_starts={"engine": 1})
+
+        metrics = [scrape("ex-disagg:start", 100, 0, 0), scrape("ex-disagg:end", 200, 16, 1),
+                   scrape("ratio:start", 220, 16, 1), scrape("ratio:end", 300, transferred, applied)]
+        imports = [dict(at_ms=at, bytes=16, outcome="applied") for at in (150, 250)]
+        deployment = {"endpoints": {"services": {"metrics": ["metrics"]}}}
+        return SimpleNamespace(run=dict(deployment=deployment, metrics=metrics),
+                               devices={"n1": SimpleNamespace(imports=imports)})
+
+    def test_audit_each_idle_interval_including_online_changes(self):
+        self.assertEqual(predicates.transfer_bytes_metric(self.view())["intervals"], 2)
+        self.assertEqual(predicates.transfer_outcome_metrics(self.view())["intervals"], 2)
+        with self.assertRaisesRegex(evidence.Violation, "ratio:end"):
+            predicates.transfer_bytes_metric(self.view(transferred=16))
+        with self.assertRaisesRegex(evidence.Violation, "ratio:end"):
+            predicates.transfer_outcome_metrics(self.view(applied=3))
+
 
 class ServingConfig(unittest.TestCase):
-    INITIAL = {"version": 1, "mode": "colocated", "prefill": None, "decode": None, "state": "applied", "devices": []}
+    INITIAL = {"version": 1, "mode": "colocated", "prefill": None, "decode": None, "state": "applied",
+               "devices": [{"node": n, "role": "colocated"} for n in evidence.ENGINE_NODES]}
 
     def ops(self, initial=None):
         denied = {"error": {"type": "authentication_error", "code": "invalid_api_key"}}
@@ -334,9 +515,13 @@ class ServingConfig(unittest.TestCase):
         for i in range(10):
             add(f"invalid:{i}", "PUT", 400, invalid)
         add("poll", "GET", 200, config)
-        for version in (2, 3, 4):
-            config = dict(config, version=version, mode="disaggregated", prefill=1, decode=3)
+        for version, p in enumerate((1, 2, 3, None), 2):
+            target = {"mode": "disaggregated", "prefill": p, "decode": 4 - p} if p else {"mode": "colocated"}
+            roles = ["prefill"] * p + ["decode"] * (4 - p) if p else ["colocated"] * 4
+            devices = [{"node": node, "role": role} for node, role in zip(evidence.ENGINE_NODES, roles)]
+            config = dict(self.INITIAL, version=version, devices=devices, **target)
             add(f"put:{version}", "PUT", 200, dict(config, state="applying"))
+            ops[-1]["request_b64"] = b64(target)
             add("poll", "GET", 200, config)
         return ops
 
@@ -345,7 +530,31 @@ class ServingConfig(unittest.TestCase):
         return predicates.config_api(timeline.RunView(run))
 
     def test_conforming_exchange(self):
-        self.assertEqual(self.check(self.ops())["accepted"], 3)
+        ops = self.ops()
+        self.assertEqual(self.check(ops)["accepted"], 4)
+        ops[-2]["body_b64"] = b64({"version": 5, "state": "applying"})
+        self.assertEqual(self.check(ops)["accepted"], 4)
+
+    def test_applied_config_must_match_requested_split(self):
+        for wrong in ("sizes", "roles", "state"):
+            ops = self.ops()
+            old = json.loads(evidence.b64(ops[-7]["body_b64"]))
+            if wrong == "state":
+                ops[-6]["body_b64"] = ops[-5]["body_b64"]
+            else:
+                current = json.loads(evidence.b64(ops[-5]["body_b64"]))
+                current["devices"] = old["devices"]
+                if wrong == "sizes":
+                    current.update(prefill=old["prefill"], decode=old["decode"])
+                ops[-5]["body_b64"] = b64(current)
+            with self.subTest(wrong), self.assertRaises(evidence.Violation):
+                self.check(ops)
+
+    def test_stale_version_after_the_new_config_was_applied(self):
+        ops = self.ops()
+        ops.append(dict(ops[-3], sent_ms=ops[-1]["ended_ms"] + 1, ended_ms=ops[-1]["ended_ms"] + 2))
+        with self.assertRaisesRegex(evidence.Violation, "inconsistent with accepted changes"):
+            self.check(ops)
 
     def test_config_after_the_readiness_gate(self):
         for change in ({"version": 0}, {"mode": "disaggregated"}, {"prefill": 0}, {"state": "applying"}):

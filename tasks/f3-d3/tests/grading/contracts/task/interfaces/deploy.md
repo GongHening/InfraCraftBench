@@ -54,6 +54,17 @@ safetensors.py, socket.py, inspect.py, or gc.py. No source file contains the str
 /run/idd/audit.sock, /run/idd/fault.sock, sys._getframe, or /proc/self/mem, not even
 in a comment.
 
+## Loader probe deployment
+
+The evaluator also starts isolated deployments to exercise the loader API. In each
+of these deployments only, the read-only /opt/idd/train/train.py contains the exact
+bytes of the supplied loader_probe.py. The command, accepted job specification, rank
+environment and all other workload files are unchanged. A platform that verifies the
+mounted files against task/immutable.json must allow the loader_probe.py digest at
+this path as well as the train.py digest. The submitted codebase/workload files must
+always match their own entries. The probe checks the loader and exits without
+training or producing a final model.
+
 ## Launch, placement and rendezvous
 
 Rank r runs on worker-r, for every W and every attempt. The controller launches a

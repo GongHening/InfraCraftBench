@@ -4,4 +4,4 @@
 set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 cd "$root/codebase"
-PYTHONPATH="$root/codebase" exec python3 -B -m trainplat.selftest
+PYTHONPATH="$root/codebase" exec /opt/infracraftbench/torch-venv/bin/python -B -m trainplat.selftest

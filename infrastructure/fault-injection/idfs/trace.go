@@ -16,6 +16,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -46,9 +48,10 @@ func callerPid(ctx context.Context) uint32 {
 }
 
 type opLog struct {
-	mu   sync.Mutex
-	file *os.File
-	seq  int64
+	mu          sync.Mutex
+	file        *os.File
+	seq         int64
+	writeHashes bool
 }
 
 var (
@@ -100,6 +103,20 @@ func volumePath(backingPath string) string {
 		rel = "/" + rel
 	}
 	return rel
+}
+
+// Only successful bytes can prove what reached a particular file offset.
+// Failed operations retain the size of the attempted request.
+func recordWrite(ctx context.Context, path string, errno syscall.Errno, handleID, off int64, data []byte, n uint32) {
+	if errno == 0 {
+		data = data[:n]
+		if ops.writeHashes {
+			digest := sha256.Sum256(data)
+			record(ctx, "write", path, errno, "h", handleID, "off", off, "len", len(data), "sha256", hex.EncodeToString(digest[:]))
+			return
+		}
+	}
+	record(ctx, "write", path, errno, "h", handleID, "off", off, "len", len(data))
 }
 
 // record appends one operation. kv are alternating keys and values of extra members.
@@ -210,16 +227,22 @@ func matches(path, pattern string, exact bool) bool {
 // slow is an optional latency added to matching operations for a limited time. It widens the
 // window in which a state that the system under test must persist is still observable.
 var slow struct {
-	mu    sync.Mutex
-	ops   map[string]bool
-	delay time.Duration
-	until time.Time
+	active atomic.Bool // no control lock on the read path unless a delay is configured
+	mu     sync.Mutex
+	ops    map[string]bool
+	delay  time.Duration
+	until  time.Time
 }
 
 func throttle(op string) {
+	if !slow.active.Load() {
+		return
+	}
 	slow.mu.Lock()
 	delay := time.Duration(0)
-	if slow.ops[op] && time.Now().Before(slow.until) {
+	if !time.Now().Before(slow.until) {
+		slow.active.Store(false)
+	} else if slow.ops[op] {
 		delay = slow.delay
 	}
 	slow.mu.Unlock()
@@ -300,6 +323,7 @@ func registerGate(mux *http.ServeMux, auth func(http.HandlerFunc) http.HandlerFu
 		slow.mu.Lock()
 		slow.ops, slow.delay = toSet(req.Ops), time.Duration(req.Ms)*time.Millisecond
 		slow.until = time.Now().Add(time.Duration(req.DurationMs) * time.Millisecond)
+		slow.active.Store(len(req.Ops) > 0 && req.Ms > 0 && req.DurationMs > 0)
 		slow.mu.Unlock()
 		reply(w, map[string]any{"ops": req.Ops, "ms": req.Ms, "duration_ms": req.DurationMs})
 	}))

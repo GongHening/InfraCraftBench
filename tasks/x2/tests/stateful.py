@@ -224,19 +224,38 @@ def churn(grade, work):
     work.replay_contract = cache_replay
 
 
+def view_removals(case, versions):
+    """Group removed versions by the original seed writes, independently of the early deletion cohort."""
+    groups = defaultdict(list)
+    seeds = {(op.tenant, op.doc["index"], op.doc["revision"]): op.purpose
+             for op in case.ops.values() if op.purpose in ("view:seed", "view-race:seed") and op.doc}
+    for version in versions:
+        group = seeds.get(version.ref[1:4])
+        if group and version.removed is not None:
+            groups[group].append(version)
+    return groups
+
+
 def purge(grade, work):
-    """Inspect the bucket once the documents of the tombstone phase have been removed for 600 s."""
-    need(work.purge_due is not None, "no document was removed for the inspection")
-    time.sleep(max(0, work.purge_due - time.monotonic()))
+    """Scan only after every removed view source and the original tombstone cohort have aged out."""
     case = work.case("purge")
     versions = acknowledged_versions(grade, case)
+    groups = view_removals(case, versions)
+    deadlines = [max(v.removed[1] for v in rows) + 600*NS for rows in groups.values()]
+    if work.purge_due is not None:
+        deadlines.append(int(work.purge_due * NS))
+    need(deadlines, "no document was removed for the inspection")
+    time.sleep(max(0, (max(deadlines) - time.monotonic_ns()) / NS))
     at = time.monotonic_ns()
     found = bucket_markers(work, versions)
+    work.view_purge = {name: dict(last_removal_ns=max(v.removed[1] for v in rows), scan_ns=at,
+                                  removed=len(rows), remaining=sum(bool(found[v.marker]) for v in rows))
+                       for name, rows in groups.items()}
 
     def reduce():
         need(work.replay_contract, "no replay was observed")
         return {**work.replay_contract(), "purged_markers":check_purged(versions, found, at),
-                "live_markers":check_live_markers(versions, found)}
+                "live_markers":check_live_markers(versions, found), "view_sources":work.view_purge}
     grade.trial("X2-DEL-004", reduce)
 
 

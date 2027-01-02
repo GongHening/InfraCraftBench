@@ -71,7 +71,8 @@ def delayed_writes(events, arm, layout, roles):
 
 def stable_layouts(before, after):
     """Ignore read counters, never compare a scan with a moving layout."""
-    fields = ("layout_epoch", "state", "replica_cycle", "chunks", "stripes", "pending_stripes")
+    fields = ("key", "version", "object_id", "size", "chunk_size", "live", "codec",
+              "layout_epoch", "state", "replica_cycle", "chunks", "stripes", "pending_stripes")
     return before.keys() == after.keys() and all(
         all(view.get(k) == after[obj].get(k) for k in fields) for obj, view in before.items())
 

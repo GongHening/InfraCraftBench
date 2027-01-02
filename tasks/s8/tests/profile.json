@@ -1,6 +1,6 @@
 {
   "task": "S8",
-  "profile": "single-host-v1.4",
+  "profile": "single-host-v1.5",
   "seeds": [
     8101
   ],
@@ -286,6 +286,7 @@
         "require": [
           "/faults/0/t",
           "/held_reads/0/status",
+          "/write_attempts/0/close",
           "/cells",
           "/scans/chunk-4/bytes"
         ],

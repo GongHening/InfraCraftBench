@@ -142,8 +142,11 @@ class Cluster:
             on_begin_timeout(exc)
             plan = self.begin(key, len(data), upload_token).json()
         sums = self.store_chunks(plan, data)
+        commit_started = time.monotonic()
         commit = self.commit(plan["upload_id"], sums).json()
+        commit_finished = time.monotonic()
         return {"object_id": u64(str(commit["object_id"]), "object_id"), "version": u64(str(commit["version"]), "version"),
+                "commit_started": commit_started, "commit_finished": commit_finished,
                 "upload_id": str(plan["upload_id"]), "token": upload_token, "plan": plan, "commit": commit, "sums": sums}
 
     def view(self, key):

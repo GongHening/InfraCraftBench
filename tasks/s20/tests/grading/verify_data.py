@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import struct
+from urllib.parse import parse_qs
 import zlib
 
 import plan as suite
 from common import Failure, Missing, canonical, needed, require, sha256_hex, strict_json
-from frames import TrailerCRCError, body_bytes, body_json, output_lines, parse_wsb2, query_sids
+from frames import RECORD, TrailerCRCError, body_bytes, body_json, output_lines, parse_wsb2, query_sids
 from prometheus import Exposition
 
 DATA_NODES = suite.DATA_NODES
@@ -121,9 +123,79 @@ def _probe_batches(ctx, record: dict, spec: dict, reference) -> int:
 def _loader_specs(ctx, case) -> dict[str, dict]:
     specs = {}
     for action in ctx.spec(case)["actions"]:
-        if action["do"] == "exec" and "loader_probe.py" in " ".join(action["argv"]):
+        if action["do"] == "exec" and "crc_fault" not in action and "loader_probe.py" in " ".join(action["argv"]):
             specs[action["id"]] = json.loads(next(iter(action["files"].values())))
     return specs
+
+
+def requested_samples(row, plan):
+    """Exclude health probes, malformed requests and sample IDs outside the active plan."""
+    path = row["path"]
+    if (path.partition("?")[0] != "/v1/fetch" or
+            parse_qs(path.partition("?")[2], keep_blank_values=True).get("plan") != [plan.plan_id]):
+        return []
+    try:
+        sids = query_sids(path)
+    except (Missing, ValueError):
+        return []
+    return sids if sids == row["sids"] and all(plan.has(s) for s in sids) else []
+
+
+def valid_response(row, plan):
+    return (row["status"] == 200 and row["complete"] and row["records"] == len(row["sids"])
+            and row.get("wire_plan") == plan.plan_id and row.get("send_ns") is not None
+            and row["start_ns"] <= row["send_ns"] <= row["end_ns"])
+
+
+def _crc_corruption(body, ids, plan, effect):
+    """Verify the retained frame independently. Fix just the intended checksum, then validate everything else."""
+    needed(len(body) == 16 + RECORD * len(ids), f"{effect}: incomplete frame")
+    repaired = bytearray(body)
+    trailer = zlib.crc32(body[:-4])
+    if effect == "trailer_crc":
+        needed(trailer != int.from_bytes(body[-4:], "little"), "trailer CRC was correct")
+        struct.pack_into("<I", repaired, len(body) - 4, trailer)
+    else:
+        # Fix the one bad record. The original outer checksum must have been correct.
+        needed(trailer == int.from_bytes(body[-4:], "little"), "record probe also damaged the frame CRC")
+        bad = []
+        for pos in range(8, len(body) - 8, RECORD):
+            end = pos + RECORD - 4
+            if zlib.crc32(body[pos:end]) != int.from_bytes(body[end:end+4], "little"):
+                bad.append(pos)
+        needed(len(bad) == 1, f"expected one damaged record, observed {len(bad)}")
+        end = bad[0] + RECORD - 4
+        struct.pack_into("<I", repaired, end, zlib.crc32(body[bad[0]:end]))
+        struct.pack_into("<I", repaired, len(body) - 4, zlib.crc32(repaired[:-4]))
+    tokens = parse_wsb2(repaired, ids)
+    changed = [sid for sid, data in zip(ids, tokens, strict=True) if data != plan.tokens(sid)]
+    needed(len(changed) == 1, "checksum probe did not change one token row")
+    return changed[0]
+
+
+def crc_probes(ctx, seed):
+    case, probes = _probes(ctx, "loader", seed)
+    plan = ctx.need_plan()
+    actions = [a for a in ctx.spec(case)["actions"] if "crc_fault" in a]
+    needed([a["crc_fault"]["effect"] for a in actions] == list(suite.CRC_PROBES), "missing checksum probe schedule")
+    for action in actions:
+        name, effect = action["id"], action["crc_fault"]["effect"]
+        spec = json.loads(next(iter(action["files"].values())))
+        reference = ctx.reference(seed, spec["job"]["data"]["mixture"])
+        _probe_batches(ctx, _probe(probes, name), spec, reference)
+        peers = {(r["node"], r["pid"]) for r in case.stream("exec") if r["event"] == "exec" and r.get("trainer")
+                 and r["node"] == action["node"] and r["env"].get("WREN_ATTEMPT") == name}
+        needed(len(peers) == 1, f"{name}: missing loader identity")
+        traffic = [r for r in case.stream("proxy") if (r["trainer_node"], r["pid"]) in peers and requested_samples(r, plan)]
+        injected = [r for r in traffic if r["impairment"] == effect and r["complete"] and r["status"] == 200]
+        needed(len(injected) == 1, f"{name}: missing or repeated complete checksum fault")
+        row = injected[0]
+        needed(row.get("fault_body") and row.get("send_ns") is not None and row.get("wire_plan") == plan.plan_id
+               and row["records"] == 0, f"{name}: incomplete checksum evidence")
+        changed = _crc_corruption(ctx.need_bundle().bytes(row["fault_body"]), row["sids"], plan, effect)
+        needed(changed in reference.window(0, 32), f"{name}: damaged sample outside the consumed step")
+        require(any(r["start_ns"] >= row["send_ns"] and changed in r["sids"] and valid_response(r, plan)
+                    for r in traffic), f"{name}: no valid worker retry for sid {changed}")
 
 
 def tokenizer_identity(ctx, seed):

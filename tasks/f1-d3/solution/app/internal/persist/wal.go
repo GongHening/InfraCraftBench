@@ -58,9 +58,6 @@ var fallocate = syscall.Fallocate
 // before they open a store.
 var retryEvery = 200 * time.Millisecond
 
-// syncEvery is how often the log makes the writes of sync=batch durable. Tests shorten it, before they open a store.
-var syncEvery = 200 * time.Millisecond
-
 var castagnoli = crc32.MakeTable(crc32.Castagnoli)
 
 // reserveSpace makes f, which ends at from, a segment of full size with its space reserved by call (fallocate). It
@@ -105,7 +102,7 @@ type pending struct {
 // WAL is the log writer: group commit by one goroutine.
 type WAL struct {
 	dir   string
-	sync  bool // sync=always
+	batch bool // allow more arrivals to share one group commit
 	hooks Hooks
 
 	mu       sync.Mutex
@@ -124,12 +121,11 @@ type WAL struct {
 	hurry    atomic.Bool // the log needs the segment being zero-filled now: the fill stops early (zerofill.go)
 	snapping atomic.Bool // a snapshot is being written: the zero-fill waits (zerofill.go)
 	retry    time.Duration
-	syncGap  time.Duration
 	segments []segInfo
 	closed   bool
 	walBytes atomic.Int64
 
-	durable  atomic.Uint64 // highest durable LSN (sync=always) or written LSN (batch)
+	durable  atomic.Uint64 // highest LSN synced successfully
 	durMu    sync.Mutex
 	durCond  *sync.Cond
 	appended atomic.Uint64 // highest LSN handed to the log
@@ -294,6 +290,13 @@ func (w *WAL) run() {
 			w.mu.Unlock()
 			return
 		}
+		// In batch mode, briefly coalesce a burst before committing it. A sync
+		// can stall indefinitely, so neither mode releases replies on write alone.
+		if w.batch && len(w.queue) == 1 {
+			w.mu.Unlock()
+			time.Sleep(100 * time.Microsecond)
+			w.mu.Lock()
+		}
 		// Take as many records as fit in one batch and in the current segment.
 		room := SegmentBytes - w.segOff - headerBytes - trailerBytes
 		if room <= 0 && w.next == nil {
@@ -342,14 +345,12 @@ func (w *WAL) run() {
 		if _, err := w.seg.WriteAt(buf, w.segOff); err != nil {
 			w.hooks.Fatal("wal_write_failed", err)
 		}
-		if w.sync {
-			t0 := time.Now()
-			if err := syscall.Fdatasync(int(w.seg.Fd())); err != nil {
-				w.hooks.Fatal("fsync_failed", err)
-			}
-			if w.hooks.ObserveFsync != nil {
-				w.hooks.ObserveFsync(time.Since(t0))
-			}
+		t0 := time.Now()
+		if err := syscall.Fdatasync(int(w.seg.Fd())); err != nil {
+			w.hooks.Fatal("fsync_failed", err)
+		}
+		if w.hooks.ObserveFsync != nil {
+			w.hooks.ObserveFsync(time.Since(t0))
 		}
 		last := take[len(take)-1].lsn
 		w.mu.Lock()
@@ -378,55 +379,9 @@ func (w *WAL) setDurable(lsn uint64) {
 	w.durMu.Unlock()
 }
 
-// fdatasync makes the data of a segment durable while the writer may move on and close the segment. The descriptor
-// is held for the duration of the call (Control), so that it is not closed, and its number not given to another
-// file, under it. A segment that was closed before has nothing left to sync: the writer syncs it before it moves on.
-func fdatasync(f *os.File) error {
-	rc, err := f.SyscallConn()
-	if err != nil {
-		return nil
-	}
-	var serr error
-	if err := rc.Control(func(fd uintptr) { serr = syscall.Fdatasync(int(fd)) }); err != nil {
-		return nil // closed
-	}
-	return serr
-}
-
-// syncLoop makes batch-mode writes durable at least every syncEvery (200 ms).
-func (w *WAL) syncLoop() {
-	for range time.Tick(w.syncGap) {
-		w.mu.Lock()
-		closed := w.closed
-		w.mu.Unlock()
-		if closed {
-			return
-		}
-		w.syncWritten()
-	}
-}
-
-// syncWritten makes durable what the writer has written. With sync=always the writer has done that itself.
-func (w *WAL) syncWritten() {
-	if w.sync {
-		return
-	}
-	w.mu.Lock()
-	f := w.seg
-	w.mu.Unlock()
-	t0 := time.Now()
-	if err := fdatasync(f); err != nil {
-		w.hooks.Fatal("fsync_failed", err)
-	}
-	if w.hooks.ObserveFsync != nil {
-		w.hooks.ObserveFsync(time.Since(t0))
-	}
-}
-
 // Settle returns once every write applied so far is durable, with either value of sync.
 func (w *WAL) Settle() {
 	w.WaitDurable(w.LastLSN())
-	w.syncWritten()
 }
 
 var preallocMu sync.Mutex
@@ -513,8 +468,7 @@ func (w *WAL) rotate() error {
 	}
 	w.mu.Unlock()
 	// The old segment must be durable before a newer one exists: recovery
-	// accepts a torn tail only in the newest segment. With sync=always the
-	// last batch is durable already; with sync=batch it may not be.
+	// accepts a torn tail only in the newest segment.
 	old := w.seg
 	if old != nil {
 		if err := syncFile(old); err != nil {
@@ -573,7 +527,6 @@ func (w *WAL) Close() {
 	w.cond.Broadcast()
 	w.room.Broadcast() // a write waiting for room is refused
 	w.mu.Unlock()
-	w.syncWritten()
 }
 
 func syncDir(dir string) error {

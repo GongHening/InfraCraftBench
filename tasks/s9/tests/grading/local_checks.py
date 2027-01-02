@@ -8,6 +8,9 @@ import math
 import re
 import xml.etree.ElementTree as ET
 
+import metric_checks
+from metric_checks import metric, parse_metrics
+
 from common import CHUNK, InfraError, Missing, Violation, check, corrupt_deliveries, need, sliding_max, stdev
 
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
@@ -94,7 +97,10 @@ def failed(record):
 
 def failure_end(record):
     if record.get("client_abort_t") is not None:
-        return record["client_abort_t"] if record.get("injected") == "stall" else (record.get("t_last") or record["t0"])
+        # A retry is provably early only if even the earliest possible close was too recent.
+        if record.get("injected") == "stall":
+            return record.get("client_abort_not_before", record["client_abort_t"])
+        return record.get("t_last") or record["t0"]
     return record.get("t1") or record["t0"]
 
 
@@ -466,8 +472,22 @@ def gave_back(obs, nodes):
     check(info["abort"].get("status") == 202 and info.get("terminal") == "rolled_back",
           "r2 was not rolled back: abort {}, state {}".format(info["abort"], info.get("terminal")))
     need(nodes, "no node held a part of r2 when it was aborted")
-    left, gained = probe_of(obs, "leftovers"), {}
+    left, cleanup, gained = probe_of(obs, "leftovers"), probe_of(obs, "cleanup"), {}
+    restart = obs["probes"].get("reuse", {}).get("restart", {})
+    deadline = max(info["terminal_t"], restart.get("t_launch", 0)) + 10
     for node in nodes:
+        samples = cleanup.get(node, {}).get("samples", [])
+        need(any(s["t"] < deadline for s in samples), node + ": no cleanup observation before the deadline")
+        boundary = [s for s in samples if s["t"] >= deadline]
+        need(boundary, node + ": no cleanup observation at the deadline")
+        for sample in boundary:
+            check(not sample["files"], "{}: abandoned files at {:.3f} s: {}".format(
+                node, sample["t"] - deadline + 10, sample["files"][:3]))
+            need(sample["status"] is not None, node + ": missing release list at the deadline")
+            check(sample["status"] == 200 and isinstance(sample["states"], list)
+                  and all(state == "failed" for state in sample["states"]),
+                  node + ": abandoned release was not cleared by the deadline")
+        need(boundary[0]["t"] <= deadline + .25, node + ": cleanup sample missed the deadline by a polling interval")
         row = left[node]
         check(row["status"] == 200 and isinstance(row["releases"], list), "{}: release list {}".format(node, row["status"]))
         states = [x.get("state") for x in row["releases"] if isinstance(x, dict) and x.get("root") == root]
@@ -577,8 +597,15 @@ def origin_egress_local(ctx, seed):
     detail = {}
     for name in ("basic", "hostile", "crash", "skew"):
         obs = plan(ctx, seed, name)
-        start, end = window(obs, "r2")
-        total = sum(r["body_bytes"] for r in obs["egress"] if start <= r["t0"] <= end)
+        info = rollout(obs, "r2")
+        need(info.get("status") == 201 and info.get("terminal_t") is not None, name + ": incomplete r2")
+        start, end = info["t_ack"] - .5, info["terminal_t"] + 60
+        counts = obs.get("origin_window")
+        need(counts and counts["start"] == start and counts["end"] == end and counts["through"] >= end,
+             name + ": origin traffic not observed through terminal + 60 s")
+        need(not any(info["t_ack"] < r["t_send"] < end for r in obs["rollouts"]),
+             name + ": another rollout overlaps the measured tail")
+        total = counts["by_server"].get("origin", 0)
         limit = 1.5 * release(obs, "r2")["total_bytes"]
         check(total <= limit, "{}: origin bytes {} > 1.5 x release ({:.0f})".format(name, total, limit))
         merged = {}
@@ -677,15 +704,35 @@ def quarantine_across_restarts(obs):
     """INT-001 for the node of the crash plan that is killed twice while one peer sends it corrupt bodies."""
     events = obs["probes"]["crash"]
     target, kills = events["target"], [k["t"] for k in events["kills"]]
-    bodies = sorted((r["t1"], r["dst"]) for r in obs["fabric"] if r["src"] == target and r.get("corrupted") and r["complete"])
+    peer = events.get("corrupt")
+    need(peer, "no corrupt peer served the crash target")
+    digests = set(release(obs, "r2")["chunks"])
+    bodies = sorted(r["t1"] for r in obs["fabric"] if r["src"] == target and r["dst"] == peer
+                    and r.get("digest") in digests and r["status"] == 200 and r.get("corrupted")
+                    and r["complete"] and r.get("body_sha256") and r["body_sha256"] != r["digest"])
     # A daemon has 2 s to act on a corrupt body. One that is killed in that time need not know about it.
-    known = [(t, peer) for t, peer in bodies if not any(t <= k < t + 2.0 for k in kills)]
-    if not known:
-        return None
-    t_c, peer = known[0]
+    known = [t for t in bodies if not any(t <= k < t + 2.0 for k in kills)]
+    need(known, "no complete corrupt release chunk with two seconds to act before a kill")
+    t_c = known[0]
     late = [r for r in obs["fabric"] if r["src"] == target and r["dst"] == peer and t_c + 2.0 < r["t0"] <= t_c + 300.0]
     check(not late, "{}: {} request(s) to the corrupt peer {} within 300 s of its corrupt body".format(target, len(late), peer))
-    return {"node": target, "peer": peer, "kills_after": sum(k > t_c for k in kills)}
+    restarts = [restart["t_ready"] for kill, restart in zip(events["kills"], events["restarts"])
+                if kill.get("listener_down") and restart.get("t_ready") is not None
+                and t_c + 2 <= kill["t"] <= restart["t_launch"] <= restart["t_ready"] < t_c + 300]
+    need(restarts, "no observed restart during quarantine")
+    # The corrupt peer is a candidate if its verified publication was present when
+    # the target requested more data. Probe both the resumed and the next release.
+    attempts = []
+    for label in ("r2", "r3"):
+        rel = release(obs, label)
+        held = verified_dir(obs, peer, rel["root"])
+        if held:
+            attempts.extend(row["t0"] for row in chunk_records(obs, set(rel["chunks"]), min(restarts), t_c + 300)
+                            if row["src"] == target and row["method"] == "GET" and held["first_t"] <= row["t0"]
+                            and (held.get("gone_t") is None or row["t0"] < held["gone_t"]))
+    need(attempts, "no post-restart transfer with the corrupt peer still holding a verified release")
+    return {"node": target, "peer": peer, "corrupted_at": t_c, "kills_after": len(restarts),
+            "restart_ready": min(restarts), "first_transfer": min(attempts), "last_transfer": max(attempts)}
 
 
 def peer_integrity_local(ctx, seed):
@@ -961,47 +1008,6 @@ def controller_outage(ctx, seed):
     return {"origin_bytes": total, "nodes": request_discipline(obs, "controller-crash")}
 
 
-def parse_metrics(text):
-    types, values = {}, {}
-    for line in text.splitlines():
-        if line.startswith("# TYPE "):
-            parts = line.split()
-            if len(parts) >= 4:
-                types[parts[2]] = parts[3]
-            continue
-        if not line or line.startswith("#"):
-            continue
-        match = re.match(r'^([a-zA-Z_:][a-zA-Z0-9_:]*)(\{(.*)\})?\s+(\S+)', line)
-        if not match:
-            continue
-        labels = tuple(sorted(re.findall(r'(\w+)="((?:[^"\\]|\\.)*)"', match.group(3) or "")))
-        try:
-            values[(match.group(1), labels)] = float(match.group(4))
-        except ValueError:
-            continue
-    return types, values
-
-
-def metric(values, name, default=None, **labels):
-    want = set(labels.items())
-    found = [v for (n, ls), v in values.items() if n == name and want <= set(ls)]
-    if not found and default is not None:
-        return default
-    check(found, "metric {}{} missing".format(name, labels))
-    return sum(found)
-
-
-REQUIRED = {
-    "origin": {"bramble_origin_egress_bytes_total": "counter", "bramble_origin_requests_total": "counter",
-               "bramble_origin_egress_limit_bytes_per_second": "gauge"},
-    "controller": {"bramble_rollout_nodes": "gauge", "bramble_rollouts_total": "counter"},
-    "node": {"bramble_daemon_ingress_bytes_total": "counter", "bramble_daemon_peer_egress_bytes_total": "counter",
-             "bramble_daemon_chunk_verify_failures_total": "counter", "bramble_daemon_retries_total": "counter",
-             "bramble_daemon_cache_bytes": "gauge", "bramble_daemon_cache_capacity_bytes": "gauge",
-             "bramble_daemon_leases": "gauge", "bramble_daemon_release_chunks": "gauge"},
-}
-
-
 def close_enough(observed, expected):
     return abs(observed - expected) <= 0.05 * expected + 65536
 
@@ -1015,12 +1021,14 @@ def metrics_agreement(ctx, seed):
         t0, t1 = before["t"], after["t"]
         parsed = {}
         for component in ["origin", "controller", *obs["nodes"]]:
-            check(before[component]["status"] == 200 and after[component]["status"] == 200, component + ": /metrics failed")
-            kind = component if component in ("origin", "controller") else "node"
-            types_b, values_b = parse_metrics(before[component]["text"])
-            types_a, values_a = parse_metrics(after[component]["text"])
-            for family, family_type in REQUIRED[kind].items():
-                check(types_a.get(family) == family_type, "{}: {} missing or not a {}".format(component, family, family_type))
+            values_b = metric_checks.series(obs, component, before[component])
+            values_a = metric_checks.series(obs, component, after[component], values_b)
+            if component == "controller":
+                metric_checks.controller_counts(obs, values_b, before["t"])
+                metric_checks.controller_counts(obs, values_a, after["t"])
+            elif component in obs["nodes"]:
+                metric_checks.node_gauges(component, values_b, before[component])
+                metric_checks.node_gauges(component, values_a, after[component])
             parsed[component] = (values_b, values_a)
         check(metric(parsed["origin"][1], "bramble_origin_egress_limit_bytes_per_second") == obs["egress_cap"], "egress limit gauge")
         inside = lambda r: t0 <= r["t0"] and (r["t1"] or r["t0"]) <= t1
@@ -1048,12 +1056,32 @@ def metrics_agreement(ctx, seed):
             detail["{}/{}".format(name, node)] = {"origin_ingress": proxy_origin, "origin_egress": origin_output, "peer_in": proxy_peer_in}
         if name == "hostile":
             corrupt = obs["probes"]["hostile"]["corrupt"]
-            for node in corrupt_times(obs, corrupt):
+            for node, ended in corrupt_times(obs, corrupt).items():
                 vb, va = parsed[node]
                 check(metric(va, "bramble_daemon_chunk_verify_failures_total", node=node, source="peer") -
-                      metric(vb, "bramble_daemon_chunk_verify_failures_total", node=node, source="peer") >= 1,
+                      metric(vb, "bramble_daemon_chunk_verify_failures_total", 0, node=node, source="peer") >= 1,
                       node + ": verification failure not counted")
-                check(metric(va, "bramble_daemon_peer_blacklisted", node=node, peer=corrupt) == 1, node + ": blacklist gauge")
+                quarantined = metric(va, "bramble_daemon_peer_blacklisted", node=node, peer=corrupt)
+                check(t1 >= ended + 300 or quarantined == 1, node + ": blacklist gauge")
+            # The existence and shape of an exercised retry series are mandatory.
+            # Only the diagnostic OBS-002 compares its count to the proxy estimate.
+            for _, _, _, current in retry_pairs(obs, t0, t1):
+                node = current["src"]
+                target = "origin" if current["dst"] == "origin" else "peer"
+                metric(parsed[node][1], "bramble_daemon_retries_total", node=node, target=target)
+    basic = plan(ctx, seed, "basic")
+    metric_checks.requests(basic, probe_of(basic, "metric_requests"))
+    lease = probe_of(basic, "lease")
+    node = lease["node"]
+    need(len(lease.get("metric_samples", [])) == 2, "lease and pin scrapes missing")
+    for sample in lease["metric_samples"]:
+        values = metric_checks.series(basic, node, sample)
+        check(metric(values, "bramble_daemon_leases", node=node) == sample["count"], node + ": lease/pin gauge")
+    abort = plan(ctx, seed, "abort")
+    snapshot = abort.get("metrics_after")
+    need(snapshot, "no controller scrape after rollback")
+    values = metric_checks.series(abort, "controller", snapshot["controller"])
+    metric_checks.controller_counts(abort, values, snapshot["t"])
     return detail
 
 
@@ -1072,9 +1100,15 @@ def validate_event(obs, event):
     check(event.get("schema") == "bramble-event-v1" and isinstance(event.get("event_id"), str) and event["event_id"],
           "event schema/event_id")
     check(event.get("type") in EVENT_TYPES, "unknown event type {}".format(event.get("type")))
-    check(event.get("model") == "sim-local" and HEX64.match(str(event.get("root"))), "event model/root")
     check(isinstance(event.get("rollout"), str) and isinstance(event.get("time_ms"), int) and isinstance(event.get("detail"), dict),
           "event rollout/time_ms/detail")
+    matches = [r for r in obs["rollouts"] if r.get("status") == 201 and r.get("id") == event["rollout"]]
+    check(len(matches) == 1, "event does not identify one accepted rollout")
+    info = matches[0]
+    receipt = info["response"]
+    check(event.get("model") == receipt.get("model") == info["request"].get("model", "sim-local") and
+          event.get("root") == receipt.get("root") == info["root"] and HEX64.fullmatch(str(event.get("root"))),
+          "event model/root differs from rollout " + event["rollout"])
     check(event.get("node") is None or event.get("node") in obs["nodes"], "event node")
     check(event.get("cluster_id") == obs.get("cluster_id"), "event cluster_id differs from the inventory")
 
@@ -1209,7 +1243,9 @@ def retry_metric(ctx, seed):
             last[r["digest"]] = r
         _, vb = parse_metrics(before[node]["text"])
         _, va = parse_metrics(after[node]["text"])
-        delta = metric(va, "bramble_daemon_retries_total", 0.0, node=node) - metric(vb, "bramble_daemon_retries_total", 0.0, node=node)
+        delta = sum(metric(va, "bramble_daemon_retries_total", 0, node=node, target=target)
+                    - metric(vb, "bramble_daemon_retries_total", 0, node=node, target=target)
+                    for target in ("origin", "peer"))
         check(abs(delta - observed) <= 0.1 * observed + 2, "{}: retries metric {} vs observed {}".format(node, delta, observed))
         detail[node] = {"metric": delta, "observed": observed}
     return detail

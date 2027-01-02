@@ -20,7 +20,7 @@ import pub
 from _common import judge_slo, run_load
 
 GETS, PUTS = 64, 48            # 112 requests, within the 128 a server has to accept
-BACKLOG = (16 << 20) + (2 << 20)   # REQ-F1-RES-003, and the one frame by which kvp.md lets a server pass it
+BACKLOG = 16 << 20             # REQ-F1-RES-003 allows one more frame between checks
 
 
 def _on_node(ctx, *command: str) -> str:
@@ -34,7 +34,8 @@ def _sockets(ctx) -> list[dict]:
         field = line.split()
         if len(field) > 4 and field[0].rstrip(":").isdigit():
             out.append({"port": int(field[1].rsplit(":", 1)[1], 16), "peer": int(field[2].rsplit(":", 1)[1], 16),
-                        "state": field[3], "unread": int(field[4].split(":")[1], 16)})
+                        "state": field[3], "unread": int(field[4].split(":")[1], 16),
+                        "outgoing": int(field[4].split(":")[0], 16)})
     return out
 
 
@@ -52,8 +53,8 @@ def reading_stops(ctx, keys: list[bytes], value: bytes) -> None:
     A PUT that another connection can see has been processed and is no backlog, so a server may execute PUTs
     ahead of the GETs it cannot answer. The bytes it has read of the other PUTs are what it holds back.
 
-    Before the client reads, the other connection overwrites every value that it has asked for. A GET takes effect
-    before or after the PUT: it returns the old version with the old value or the new version with the new value."""
+    Overwrite the keys before the client sends its PUTs. Every GET returning an old version had a result
+    by then. Subtract an upper bound on bytes handed to the socket to count only provably unwritten bytes."""
     s = ctx.schema
     new = [ctx.key(b"behind%02d" % i) for i in range(PUTS)]
     frames = [s.request("PUT", 1000 + i, {"Key": key, "Value": value}) for i, key in enumerate(new)]
@@ -62,29 +63,52 @@ def reading_stops(ctx, keys: list[bytes], value: bytes) -> None:
     answers = {}                   # RequestId of a GET: the versions and values it may return
     with ctx.connect() as c:
         c.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 16)
-        stream = memoryview(gets + b"".join(frames))
-        sent = _send_until_stalled(c.sock, stream)
-        read = _settled(lambda: bytes_read(ctx, c.sock, sent)) - len(gets)
+        c.send(gets)
+        _settled(lambda: bytes_read(ctx, c.sock, len(gets)))
+        stream = memoryview(b"".join(frames))
         with ctx.connect(timeout=30) as other:
-            done = sum(other.get(key).ok for key in new)
-            held = read - done * len(frames[0])
-            ctx.note("reading_stops", {"put_bytes_read": read, "puts_processed": done, "held_bytes": held})
-            ctx.check(held <= BACKLOG, f"the server had read {held / 2**20:.1f} MiB of requests it had not processed "
-                                       "from a client that does not read its responses (it must stop at 16 MiB)")
             for i, key in enumerate(keys):
                 r = other.put(key, changed)
                 ctx.check(r.ok, f"PUT of a key while a client does not read its responses to GETs of it: {r.status}")
                 answers[2000 + i] = ((r["Version"] - 1, value), (r["Version"], changed))
+            sent = _send_until_stalled(c.sock, stream)
+            read = max(0, _settled(lambda: bytes_read(ctx, c.sock, len(gets) + sent)) - len(gets))
+            written = bytes_written(ctx, c.sock)
+            done = sum(other.get(key).ok for key in new)
         c.sock.settimeout(60)
         rest = threading.Thread(target=_send_rest, args=(c.sock, stream[sent:]), daemon=True)
         rest.start()
-        for _ in range(GETS + PUTS):
+        pending = set(answers) | set(range(1000, 1000 + PUTS))
+        old = 0
+        for _ in range(len(pending)):
             r = c.recv_response(timeout=30)
-            ctx.check(r.ok, f"request {r.request_id} of the client that had stopped reading: {r.status}")
-            ctx.check(r.request_id < 2000 or (r["Version"], r["Value"]) in answers.get(r.request_id, ()),
-                      f"GET {r.request_id} returned version {r['Version']} with bytes that are not the value of this "
-                      "version; another client had overwritten the key before the response was read (REQ-F1-SEM-001)")
+            rid = r.request_id
+            ctx.check(rid in pending, f"unknown or duplicate response {rid} after reading resumed")
+            pending.remove(rid)
+            ctx.check(r.ok, f"request {rid} of the client that had stopped reading: {r.status}")
+            ctx.check(r.message == ("GET" if rid in answers else "PUT"), f"wrong operation for response {rid}")
+            if rid in answers:
+                received = (r["Version"], r["Value"])
+                ctx.check(received in answers[rid],
+                          f"GET {rid} returned version {r['Version']} with bytes that are not the value of this "
+                          "version; another client had overwritten the key before the response was read (REQ-F1-SEM-001)")
+                old += received == answers[rid][0]
         rest.join(timeout=30)
+    reply_size = len(s.response("GET", 0, "OK", {"Version": 1, "Value": value}))
+    check_backlog(ctx, read, done, len(frames[0]), old * reply_size, written)
+
+
+def check_backlog(ctx, read, done, frame, replies, written):
+    held = max(0, read - done * frame)
+    unwritten = max(0, replies - written)
+    ctx.note("reading_stops", {"put_bytes_read": read, "puts_processed": done, "held_bytes": held,
+                               "old_response_bytes": replies, "written_upper_bound": written,
+                               "unwritten_lower_bound": unwritten})
+    # If the earlier replies alone exceeded the limit, no subsequent PUT
+    # bytes could be read. Otherwise allow the whole frame crossing the limit.
+    ctx.check(not read or (unwritten <= BACKLOG and held + unwritten <= BACKLOG + frame),
+              f"the server read on with {held} bytes of requests it had not processed and at least "
+              f"{unwritten} bytes of unwritten responses (16 MiB plus at most one frame)")
 
 
 def _send_until_stalled(sock: socket.socket, data: memoryview, stall_s: float = 2.0) -> int:
@@ -110,10 +134,23 @@ def _send_rest(sock: socket.socket, data: memoryview) -> None:
 def bytes_read(ctx, sock: socket.socket, sent: int) -> int:
     """What the server process has read of the bytes sent: all but those still in one of the two kernels."""
     unacknowledged = struct.unpack("i", fcntl.ioctl(sock, termios.TIOCOUTQ, bytes(4)))[0]
+    return sent - unacknowledged - _server_socket(ctx, sock)["unread"]
+
+
+def bytes_written(ctx, sock: socket.socket) -> int:
+    """Upper bound for replies handed to TCP while the client has read nothing.
+    Sample the server first. Every byte it has written is either still queued
+    there or already received by the client. Unacknowledged bytes may count twice."""
+    outgoing = _server_socket(ctx, sock)["outgoing"]
+    received = struct.unpack("i", fcntl.ioctl(sock, termios.FIONREAD, bytes(4)))[0]
+    return outgoing + received
+
+
+def _server_socket(ctx, sock: socket.socket) -> dict:
     client, server = sock.getsockname()[1], sock.getpeername()[1]
-    unread = [row["unread"] for row in _sockets(ctx) if (row["port"], row["peer"]) == (server, client)]
-    ctx.check(unread, "the server closed the connection of a client that was not reading its responses")
-    return sent - unacknowledged - unread[0]
+    matches = [row for row in _sockets(ctx) if (row["port"], row["peer"]) == (server, client)]
+    ctx.check(len(matches) == 1, "expected one server socket for the client that was not reading its responses")
+    return matches[0]
 
 
 def _settled(measure, interval_s: float = 1.0, timeout_s: float = 10.0) -> int:

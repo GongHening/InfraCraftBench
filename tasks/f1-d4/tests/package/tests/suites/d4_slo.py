@@ -9,7 +9,7 @@ import random
 from native_grader.context import Inconclusive
 # early_stopping_pass is the grader rule (native_grader.stats) that the A suite already uses through
 # its own _common module; suites may import only from the suite directory.
-from _b2_load import exact_bound
+from _b2_load import exact_bound, verify_keys
 from _common import early_stopping_pass
 from _d4_helpers import Client, LeaderObserver, Ledger, initial, response_ok, write_json
 
@@ -49,6 +49,7 @@ def verify_workload(ctx, summary, leader):
     with Client(ctx, first=leader) as client:
         r = response_ok(ctx, client.get(key.encode("ascii")), "read back WL-F1-B PUT")
         ctx.check(r["Version"] >= version and len(r["Value"]) == 1024, "acknowledged WL-F1-B write lost")
+        verify_keys(ctx, summary, client.get)
         for i in random.Random(ctx.seed).sample(range(1000000), 16):
             r = response_ok(ctx, client.get(f"k{i:015d}".encode("ascii")), "read back WL-F1-B preload")
             ctx.check(r["Version"] >= 1 and len(r["Value"]) == 1024, "invalid WL-F1-B readback")
@@ -67,7 +68,7 @@ def leader_latency(ctx):
     threshold = ctx.cal.get("p99_B_ms", 15)
     window = ctx.cal["fast_load_window_s"]
     warmup = ctx.cal["fast_load_warmup_s"]
-    args = ["idload", "run", "--kvp", ctx.kvp_json(), "--endpoints", str(endpoints),
+    args = ["idload", "run", "--verify-keys", "--kvp", ctx.kvp_json(), "--endpoints", str(endpoints),
             "--workload", ctx.workload("WL-F1-B"), "--rate", str(rate),
             "--slo", f"GET={threshold},PUT={threshold}", "--window", str(window), "--warmup", str(warmup),
             "--seed", str(ctx.seed), "--out", str(result_path)]

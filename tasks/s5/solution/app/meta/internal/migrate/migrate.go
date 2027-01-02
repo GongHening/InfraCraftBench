@@ -65,6 +65,36 @@ func (s *Scheduler) Enabled() bool {
 	return setting == "running"
 }
 
+func widestStripe(obj *state.Object) int {
+	return min(dataCount, len(obj.Chunks)) + 3
+}
+
+// BlockedReason reports a cluster-wide block only if no beneficial replicated
+// object can be placed. With no such objects, consider the smallest possible
+// beneficial stripe (two data fragments and three parity fragments).
+func BlockedReason(core *cluster.Core) any {
+	if reason := core.MigrationBlock(); reason != nil {
+		return reason
+	}
+	candidates := placement.FromInventory(core.Inv, core.NodeUp, core.UsedBytes)
+	if _, err := placement.Fragments(candidates, dataCount+3); err == nil {
+		return nil
+	}
+	width := 0
+	for _, obj := range core.State.Objects() {
+		if obj.Live && obj.State == state.Replicated && beneficial(obj) && (width == 0 || widestStripe(obj) < width) {
+			width = widestStripe(obj)
+		}
+	}
+	if width == 0 {
+		width = 5
+	}
+	if _, err := placement.Fragments(candidates, width); err != nil {
+		return "placement_unavailable"
+	}
+	return nil
+}
+
 // Force queues an object regardless of its last access time.
 func (s *Scheduler) Force(id uint64) error {
 	if !s.Enabled() {
@@ -85,6 +115,12 @@ func (s *Scheduler) Force(id uint64) error {
 	}
 	if !beneficial(obj) {
 		return &cluster.APIError{Status: 409, Code: "NOT_BENEFICIAL", Message: "EC would not save space", Definite: true}
+	}
+	// The first stripe is the widest. Check it without reserving space or
+	// rejecting shorter stripes that still fit during a rack outage.
+	candidates := placement.FromInventory(s.core.Inv, s.core.NodeUp, s.core.UsedBytes)
+	if _, err := placement.Fragments(candidates, widestStripe(obj)); err != nil {
+		return &cluster.APIError{Status: 409, Code: "MIGRATION_BLOCKED", Message: "placement_unavailable", Definite: true}
 	}
 	s.mu.Lock()
 	s.forced[id] = true

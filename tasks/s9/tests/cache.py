@@ -41,7 +41,8 @@ class PowerCache:
             self.process = subprocess.Popen(
                 ["sudo", "-n", str(binary), "--mount", str(mount), "--backing", str(backing),
                  "--control", str(self.control), "--token", self.token, "--quota-bytes", str(limit),
-                 "--allow-other", "--reclaim-unlinked", "--oplog", str(self.trace)], stdout=stream, stderr=subprocess.STDOUT,
+                 "--allow-other", "--reclaim-unlinked", "--oplog", str(self.trace), "--log-write-hashes"],
+                stdout=stream, stderr=subprocess.STDOUT,
                 start_new_session=True)
         try:
             for _ in range(100):
@@ -93,9 +94,29 @@ class PowerCache:
                     rows.append({key: row[key] for key in ("op", "path", "to") if key in row})
         return rows
 
+    def file_operations(self, origin):
+        """Successful file operations in idfs completion order, relative to the trial clock."""
+        rows = []
+        with self.trace.open() as log:
+            for index, line in enumerate(log):
+                if not line.endswith("\n"):
+                    break  # only a trailing operation still being appended can be incomplete
+                row = json.loads(line)
+                if row["seq"] != index or row["t_ns"] <= 0:
+                    raise ValueError("incomplete idfs operation history")
+                op = row["op"]
+                if row["errno"] or op not in ("open", "create", "link", "rename", "unlink", "write", "fsync"):
+                    continue
+                out = {k: row[k] for k in ("op", "path", "to", "h", "off", "len", "sha256") if k in row}
+                out["t"] = row["t_ns"] / 1e9 - origin
+                if op in ("open", "create"):
+                    out["sync"] = bool(row["flags"] & (os.O_SYNC | os.O_DSYNC))
+                rows.append(out)
+        return rows
+
     def arm(self):
-        # The gate holds a real fsync before it commits, so that unsynced data exists when the
-        # power fails. In the middle of the download the next fsync belongs to a weight file.
+        # The gate holds a real fsync before it commits. That sync may be for
+        # a private journal or a weight file, depending on the implementation.
         return self.call("POST", "/arm", {"op": "fsync", "when": "before", "nth": 1})
 
     def wait_dirty(self):

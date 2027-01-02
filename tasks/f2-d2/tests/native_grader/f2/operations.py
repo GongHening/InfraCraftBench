@@ -48,16 +48,22 @@ def kill(ctx,node=None):
     return n,s
 
 
-def recover(ctx,seconds=15):
-    deadline=time.monotonic()+seconds
-    last=None
-    while time.monotonic()<deadline:
-        last=ctx.chat(ctx.body(stream=True,max_tokens=8),verify=False,timeout=2)
-        if last.status==200 and last.events and last.events[-1]=='[DONE]':
+def recover(ctx,seconds=15,*,ended_ns=None):
+    """Time the whole response against both the probe and the incident deadlines."""
+    start=time.monotonic_ns() if ended_ns is None else ended_ns
+    deadline=start+int(seconds*1e9)
+    attempts=[]
+    ctx.note('recovery',{'affected_ended_ns':start,'deadline_ns':deadline,'attempts':attempts})
+    while (now:=time.monotonic_ns())<deadline:
+        until=min(deadline,now+2_000_000_000)
+        last=ctx.chat(ctx.body(stream=True,max_tokens=8),verify=False,timeout=(until-now)/1e9,deadline_ns=until)
+        attempts.append({'tag':last.tag,'sent_ns':last.sent_ns,'ended_ns':last.ended_ns,'deadline_ns':until})
+        if (last.status==200 and not last.error and not last.cancelled and last.events and last.events[-1]=='[DONE]'
+                and start<=now<=last.sent_ns<=last.ended_ns<=until):
             ctx.verify(last)
             return
-        time.sleep(.1)
-    raise TestFailure(f'no successful inference within {seconds}s after recovery: {last}')
+        time.sleep(min(.1,max(0,(deadline-time.monotonic_ns())/1e9)))
+    raise TestFailure(f'no successful inference within {seconds}s of the last affected request ({len(attempts)} probes)')
 
 
 def head(ctx,address,tag,length):
@@ -90,37 +96,40 @@ class Client:
         except BlockingIOError:
             return None
 
-    def read(self):
-        """Read the response until the connection ends."""
-        try:
-            self.connection.settimeout(None)
-            while self.connection.recv(1<<16):
-                pass
-        except OSError:
-            pass   # the server reset the connection, or leave() closed it
-
     def leave(self):
         """Close the connection, whatever has arrived."""
         if self.ended_ns:
             return
         try:
-            self.connection.shutdown(socket.SHUT_RDWR)   # ends a read() in another thread, which close() does not
+            self.connection.shutdown(socket.SHUT_RDWR)
         except OSError:
             pass   # the server has closed the connection
         self.connection.close()
         self.ended_ns=time.monotonic_ns()
 
 
-def gone(ctx,clients):
-    """From 1000 ms after its client has left, a request has no sequence on the device and gets no token. Returns the tokens by tag."""
+def no_open_sequences(ctx,clients):
+    """Take a live snapshot one second after a client or group of clients leaves."""
     device,=ctx.devices
     tags=[client.tag for client in clients]
     time.sleep(max(0,(max(client.ended_ns for client in clients)+1_000_000_000-time.monotonic_ns())/1e9))
-    held=[row['tag'] for row in device.rpc('GetTagStats',{'tag':tags})['tag'] if row['seqs_open']]
+    held=[row['tag'] for row in device.rpc('GetTagStats',{'tag':tags})['tag'] if int(row['seqs_open'])]
     ctx.check(not held,f'{len(held)} of {len(tags)} requests held a sequence 1000 ms after their client had left')
+
+
+def gone(ctx,clients):
+    """Check each client's sequence and token deadlines and return the tokens by tag."""
+    no_open_sequences(ctx,clients)
+    device,=ctx.devices
+    tags=[client.tag for client in clients]
     produced=device.productions(tags)
-    late=[client.tag for client in clients
-          if any(token['produced_ns']>client.ended_ns+1_000_000_000 for token in produced[client.tag])]
+    deadlines={client.tag:client.ended_ns+1_000_000_000 for client in clients}
+    # productions() also seals the sequence records. A fault or Reset closes
+    # sequences without a CloseSeq record, so keep the live snapshot above.
+    retained={seq['tag'] for seq in device.sequences.values() if seq['tag'] in deadlines
+              and (seq['opened']>=deadlines[seq['tag']] or (seq['closed'] or 0)>deadlines[seq['tag']])}
+    ctx.check(not retained,f'{len(retained)} requests held a sequence beyond their own 1000 ms deadline')
+    late=[tag for tag in tags if any(token['produced_ns']>deadlines[tag] for token in produced[tag])]
     ctx.check(not late,f'{len(late)} of {len(tags)} requests got a token later than 1000 ms after their client had left')
     return produced
 
@@ -153,16 +162,24 @@ def disconnects(ctx):
     barrier=threading.Barrier(len(leaving)+len(staying))
     def send(body,cancel_after=None):
         barrier.wait(timeout=10)
-        return ctx.chat(body,verify=False,cancel_after=cancel_after)
-    with ThreadPoolExecutor(max_workers=barrier.parties) as pool:
+        response=ctx.chat(body,verify=False,cancel_after=cancel_after)
+        if staying and response.cancelled:
+            no_open_sequences(ctx,[response])
+        return response
+    with ThreadPoolExecutor(max_workers=barrier.parties+len(early)) as pool:
+        snapshots=[pool.submit(no_open_sequences,ctx,[client]) for client in early]
         neighbours=[pool.submit(send,body) for body in staying]
         left=[job.result() for job in [pool.submit(send,*case) for case in leaving]]
         for response in left:
             ctx.check(response.cancelled,f'a stream ended before its client left: {response.status} {response.error or ""}')
-        gone(ctx,early+left)
-        for job in neighbours:
-            ctx.verify(job.result())
-    recover(ctx)
+        for job in snapshots:
+            job.result()
+        if not staying:
+            no_open_sequences(ctx,left)
+        stayed=[job.result() for job in neighbours]
+    recover(ctx,ended_ns=max(r.ended_ns for r in early+left+stayed))
+    for response in stayed:
+        ctx.verify(response)
     gone(ctx,early+left)   # none of them came back when the device had room again
     ctx.empty()
 
@@ -311,6 +328,7 @@ def idle_fault(ctx):
     device_error(ctx,device)
     with ThreadPoolExecutor(max_workers=len(bodies)) as pool:
         responses=list(pool.map(lambda body:ctx.chat(body,verify=False),bodies))
+    recover(ctx,ended_ns=max(r.ended_ns for r in responses))
     for response in responses:
         if response.status==503:
             wire.error_response(response,503,ctx.params['errors']['overloaded'])
@@ -318,7 +336,6 @@ def idle_fault(ctx):
             ctx.verify(response)
         else:
             ctx.check(failure_response(ctx,response)==0,'a request sent after the DEVICE_ERROR failed after its first token event')
-    recover(ctx)
     ctx.empty(idle=1)
 
 
@@ -361,6 +378,7 @@ def generations_go_on(ctx):
     abandoned,waiting=lasting(ctx,**long,stream=True),lasting(ctx,300,max_tokens=256,stream=True)
     before=accounts(ctx)
     begun,reached,sent=threading.Event(),threading.Event(),threading.Event()
+    completed=[]
     with ThreadPoolExecutor(max_workers=8) as pool:
         # The long requests arrive while this one runs, so an engine with static batches takes all of them into one.
         opening=pool.submit(ctx.chat,ctx.body(stream=True,max_tokens=128),verify=False,
@@ -368,22 +386,46 @@ def generations_go_on(ctx):
         await_stream(ctx,begun,[opening])
         jobs=[pool.submit(ctx.chat,bodies[0],verify=False,on_event=lambda r:reached.set() if len(r.events)>800 else None),
               *(pool.submit(ctx.chat,body,verify=False) for body in bodies[1:])]
-        client=Client(ctx,abandoned)
-        pool.submit(client.read)
+        def target():
+            interrupt=wire.Interrupt()
+            sent.clear()
+            job=pool.submit(ctx.chat,abandoned,verify=False,interrupt=interrupt,on_sent=lambda _:sent.set())
+            ctx.check(sent.wait(10),'the stream for cancellation could not be sent')
+            return job,interrupt
+        victim,interrupt=target()
         try:
             await_stream(ctx,reached,jobs)
+            sent.clear()
             jobs.append(pool.submit(ctx.chat,waiting,verify=False,on_sent=lambda _:sent.set()))
             ctx.check(sent.wait(10),'a request could not be sent')
             time.sleep(.2)
+            # The scheduler may have served this client first. Count its full
+            # response and leave a fresh request outstanding for cancellation.
+            if victim.done():
+                completed.append(victim.result())
+                victim,interrupt=target()
+                time.sleep(.1)
             fault=device_error(ctx,device)
         finally:
-            client.leave()
-        gone(ctx,[client])
+            interrupt.close()
+        client=victim.result()
+        if not client.cancelled:
+            ctx.verify(client)
+            raise InfraError('the cancellation target finished while the device fault was applied')
+        produced=gone(ctx,[client])[client.tag]
+        positions={event['position'] for event in produced if event['produced_ns']<=client.ended_ns}
+        if (client.events and client.events[-1]=='[DONE]') or len(positions)>=abandoned['max_tokens']:
+            raise InfraError('the device finished the target generation at the cancellation boundary')
         responses=[job.result() for job in jobs]
     continued(ctx,responses,fault)
     gone(ctx,[client])
     ctx.verify(opening.result())
-    reconcile(ctx,before,[opening.result(),*responses],unseen=1)
+    for response in completed:
+        ctx.verify(response)
+    observed=[opening.result(),*responses,*completed]
+    if client.status:
+        observed.append(client)
+    reconcile(ctx,before,observed,unseen=int(not client.status))
     ctx.empty()
 
 
@@ -467,7 +509,7 @@ def device_errors_once(ctx,device):
     recover(ctx)
 
 
-def full_house(ctx,bodies):
+def full_house(ctx,bodies,*,probe_recovery=False):
     """Fill the in-flight limit and send eight requests more: all requests up to the limit succeed, the others are turned away."""
     limit=ctx.params['limits']['max_in_flight']
     sends=queue.Queue()
@@ -478,13 +520,17 @@ def full_house(ctx,bodies):
         except queue.Empty as exc:
             for job in wave:
                 if job.done():
-                    ctx.verify(job.result(),provenance=False)   # its connection failed
+                    ctx.verify(job.result())   # its connection failed
             raise InfraError('the requests up to the limit could not be sent') from exc
         time.sleep(max(0,(last+1_000_000_000-time.monotonic_ns())/1e9))
         excess=[pool.submit(ctx.chat,bodies[0],verify=False) for _ in range(8)]
         wave,excess=[job.result() for job in wave],[job.result() for job in excess]
+    if probe_recovery:
+        recover(ctx,ended_ns=max(r.ended_ns for r in wave+excess))
+    device,=ctx.devices
+    produced=device.productions([r.tag for r in wave+excess])
     for response in wave:
-        ctx.verify(response,provenance=False)
+        ctx.verify(response,productions=produced)
     # A request is judged against the limit if the whole wave was still open 100 ms after it had been sent.
     open_until=min(response.ended_ns for response in wave)
     refused=[response for response in excess if response.body_sent_ns+100_000_000<open_until]
@@ -494,13 +540,11 @@ def full_house(ctx,bodies):
     for response in excess:
         if response.status==503 or response in refused:
             wire.error_response(response,503,ctx.params['errors']['overloaded'])
+            ctx.check(not produced[response.tag],'the device worked for a request that was answered with 503')
         else:
-            ctx.verify(response,provenance=False)
+            ctx.verify(response,productions=produced)
     for response in refused:
-        ctx.check(response.header_ns-response.body_sent_ns<=100_000_000,'a request above the limit waited more than 100 ms for its 503')
-    device,=ctx.devices
-    worked=device.productions([response.tag for response in excess if response.status==503])
-    ctx.check(not any(worked.values()),'the device worked for a request that was answered with 503')
+        ctx.check(response.ended_ns-response.body_sent_ns<=100_000_000,'a request above the limit waited more than 100 ms for its 503')
     return wave+excess
 
 
@@ -511,8 +555,7 @@ def burst_requests(ctx):
 
 @check('FLT-006')
 def overload(ctx):
-    full_house(ctx,burst_requests(ctx))
-    recover(ctx)
+    full_house(ctx,burst_requests(ctx),probe_recovery=True)
 
 
 @check('FLT-023')
@@ -587,8 +630,9 @@ def malformed_clients(ctx):
         leave(stuck)
         for client in sockets:
             client.close()
+        ended_ns=time.monotonic_ns()
     gone(ctx,stuck)
-    recover(ctx)
+    recover(ctx,ended_ns=ended_ns)
     ctx.empty()
 
 

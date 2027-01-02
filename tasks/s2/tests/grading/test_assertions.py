@@ -115,8 +115,10 @@ class PredicateTest(unittest.TestCase):
             chunk = dict(sse(*rest)['chunks'][0], at_ms=again_ms + 20)
             again = dict(sequence, id=1, opened_ms=again_ms + 2, closed_ms=again_ms + 15, tokens=[dict(at_ms=again_ms + 10, token_id=8)])
             if layer == 'SDK':
+                request['response_headers'].update({'x-idd-stream-id': 'x', 'x-idd-release': 'sim-7b-v1'})
                 run['wire'].append(dict(request, id='one/again', sent_ms=again_ms, ended_ms=again_ms + 30, chunks=[chunk],
-                                        headers={**request['headers'], name: 'x'}))
+                                        headers={**request['headers'], name: 'x', 'x-idd-release': 'sim-7b-v1',
+                                                 'last-event-id': '0', 'idempotency-key': 'one'}))
             elif waits:
                 request['chunks'].append(chunk)
                 request['ended_ms'] = again_ms + 30

@@ -102,9 +102,9 @@ if __name__ == "__main__":
         print(json.dumps(rows))
     elif action == "ledger":
         from preload import snapshot
-        keys = [key for key in json.loads(Path("/ledger-keys.json").read_text())
-                if target in placement(key.encode())]
-        print(json.dumps(list(snapshot(Path(root)/target,keys,include_missing=True))))
+        receipts = json.loads(Path("/ledger-keys.json").read_text())
+        keys = [key for key in receipts if target in placement(key.encode())]
+        print(json.dumps(list(snapshot(Path(root)/target, keys, include_missing=True, receipts=receipts))))
     else:
         audit(Path(root), target, int(seed), repair_manifest(int(seed), source, target),
               "retained" if action == "retained" else "before")

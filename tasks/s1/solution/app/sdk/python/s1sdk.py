@@ -7,6 +7,8 @@ import threading
 import time
 from urllib.parse import urlsplit
 
+MAX_BODY = 24 * 1024 * 1024
+
 
 def failure(code, retryable=True):
     return {"status": "error", "code": code, "definite": False, "retryable": retryable}
@@ -39,8 +41,8 @@ class Client:
                 break
             peer = connection(endpoint.hostname, endpoint.port, timeout=remaining)
             timer = None
+            received = None
             try:
-                attempts += 1
                 peer.connect()
                 sock = peer.sock
 
@@ -57,8 +59,18 @@ class Client:
                 timer.start()
                 peer.request("POST", endpoint.path.rstrip("/") + "/v1/op", body,
                              {"Content-Type": "application/json"})
+                # Count a sent request, not a failed connection attempt.
+                attempts += 1
                 with peer.getresponse() as response:
-                    result = json.loads(response.read(24 * 1024 * 1024 + 1))
+                    expected = response.length
+                    reply = response.read(MAX_BODY + 1)
+                    received = time.monotonic()
+                    if len(reply) > MAX_BODY:
+                        raise ValueError("oversize response")
+                    # Bounded reads can return a parseable prefix on premature EOF.
+                    if expected is not None and len(reply) != expected:
+                        raise http.client.IncompleteRead(reply, expected - len(reply))
+                    result = json.loads(reply)
                 if (not isinstance(result, dict) or result.get("status") not in ("ok", "error")
                         or type(result.get("definite")) is not bool
                         or type(result.get("retryable")) is not bool):
@@ -73,7 +85,7 @@ class Client:
                 if timer is not None:
                     timer.cancel()
                 peer.close()
-            if time.monotonic() >= deadline:
+            if (received if received is not None else time.monotonic()) >= deadline:
                 result = failure("TIMEOUT")
                 break
             if result["status"] != "error" or not result["definite"] or not result["retryable"]:

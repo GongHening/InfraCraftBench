@@ -3,7 +3,7 @@
 # Built locally on demand. This package is independent of the grader image.
 [assets.idload]
 tag = "idload"
-local_image = "infracraftbench-idload:local"
+local_image = "infracraftbench-idload:local-v2"
 context = "infrastructure"
 dockerfile = "loadgen/Dockerfile"
 [assets.idload.paths]

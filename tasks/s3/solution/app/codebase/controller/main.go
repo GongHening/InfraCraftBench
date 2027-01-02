@@ -240,11 +240,43 @@ func stopGang(nodes []Node) {
 	stopping.Wait()
 }
 
+// A quota may accommodate a new generation beside the newest commit but
+// still be too small to keep the requested history at the end of the job.
+func retainedTail(spec Spec, steps []int) bool {
+	available := make(map[int]bool, len(steps))
+	for _, step := range steps {
+		available[step] = true
+	}
+	last, interval := spec.Steps-1, spec.Checkpoint.Interval
+	if !available[last] {
+		return false
+	}
+	step := last/interval*interval - 1
+	for kept := 1; kept < spec.Checkpoint.Keep && step >= 0; kept++ {
+		if !available[step] {
+			return false
+		}
+		step -= interval
+	}
+	return true
+}
+
 // endJob takes the write authority from the last cohort before it reports the terminal state.
 // BlobStore can still hold a complete upload of that cohort, which must not take effect later.
 func endJob(j *Job, state, cause string) {
 	for storage(j.ID, "end", map[string]any{}, nil) != nil {
 		time.Sleep(200 * time.Millisecond)
+	}
+	if state == "COMPLETED" {
+		var catalog struct {
+			Steps []int `json:"steps"`
+		}
+		for storage(j.ID, "catalog", nil, &catalog) != nil {
+			time.Sleep(200 * time.Millisecond)
+		}
+		if !retainedTail(j.Spec, catalog.Steps) {
+			state, cause = "FAILED", "retention_failed"
+		}
 	}
 	mu.Lock()
 	j.State = state

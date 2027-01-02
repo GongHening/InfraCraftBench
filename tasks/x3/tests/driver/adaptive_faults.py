@@ -7,6 +7,7 @@ from pathlib import Path
 import time
 
 from pod_faults import configure_service, kill_control
+from probes import traverse
 from trainer_faults import EventTail, kill_audited
 
 
@@ -90,7 +91,7 @@ class AdaptiveFaults:
         self.put('missing', control, key=None)
         self.put('late', dict(control, effective_update=self.target - 2))
         events = f'/v1/jobs/{job}/events?limit=100'
-        self.http.request('adaptive.before', 'GET', events, self.tenant, decode_json=False)
+        traverse(self.http, 'adaptive.before', events, self.tenant, 'after_seq', 'next_after_seq')
         start = time.monotonic_ns()
         status, _ = self.put('apply', self.body)
         self.record('decision', applied_ns=start, status=status)
@@ -100,7 +101,7 @@ class AdaptiveFaults:
             self.failure = f'valid staleness decision returned HTTP {status}'
             return
         # A repeat must not be able to fix up a missing drop from the first PUT.
-        self.http.request('adaptive.after', 'GET', events, self.tenant, decode_json=False)
+        traverse(self.http, 'adaptive.after', events, self.tenant, 'after_seq', 'next_after_seq')
         self.put('repeat', self.body)
         self.put('second', self.body, key='second')
         # Arm only after the previous LATEST is known and while the last reward

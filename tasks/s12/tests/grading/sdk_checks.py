@@ -136,9 +136,9 @@ def cases(fixture):
         {"code": "connection", "http_status": 200, "retryable": False, "attempts": 1})
     ok_body = lambda n: _json(200, f.completion(), f.headers())  # noqa: E731
     add("r-503-definite", "chat", dict(chat, idempotency_key=None, request_id=None),
-        lambda n: _error(503, "adapter_capacity", True, 1) if n == 0 else ok_body(n), {"result": "ok", "attempts": 2, "wait_s": 1})
+        lambda n: _error(503, "adapter_capacity", True, 1) if n == 0 else ok_body(n), {"result": "ok", "attempts": 2})
     add("r-429-definite", "chat", chat, lambda n: _error(429, "rate_limited", True, 2) if n == 0 else ok_body(n),
-        {"result": "ok", "attempts": 2, "wait_s": 2})
+        {"result": "ok", "attempts": 2})
     add("r-budget", "chat", chat, lambda n: _error(503, "overloaded", True, 1),
         {"code": "overloaded", "http_status": 503, "retryable": True, "attempts": 3})
     usage_rows = [dict({"adapter": f.adapter, "version": f.version, "release": f.release}, **BIG)]
@@ -198,8 +198,6 @@ class Handler(BaseHTTPRequestHandler):
             time.sleep(spec["seconds"])
             spec = _json(200, spec["then"])
             kind = "json"
-        # Taken before the reply leaves, so that a delay of this thread cannot shorten a measured wait.
-        record["replied_ms"] = now_ms()
         if kind == "sse":
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -211,6 +209,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(part)
                 self.wfile.flush()
                 time.sleep(0.02)
+            record["replied_ms"] = now_ms()
             self.close_connection = True
             return
         data = spec["body"] if kind == "raw" else json.dumps(spec["body"], ensure_ascii=False).encode()
@@ -222,6 +221,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
         self.wfile.flush()
+        record["replied_ms"] = now_ms()
 
     do_GET = do_POST = do_PUT = do_DELETE = _handle
 
@@ -230,10 +230,10 @@ class Testee:
     """One sdk-testee process speaking the framed protocol."""
 
     def __init__(self, executable, cwd, env, log_path, launch=None):
-        self.log = open(log_path, "wb")
-        argv = launch(executable) if launch else [str(executable)]
-        self.process = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                        stderr=self.log, start_new_session=True)
+        with open(log_path, "wb") as self.log:
+            argv = launch(executable) if launch else [str(executable)]
+            self.process = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                            stderr=self.log, start_new_session=True)
 
     def _exact(self, count, timeout):
         data, deadline = b"", time.monotonic() + timeout
@@ -260,13 +260,28 @@ class Testee:
         return value
 
     def close(self):
-        if self.process.poll() is None:
+        try:
+            if self.process.poll() is None:
+                try:
+                    os.killpg(self.process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            self.process.wait(timeout=10)
+        finally:
+            self.process.stdout.close()
             try:
-                os.killpg(self.process.pid, signal.SIGKILL)
-            except ProcessLookupError:
+                self.process.stdin.close()
+            except BrokenPipeError:
                 pass
-        self.process.wait(timeout=10)
-        self.log.close()
+
+
+def _start_testee(executable, source, env, log_path, launch):
+    testee = Testee(executable, source, env, log_path, launch=launch)
+    try:
+        return testee, testee.call({"cmd": "hello"})
+    except BaseException:
+        testee.close()
+        raise
 
 
 def run(source, out, env, seed, *, host="127.0.0.1", launch=None):
@@ -285,8 +300,7 @@ def run(source, out, env, seed, *, host="127.0.0.1", launch=None):
         testee = None
         try:
             try:
-                testee = Testee(executable, source, env, out / ("%s-testee.log" % lang), launch=launch)
-                results["hello"] = testee.call({"cmd": "hello"})
+                testee, results["hello"] = _start_testee(executable, source, env, out / ("%s-testee.log" % lang), launch)
             except (OSError, ValueError, TimeoutError, EOFError) as error:
                 results["hello"] = {"error": "%s: %s" % (type(error).__name__, error)}
                 testee = None
@@ -308,8 +322,8 @@ def run(source, out, env, seed, *, host="127.0.0.1", launch=None):
                         record["error"] = "%s: %s" % (type(error).__name__, error)
                         testee.close()
                         try:
-                            testee = Testee(executable, source, env, out / ("%s-testee-%s.log" % (lang, name)), launch=launch)
-                            testee.call({"cmd": "hello"})
+                            log = out / ("%s-testee-%s.log" % (lang, name))
+                            testee, _ = _start_testee(executable, source, env, log, launch)
                         except (OSError, ValueError, TimeoutError, EOFError):
                             testee = None
                 record["ended_ms"] = now_ms()
@@ -454,12 +468,13 @@ def retries(observations):
             ids = {r["headers"].get("x-juniper-request-id") for r in requests}
             bodies = {r["body_b64"] for r in requests}
             check(len(keys) == 1 and len(ids) == 1 and len(bodies) == 1, "%s %s: key, request id or body changed on retry" % (lang, name))
-            if "wait_s" in expect:
-                for previous, current in zip(requests, requests[1:]):
-                    wait = current["arrived_ms"] - previous["replied_ms"]
-                    low = 1000 * expect["wait_s"] - 5
-                    check(wait >= low, "%s %s: retry before Retry-After, waited %.0f ms" % (lang, name, wait))
-                    waits.append(wait)
+            for index, (previous, current) in enumerate(zip(requests, requests[1:])):
+                hint = case["script"](index)["headers"]["Retry-After"]
+                require(previous["replied_ms"] is not None, f"{lang} {name}: retry response end missing")
+                wait = current["arrived_ms"] - previous["replied_ms"]
+                low = 1000 * int(hint) - 5
+                check(wait >= low, "%s %s: retry before Retry-After, waited %.0f ms" % (lang, name, wait))
+                waits.append(wait)
         if case["op"] == "chat" and requests:
             headers = requests[0]["headers"]
             key = headers.get("idempotency-key", "")

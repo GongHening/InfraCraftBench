@@ -63,7 +63,7 @@ func(a *Internal) Status(id string,o *GroupState)error{
     g:=a.s.local(id);if g==nil{return errors.New("shard not present")}
     st:=g.node.Status();o.Leader=st.Leader;o.Leading=st.Role==raft.RoleLeader;o.Voters=st.Members;o.Applied=g.node.Applied()
     _,o.Used,_=g.eng.Stats();o.Hot=g.hot.Load();o.Sealed=g.eng.Fenced()
-    if o.Leading&&(o.Used>a.s.inv.Config.SplitBytes||o.Hot>=int64(a.s.inv.Config.HotSeconds)){o.Median=g.eng.SplitKey()}
+    if o.Leading&&(o.Used>a.s.inv.Config.SplitBytes||o.Hot>=int64(a.s.inv.Config.HotSeconds)){o.Median=interiorKey(g.def,g.eng.SplitKey())}
     return nil
 }
 func(s *Service) stateOf(id,shard string)(GroupState,error){var st GroupState;var e error
@@ -188,7 +188,12 @@ func (s *Service) migrate(t *Table, sh *Shard, src, dst string) error {
                 break
             }
         }
-        if _, err = s.change(leader, MemberRequest{sh.ID,next,"transfer"}); err != nil {return err}
+        if _, err = s.change(leader, MemberRequest{sh.ID,next,"transfer"}); err != nil {
+            // A voter reachable from the controller can be partitioned
+            // from the leader. The destination has caught up directly.
+            if next == dst {return err}
+            if _, err = s.change(leader, MemberRequest{sh.ID,dst,"transfer"}); err != nil {return err}
+        }
         leader,state,err = s.leader(*sh)
         if err != nil || leader == src {return errors.New("handoff to a remaining voter was not confirmed")}
     }
@@ -213,7 +218,11 @@ func (s *Service) migrate(t *Table, sh *Shard, src, dst string) error {
 }
 func(s *Service) split(t *Table,op *Operation)error{
     parent:=t.shard(op.Parent);if parent==nil{return errors.New("missing split parent")}
-    leader,_,e:=s.leader(*parent);if e!=nil{return e};var idx uint64
+    leader,state,e:=s.leader(*parent);if e!=nil{return e};var idx uint64
+    if !sameVoters(state.Voters,parent.Replicas) {
+        if s.confirmVoters(t,parent,leader,state.Voters) {return errPublishVoters}
+        return errors.New("split requires published voting members")
+    }
     if e=s.rpcCall(leader,"Seal",parent.ID,&idx,3*time.Second);e!=nil{return e}
     left,right:=*parent,*parent;left.ID=fmt.Sprintf("s%d",op.First);right.ID=fmt.Sprintf("s%d",op.First+1)
     left.End,right.Start=op.Split,op.Split;left.Epoch,right.Epoch=t.Epoch+1,t.Epoch+1
@@ -259,12 +268,19 @@ func(s *Service) balance(t *Table)(*Shard,string,string){
 func(s *Service) applyPending(t *Table,ver uint64,op *Operation)error{
     var err error
     switch op.Kind{case "split":err=s.split(t,op)
+        if errors.Is(err, errPublishVoters) {
+            // The membership change raced admission. Persist it first
+            // and leave the split pending for the next reconciliation.
+            t.Epoch++
+            return s.storeCatalog(t,ver)
+        }
     case "quota":op.QuotaDecision,err=s.rebalanceQuota(t,*op.Quota,op.Epoch)
     case "move":sh:=t.shard(op.Parent);if sh==nil{return errors.New("unknown shard")};err=s.migrate(t,sh,op.From,op.To);sh.Epoch=t.Epoch+1
     case "join","retire":
         sh,src,dst:=s.balance(t)
         if sh!=nil{if err=s.migrate(t,sh,src,dst);err!=nil{return err};t.Epoch++;sh.Epoch=t.Epoch;return s.storeCatalog(t,ver)}
-        if op.Kind=="retire"{for _,sh:=range t.Shards{if slices.Contains(sh.Replicas,op.From){return errors.New("no eligible relocation")}};t.node(op.From).State="retired"}
+        if !balanced(t){return errors.New("stable placement is not balanced")}
+        if op.Kind=="retire"{t.node(op.From).State="retired"}
     }
     if err!=nil{return err}
     t.Epoch++;op.State,op.Epoch="done",t.Epoch;return s.storeCatalog(t,ver)
@@ -291,6 +307,15 @@ func(s *Service) reconcile(){
         }
         return
     }
+    changed:=false
+    for i:=range t.Shards {sh:=&t.Shards[i];id,st,e:=s.leader(*sh);if e!=nil{continue}
+        if !s.stableVoters(t,id,st.Voters){continue}
+        if !sameVoters(sh.Replicas,st.Voters) {
+            if !s.confirmVoters(t,sh,id,st.Voters){continue}
+            changed=true
+        } else if id!=sh.Leader {sh.Leader=id;sh.Epoch=t.Epoch+1;changed=true}
+        if !changed && s.inv.Config.AutoSplit && (st.Used>s.inv.Config.SplitBytes || st.Hot>=int64(s.inv.Config.HotSeconds)) && len(st.Median)>0 && bytes.Compare(st.Median,sh.Start)>0 && (sh.End==nil||bytes.Compare(st.Median,sh.End)<0){_,_=s.admit(t,ver,Operation{Kind:"split",Parent:sh.ID,Split:st.Median});return}}
+    if changed||ver==0 {t.Epoch++;_ = s.storeCatalog(t,ver);return}
     if s.inv.Config.AutoBalance {
         now:=time.Now()
         live:=s.observeData(t,now)
@@ -299,9 +324,4 @@ func(s *Service) reconcile(){
             return
         }
     }
-    changed:=false
-    for i:=range t.Shards {sh:=&t.Shards[i];id,st,e:=s.leader(*sh);if e!=nil{continue}
-        if id!=sh.Leader{sh.Leader=id;sh.Epoch=t.Epoch+1;changed=true}
-        if !changed && s.inv.Config.AutoSplit && (st.Used>s.inv.Config.SplitBytes || st.Hot>=int64(s.inv.Config.HotSeconds)) && len(st.Median)>0 && bytes.Compare(st.Median,sh.Start)>0 && (sh.End==nil||bytes.Compare(st.Median,sh.End)<0){_,_=s.admit(t,ver,Operation{Kind:"split",Parent:sh.ID,Split:st.Median});return}}
-    if changed||ver==0 {t.Epoch++;_ = s.storeCatalog(t,ver)}
 }

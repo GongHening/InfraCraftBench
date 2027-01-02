@@ -10,7 +10,7 @@ package sac
 
 /*
 #cgo CFLAGS: -std=c11 -O2 -I${SRCDIR}/../../../core/include
-#cgo LDFLAGS: -L${SRCDIR}/../../build/core -l:libsimaccel_core.a -pthread
+#cgo LDFLAGS: ${SRCDIR}/../../build/core/libsimaccel_core.a -pthread
 #include <stdlib.h>
 #include <string.h>
 #include "simaccel_core.h"

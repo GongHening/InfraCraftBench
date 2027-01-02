@@ -5,8 +5,8 @@ from functools import partial
 import itertools
 import json
 import subprocess
-import threading
 import time
+import uuid
 
 from common import NS, need, percentile, require
 from performance import load_coverage, observed_p99
@@ -30,7 +30,9 @@ def fault_rpc(cluster, worker, method, content=None):
     cluster.lifecycle.write(dict(argv=cmd, start_ns=started, end_ns=time.monotonic_ns(),
                                  exit_code=run.returncode, stdout=run.stdout, stderr=run.stderr))
     run.check_returncode()
-    return json.loads(run.stdout)
+    response = json.loads(run.stdout)
+    need(response.get("status", {}).get("code") == "OK", f"{worker}: {method} failed")
+    return response
 
 
 K = 10
@@ -141,39 +143,55 @@ def topology(grade, work):
     grade.trial("X2-IDX-004",measure)
 
 
+def pause_coverage(case, pauses):
+    """Require all scheduled batches to have actually reached the proxy during their pause."""
+    need(len(pauses) == 5 and all(end - start >= 300_000_000 for start, end in pauses),
+         "300 ms pause unavailable")
+    coverage = load_coverage(case, {"fault:worker-delay"}, pauses)
+    ops = pred.ops_of(case, "fault:worker-delay")
+    starts = [case.attempts(op)[0].start for op in ops if case.attempts(op)]
+    counts = [sum(start <= sent < end for sent in starts) for start, end in pauses]
+    need(coverage["operations"] == coverage["overlapping"] == 40 and counts == [8] * 5,
+         f"incomplete worker-delay overlap: {counts} first sends in the five pauses")
+    return dict(coverage, sends_per_pause=counts)
+
+
 def slow_worker(grade, work):
     cluster = work.cluster
     slow_name = cluster.names[on_worker(cluster,"w4")[0]]
-    injection, pauses = [], []
-    def slow():
-        for _ in range(5):
+    pauses, delayed = [], []
+    question = seed_question(work)
+    # Dispatch each batch only once pause has succeeded. Do not prolong a pause
+    # to wait for slow replies or count the time spent unpausing as stalled.
+    with ThreadPoolExecutor(max_workers=40) as pool:
+        for i in range(5):
+            if i:
+                time.sleep(.04)
             cluster.dc("pause",slow_name)
-            at = time.monotonic()
+            at = time.monotonic_ns()
             try:
-                time.sleep(.300)
+                for n in range(8):
+                    delayed.append(pool.submit(work.query, question, purpose="fault:worker-delay", k=K,
+                                               scheduled=at, gateway=n%2))
+                time.sleep(max(0, .3 - (time.monotonic_ns() - at)/NS))
+                pauses.append((at, time.monotonic_ns()))
             finally:
                 cluster.dc("unpause",slow_name)
-            end = time.monotonic()
-            injection.append(end-at)
-            pauses.append((int(at*NS), int(end*NS)))
-            time.sleep(.04)
-    background = threading.Thread(target=slow)
-    background.start()
-    delayed = queries(work,"fault:worker-delay",40)
-    background.join()
+        for task in delayed:
+            task.result()
 
     def delay():
         case = work.case("delay")
         ops = pred.ops_of(case,"fault:worker-delay")
         need(len(delayed) == len(ops) == 40, "incomplete gray-worker query schedule")
-        need(len(injection) == 5 and min(injection) >= .3, "300 ms pause unavailable")
+        coverage = pause_coverage(case, pauses)
         late = pred.late_after_50_ms(case, ops)
         ctx = pred.context(grade.runtime(case), case)
         verified = sum(pred.verify_load_response(ctx, case, op) for op in ops)
         upper = percentile([pred.latency(case,op) for op in ops],99)
         return {"p99_ms": observed_p99(upper), "slow_worker_p99_ms": upper,
-                "queries": len(delayed), "observed_pauses_s": injection,
-                "pause_load": load_coverage(case, {"fault:worker-delay"}, pauses),
+                "queries": len(delayed), "observed_pauses_s": [(end-start)/NS for start,end in pauses],
+                "pause_load": coverage,
                 "late_after_50_ms": late, "verified_retrieves": verified}
     grade.trial("X2-FT-003",delay)
 
@@ -289,6 +307,61 @@ def blobstore_outage(grade, work):
     grade.trial("X2-FT-006",blob)
 
 
+def stream_impact(case, purpose, target, before, confirmed, new_epoch=None):
+    """Count open sequences with client-visible output and identify the interrupted streams."""
+    by_tag = pred.device_sequences(case)
+    active, hit = [], []
+    for op in pred.ops_of(case, purpose):
+        x = pred.final(case, op)
+        if not x.is_stream or not x.complete:
+            continue
+        arrivals = [at for name, _, at in x.events() if name == "token"]
+        if not arrivals or not (x.start <= arrivals[0] < before <= confirmed < arrivals[-1] <= x.end):
+            continue
+        runs = by_tag.get(op.request_id, [])
+        ongoing = [s for s in runs if s.get("first_token_ns") and
+                   x.start <= s["opened_ns"] <= s["first_token_ns"] <= arrivals[0]
+                   and (s["closed_ns"] is None or s["closed_ns"] >= before)]
+        if ongoing:
+            active.append(op.request_id)
+        for s in ongoing:
+            if s["device"] != target:
+                continue
+            # Wipe changes the epoch and drops open sequences without a close record.
+            if new_epoch is not None and (s["epoch"] == new_epoch or s["closed_ns"] is not None):
+                continue
+            if any(r["completed"] and r["tokens"] and before <= r["opened_ns"] <= r["last_token_ns"] <= x.end
+                   and (r["device"] != target or r["epoch"] == new_epoch)
+                   for r in runs):
+                hit.append(op.request_id)
+                break
+    return dict(target=target, before_ns=before, confirmed_ns=confirmed, new_epoch=new_epoch,
+                active=active, interrupted=hit)
+
+
+def verify_slowdown(case, worker, injected, observed):
+    identity = injected["fault"]["id"]
+    matches = [f for f in observed["fault"] if f["id"] == identity and f["kind"] == "FAULT_SLOW"
+               and f["factor"] == 8 and f["label"] == "x2-device-slow"]
+    need(len(matches) == 1 and int(matches[0]["effects"]) > 0, "no observed effect of the 8x slowdown")
+    fault = matches[0]
+    start, end = int(fault["applied_ns"]), int(fault["ended_ns"]) or int(fault["end_ns"])
+    need(0 < start <= int(fault["first_effect_ns"]) < end, "invalid slowdown window")
+    tagged = pred.device_sequences(case)
+    slowed = []
+    for op in pred.ops_of(case, "fault:device-reset"):
+        x = pred.final(case, op)
+        if not x.ok:
+            continue
+        runs = [s for s in tagged.get(op.request_id, []) if s["device"] == worker and s["completed"]
+                and s["tokens"] and x.start <= s["opened_ns"] <= s["last_token_ns"] <= x.end]
+        require(runs, f"{x.id}: no completed answer on the remaining device")
+        if any(start <= (s.get("first_slow_step_ns") or 0) < end for s in runs):
+            slowed.append(op.request_id)
+    need(slowed, "no completed answer used a slowed device step")
+    return slowed
+
+
 def device_faults(grade, work):
     cluster = work.cluster
     question = seed_question(work)
@@ -296,42 +369,58 @@ def device_faults(grade, work):
 
     @contextmanager
     def wiped(worker):
-        fault_rpc(cluster,worker,"Wipe")
-        yield
+        reply = fault_rpc(cluster, worker, "Wipe")
+        yield int(reply["epoch"])
 
-    def strike(purpose, fault, *target):
-        """Let a fault hit long streamed answers. Returns the replies and how many streams it met."""
-        replies, ended = [], {}
-
-        def stream(number):
-            reply = work.answer(questions[number],purpose=purpose,stream=True,max_tokens=200)
-            ended[number] = time.monotonic()
-            return reply
-
-        for _ in range(3):
-            with ThreadPoolExecutor(max_workers=len(questions)) as pool:
-                streams = [pool.submit(stream,number) for number in range(len(questions))]
-                time.sleep(.2)
-                with fault(*target):
-                    struck = time.monotonic()
-                    replies += [task.result() for task in streams]
-            met = sum(end > struck for end in ended.values())
-            if met >= 2:
+    def strike(kind, worker=None):
+        """Repeat a bounded round if the fault missed the sequences or their first output."""
+        rounds = []
+        for attempt in range(3):
+            purpose = f"fault:stream:{kind}:{attempt}"
+            tags = [str(uuid.uuid4()) for _ in questions]
+            with ThreadPoolExecutor(max_workers=len(questions)+2) as pool:
+                streams = [pool.submit(work.answer, q, purpose=purpose, stream=True, max_tokens=200, rid=tag)
+                           for q, tag in zip(questions, tags)]
+                due = time.monotonic() + .2
+                if worker is None:
+                    # Sample both devices within the 200 ms lead time.
+                    time.sleep(.15)
+                    def opened(name):
+                        stats = fault_rpc(cluster, name, "GetTagStats", {"tag":tags})
+                        return sum(1 for s in stats["tag"] if s["seqs_open"] and int(s["tokens_produced"]))
+                    counts = dict(zip(("w6", "w5"), pool.map(opened, ("w6", "w5"))))
+                    worker = max(counts, key=counts.get)
+                time.sleep(max(0, due - time.monotonic()))
+                fault = wiped(worker) if kind == "wipe" else disconnected(cluster, ["generator-" + worker])
+                before = time.monotonic_ns()
+                with fault as epoch:
+                    confirmed = time.monotonic_ns()
+                    for task in streams:
+                        task.result()
+            log = frozen_devices(work, f"fault-{kind}-{attempt}")
+            case = work.case("strike", device_log=log)
+            for op in pred.ops_of(case, purpose):
+                x = pred.final(case, op)
+                require(x.is_stream and x.complete and not stream_shape(x), f"{x.id}: fault broke a stream")
+            impact = stream_impact(case, purpose, worker, before, confirmed, epoch)
+            rounds.append(impact)
+            if len(impact["active"]) >= 2 and impact["interrupted"]:
                 break
-        return replies, met
+        return worker, rounds
 
     def device():
-        waves = {"generator-w6 was isolated":strike("fault:stream:partition",disconnected,cluster,["generator-w6"]),
-                 "w5 was wiped":strike("fault:stream:wipe",wiped,"w5")}
-        fault_rpc(cluster,"w5","Wipe")
+        partitioned, lost = strike("partition")
+        reset, wiped_rounds = strike("wipe", "w5" if partitioned == "w6" else "w6")
+        waves = {"partition":lost, "wipe":wiped_rounds}
+        fault_rpc(cluster,reset,"Wipe")
         start = time.monotonic_ns()
-        slow = fault_rpc(cluster,"w6","Inject",{"kind":"FAULT_SLOW","factor":8,"label":"x2-device-slow",
-                                              "end_ns":start+15_000_000_000})
-        with disconnected(cluster,["generator-w5"]):
+        slow = fault_rpc(cluster,partitioned,"Inject",{"kind":"FAULT_SLOW","factor":8,"label":"x2-device-slow",
+                                                       "end_ns":start+15_000_000_000})
+        with disconnected(cluster,["generator-"+reset]):
             answer_results = work.parallel(lambda i:work.answer(question, purpose="fault:device-reset",max_tokens=4,
                                                                stream=i%2==0),range(16),workers=4)
-        findings = fault_rpc(cluster,"w6","ListFaults",{"include_ended":True})
-        write_json(cluster.path/"device-fault.json",dict(inject=slow,observed=findings))
+        findings = fault_rpc(cluster,partitioned,"ListFaults",{"include_ended":True})
+        write_json(cluster.path/"device-fault.json",dict(inject=slow,observed=findings,rounds=waves))
         successes = sum(r[0] == 200 for r in answer_results)
         require(successes >= .99*len(answer_results),f"device fault answer success {successes}/{len(answer_results)}")
         case = work.case("device-fault", device_log=frozen_devices(work,"fault"))
@@ -339,14 +428,14 @@ def device_faults(grade, work):
         analyses = pred._answer_problems(rt,case,purpose="fault:device-reset")
         require(len(analyses) == successes and all(not bad for _,bad in analyses),"device failover answer differs from the oracle")
         streams = [pred.final(case,op) for op in pred.ops_of(case,"fault:stream")]
-        for x in streams:
-            problems = stream_shape(x) if x.is_stream else [f"status {x.status} without an event stream"]
-            require(not problems,f"{x.id}: a fault broke a stream: {', '.join(problems)}")
         checked = pred._answer_problems(rt,case,purpose="fault:stream")
         bad = [detail for _,problems in checked for _,detail in problems]
         require(len(checked) == len(streams) and not bad,"; ".join(bad[:3]) or "a stream has no complete answer")
-        for fault,(_,met) in waves.items():
-            need(met >= 2,f"{met} streams were under way when {fault}")
-        return {"answered":successes,"reset_device":"w5","slow_device":"w6",
-                "streams":{fault:{"answered":len(replies),"under_way":met} for fault,(replies,met) in waves.items()}}
+        for kind, rounds in waves.items():
+            need(len(rounds[-1]["active"]) >= 2 and rounds[-1]["interrupted"],
+                 f"{kind}: insufficient evidence of lost and resumed sequences on {rounds[-1]['target']} "
+                 f"after {len(rounds)} rounds")
+        slowed = verify_slowdown(case, partitioned, slow, findings)
+        return {"answered":successes,"reset_device":reset,"slow_device":partitioned,
+                "slowed_answers":len(slowed),"streams":waves}
     grade.trial("X2-FT-007",device)

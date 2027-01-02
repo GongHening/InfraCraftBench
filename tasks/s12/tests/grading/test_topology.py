@@ -18,6 +18,23 @@ import trial
 
 
 class Topology(unittest.TestCase):
+    @patch("fleet.cpu_partition", return_value=([], [], [], [], []))
+    def test_pair_reuses_salt_even_after_exhaustion(self, _partition):
+        def salts(side, pair):
+            plan = {"calls": [], "seed": 11}
+            fleet = Fleet(self.root / side, None, None, plan, side, "image", pair)
+            first = fleet.salt
+            with patch("trial.full_length_bodies", side_effect=[trial.Exhausted(), {}]):
+                trial.select_full_length(plan, fleet)
+            self.assertEqual(len(first), 16)
+            self.assertNotEqual(fleet.salt, first)
+            return first, fleet.salt
+
+        a = salts("submission", "pair")
+        self.assertEqual(a, salts("reference", "pair"))
+        self.assertNotEqual(a, salts("other", "another"))
+        self.assertNotEqual(salts("standalone", None), salts("standalone-again", None))
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -125,6 +142,15 @@ class Topology(unittest.TestCase):
         self.trial.clock.at.assert_called_once_with(946000)
         self.assertEqual(self.trial.faults[0]["detail"], {"transfers": [{"release": "ja-2-r3", "mode": "stalled", "at_ms": 7}]})
 
+    def test_blob_transfers_are_attributed_to_the_originating_node(self):
+        self.fleet.engines = {"d1": (self.hosts["d1"], 9333), "d2": (self.hosts["d2"], 9333)}
+        self.trial.by_release = {"ja-1-r1": {"blob_prefix": "adapters/sim-7b-v1/ja-1/r1/"}}
+        row = dict(peer=self.hosts["d2"], path="/adapters/sim-7b-v1/ja-1/r1/adapter-0000.bin", bytes=200,
+                   status=200, started_ns=80, first_body_ns=90, ended_ns=102)
+        self.fleet.blob_observations = [row, dict(row, status=401), dict(row, path="/other"), dict(row, ended_ns=99)]
+        self.assertEqual(self.trial.downloads_at(100), [dict(node="d2", release="ja-1-r1", bytes=200,
+                                                            started_ms=80, first_body_ms=90, ended_ms=102)])
+
     def test_reference_and_extended_fault_schedule(self):
         for names, expected in [(["router", "registry"], ["registry", "router", "registry"]),
                                 (["combined"], ["combined"] * 3),
@@ -168,6 +194,24 @@ def grammar_observations(seed, send_invalid=False):
 
 
 class SDK(unittest.TestCase):
+    def test_each_budget_retry_wait_counts(self):
+        for lang in sdk_checks.LANGUAGES:
+            case = sdk_checks.cases(sdk_checks.Fixture(11))["r-budget"]
+            args = case["args"]
+            requests = [dict(headers={"idempotency-key": args["idempotency_key"],
+                                     "x-juniper-request-id": args["request_id"]}, body_b64="",
+                             arrived_ms=at, replied_ms=at + 5) for at in (0, 1005, 2410)]
+            record = dict(reply={"attempts": 3}, requests=requests)
+            with patch("sdk_checks._cases", return_value=[(lang, "r-budget", case, record)]):
+                self.assertEqual(sdk_checks.retries({})["sdk_retry_max_ms"], 1400)
+                for index in (1, 2):
+                    with self.subTest(lang=lang, attempt=index), self.assertRaisesRegex(Violation, "before Retry-After"):
+                        requests[index]["arrived_ms"] -= 500
+                        try:
+                            sdk_checks.retries({})
+                        finally:
+                            requests[index]["arrived_ms"] += 500
+
     def test_wire_proof_and_negatives(self):
         observations = grammar_observations(529177)
         sdk_checks.grammar(observations)

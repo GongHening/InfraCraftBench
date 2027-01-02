@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 import threading
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from coordinator.api import Server
@@ -18,6 +19,16 @@ SPEC = dict(name="test", seed=5, max_steps=20, world_size=4, model=dict(memory_l
 
 class ApiTest(unittest.TestCase):
     def setUp(self):
+        self.unavailable = set()
+
+        def processes(worker, endpoint, timeout):
+            if worker["id"] in self.unavailable:
+                raise ConnectionRefusedError("agent restarting")
+            return []
+
+        probe = patch("coordinator.agents.call", side_effect=processes)
+        probe.start()
+        self.addCleanup(probe.stop)
         self.platform = Platform([dict(id=f"worker-{i}") for i in range(4)], "/nowhere")
         server = Server(("127.0.0.1", 0), self.platform)
         self.addCleanup(server.server_close)
@@ -34,7 +45,7 @@ class ApiTest(unittest.TestCase):
 
     def refusal(self, method, path, body=None):
         status, reply = self.request(method, path, body)
-        return status, reply["error"]
+        return status, reply.get("error")
 
     def submit(self):
         status, view = self.request("POST", "/v1/jobs", SPEC)
@@ -67,6 +78,23 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(self.refusal("GET", "/v1/job"), (404, "not_found"))
         self.assertEqual(self.refusal("DELETE", "/v1/jobs"), (404, "not_found"))
         self.assertEqual(self.refusal("GET", "/v1/jobs/j-000000000000/events"), (404, "job_not_found"))
+
+    def test_admission_uses_live_agents_during_replacement(self):
+        self.platform.workers.extend(dict(id=f"worker-{i}") for i in (4, 5))
+        self.unavailable.add("worker-5")
+        denied = (409, "insufficient_workers")
+        self.assertEqual(self.refusal("POST", "/v1/jobs", dict(SPEC, world_size=6)), denied)
+        self.assertEqual(self.platform.jobs, {})
+        job = self.submit()
+        self.begin(job)
+        path = f"/v1/jobs/{job.id}/resize"
+        events = list(job.events)
+        self.assertEqual(self.refusal("POST", path, dict(world_size=6)), denied)
+        self.assertEqual(job.events, events)
+        self.assertIsNone(job.resize)
+        self.unavailable.clear()
+        self.assertEqual(self.request("POST", path, dict(world_size=6)), (202, {"accepted": True, "from": 4, "to": 6}))
+        self.assertEqual(self.request("POST", "/v1/jobs", dict(SPEC, world_size=6))[0], 201)
 
     def test_resize_and_cancel(self):
         job = self.submit()

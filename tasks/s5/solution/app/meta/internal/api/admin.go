@@ -14,6 +14,7 @@ import (
 	"tidewater/meta/internal/chunkclient"
 	"tidewater/meta/internal/cluster"
 	"tidewater/meta/internal/metrics"
+	"tidewater/meta/internal/migrate"
 	"tidewater/meta/internal/state"
 )
 
@@ -78,7 +79,7 @@ func (h *Handler) clusterView(w http.ResponseWriter) {
 		"features":         cluster.Features,
 		"members":          members,
 		"nodes":            nodes,
-		"migration":        map[string]any{"state": h.migrationSetting(), "blocked_reason": h.core.MigrationBlock()},
+		"migration":        map[string]any{"state": h.migrationSetting(), "blocked_reason": migrate.BlockedReason(h.core)},
 	})
 }
 
@@ -117,7 +118,7 @@ func (h *Handler) migrationStatus() map[string]any {
 	setting, migrated := h.core.State.Migration()
 	return map[string]any{
 		"state":                        setting,
-		"blocked_reason":               h.core.MigrationBlock(),
+		"blocked_reason":               migrate.BlockedReason(h.core),
 		"objects":                      counts,
 		"logical_bytes":                logical,
 		"migrated_logical_bytes_total": u64(migrated),

@@ -45,6 +45,13 @@ At least two of three clean seeds must satisfy the paired memory budget.
 Both internal timing controls run as part of the normal case matrix. The
 synchronous control is diagnostic and decides no check.
 
+For publication, the observer checks the write epoch at remote manifest
+installation, as defined in `task/interfaces/io.md`. A worker exit does not
+itself advance that epoch. A complete generation installed with the current
+epoch remains durable if its report arrives after a crash. The next epoch
+fences every outstanding request from the previous one. The pause measurement
+still uses the `manifest_durable` observation in `task/interfaces/measurements.md`.
+
 The S3-ACK gate requires both receipt cuts on all three seeds. The grader
 joins the original upload and storage version history with observed I/O
 and worker deaths, pinned restore reads and the replayed training interval.

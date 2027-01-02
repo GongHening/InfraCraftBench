@@ -29,7 +29,7 @@ the router is ready again, and then a finalize or rollback during which the cont
 are killed. Its three gates check routing and stored responses (S13-RTR-001), the charges
 (S13-BIL-003) and the end of the rollout (S13-CTL-002).
 The evaluator compares returned tokens with the SimAccel oracle for the reported serving tuple using a
-secret per-run salt.
+private salt shared by the reference and submission for the same plan and seed in a pair.
 
 **Check results.** A functional check passes only if its predicate holds and its required
 observations are complete. A violated predicate is FAIL, and so are missing or insufficient

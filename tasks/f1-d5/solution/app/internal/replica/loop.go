@@ -198,7 +198,7 @@ func (n *Node) publish() {
 		return
 	}
 	if s.Role == raft.RoleLeader && n.pub.Role != raft.RoleLeader {
-		n.leaderBase, n.leaderMono = max(time.Now().UnixNano(), n.lastLogTs), time.Now()
+		n.leaderBase, n.leaderMono = n.cfg.Clock.termClock(time.Now(), n.lastLogTs)
 		// The leadership clock may already be past an expiry after a restart.
 		// Only a timestamp actually present in the log can cover that expiry.
 		n.lastPropTs = n.fsm.clock.Load()
@@ -240,9 +240,7 @@ func (n *Node) failAll(ps []*proposal, o Outcome) {
 	}
 }
 
-// clusterNow is the leader's clock for new entries: the wall clock read once
-// when it became leader (but never behind the log), advanced by the
-// monotonic clock, so that steps of the wall clock do not affect it.
+// clusterNow advances the term clock monotonically, also across wall steps.
 func (n *Node) clusterNow() int64 { return n.leaderBase + int64(time.Since(n.leaderMono)) }
 
 // stampTs returns the time for a new entry: never behind an earlier one.

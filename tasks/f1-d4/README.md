@@ -4,9 +4,9 @@
 
 Run `./icb grade --task F1-D4 --out NEW_DIR` from the repository root to grade the reference.
 Add `--submission DIR` to grade a submission. See [grading](../../docs/grading.md) for host options and results.
-The common image supplies the [F1 load generator](../../docs/grading.md#f1-load-generator).
+The [shared F1 package](../../docs/grading.md#f1-load-generator) supplies the load generator, history checker and fault volume.
 
-The verifier profile is `single-host-v4-paired-compact1`. Each of the 118 required checks earns its assigned points once. The 2 diagnostic checks have no weight.
+The verifier profile is `single-host-v5-paired`. Each of the 118 required checks earns its assigned points once. The 2 diagnostic checks have no weight.
 
 ## Task
 
@@ -33,7 +33,12 @@ The reference can obtain a read index from the leader for a follower's snapshot 
 For GET and SCAN it checks the leader's term and combines the read time with the replicated
 clock to filter expired entries. An earlier conditional write that may still affect an
 expired key must settle before that decision. Duplicate session requests return the cached
-result without extending the retention period.
+result without extending the retention period. When a full volume prevents new writes,
+a read barrier lets the server consult retained session outcomes before refusing a retry.
+
+Raft commits through each configuration change separately. It recalculates the durable
+quorum for the suffix with the new voters. A removed member stops receiving log entries,
+drops its in-memory database and session table, and keeps a durable prefix for rejoining.
 
 ## Layout
 
@@ -82,12 +87,18 @@ The hidden marker is the value of `hidden` in `tests/canary.hidden.yaml`. If thi
 - `FLT-008` applies bounded ENOSPC to the initial members. `RULE-DUR-003-S3` adds a spare, waits for it to catch up and removes an original follower. It verifies the committed set and faults those three volumes. `B-FLT-011` adds a power cut and checks the recovered ledger. The grader records each volume's control acknowledgments and change in ENOSPC count. A member can write entirely within reserved extents. Both successful PUT and DELETE replies must finish within 10 seconds of the final confirmed clear. DUR-003 imposes no response requirement while only a subset is full.
 - `FLT-014` issues a GET while the volume holds a flush. If the hold misses, it probes writes on individual members so synchronous writes also exercise the observation. The grader abandons a blocked operation after SIGKILL and checks the recovered value and version. The GET may block. Any new value it observed must survive the cut.
 - `B-FLT-012` and `B-FLT-013` select one persisted nonzero byte on a stopped member. They retry selection on other members and other extents when no byte was changed. Missing fault evidence is an infrastructure error. They check the affected member's own refusal event or data responses as well as the cluster's ledger.
+- `B-FLT-005` samples each node's service RSS against the configured capacity and the KVP connections directed to that node. The 64 workload connections and one control connection all target the bound leader.
+- `B-FLT-014` gates a write, a completed sync or a pending rename on the member handling a snapshot request before starting concurrent PUTs. At least one operation must remain blocked through the cut with the request outstanding. The grader checks recovery after every cut.
+- `B-OPS-004` measures each node's readiness from the node agent's process start timestamp. Readiness replies must complete within 200 ms. Leader election has its own interval after readiness.
+- `OPS-008` keeps the session workload running until the three rolling outages and catch-ups are complete, then drains it and checks that each outage saw PUTs.
 - `FLT-034` sends a GET to the newly elected leader at least 100 ms after the original PUT acknowledgment plus its TTL. There are no intervening writes or clock shifts. `FLT-035` isolates a follower while the majority overwrites and deletes keys, then requests a snapshot on the lagging member and restores connectivity. An isolated failure can be retried after healing. Every 200 must cover the acknowledged write count and increment that member's counter. After power loss the grader checks each persisted index, reads the data and retries the original session writes. Neither the file layout nor the catch-up mechanism is prescribed.
 - Availability samples record the initial member, redirects, send and completion times, status, value and version. REP-004 checks definite replies, latency and redirects. Scenarios that also exercise REP-001 independently compare GETs with successful writes and deletions, leaving a rejected write without effect.
 
 ### Same-host performance comparison
 
 `B-SLO-001` and `B-SLO-003` use WL-F1-A to measure the baseline and slow-connection scenarios, and `SLO-005` measures WL-F1-B sent to the leader with three members. All three measurements schedule 4,000 arrivals per second and compare GET and PUT separately. `B-SLO-004` compares successful PUT/s and write tail latency over the same window on the closed-loop WL-F1-W with `sync=always`. `B-SLO-006` compares the write tail latency during a snapshot; the snapshot must succeed and overlap the measurement. That makes 9 metrics.
+
+Paired loads check versions and complete values against the operations for the same key and re-read sampled keys after draining the writers. The membership and snapshot workload histories use the first 64 bits of SHA-256 over the complete value, including the preload and final reads. A serial session that receives an unexpected SESSION_EXPIRED fails the check.
 
 Tail latency is the smallest time bound that satisfies the original binomial test at 99% confidence. Open-loop latency counts from the scheduled send time, and a key that was preloaded and has been neither deleted nor expired must hit. Closed-loop writes count from the actual send time. For latency, submission × 0.95 ≤ reference must hold. For successful throughput, submission ≥ reference × 0.95 must hold.
 
@@ -98,7 +109,8 @@ The supervisor verifies the hard requirements and the evidence by check ID. If a
 Run `./icb grade --task F1-D4 --out NEW_DIR [--submission DIR]` as described in the [grader guide](../../docs/grading.md). The launcher resolves the names in `task.toml` using the [image](../../images/catalog.toml) and [asset](../../assets/catalog.toml) catalogs. It prepares the following settings before the supervisor starts `tests/test.sh --repo <checkout> --out <empty-dir> [--submission <submission>]`.
 
 - `CB_F1_D4_IMAGE` defaults to the `f1-d4` image (`f1-d4-image-0fe2f683`). The build of the submission, the five nodes and the deployer container all use this image.
-- `CB_F1_D4_TOOLS` points to the unpacked `f1-d4-tools` package (`f1-d4-tools-v2-20261204-905a79e5`). It holds four grading tools: `idnode` (node agent), `idload` (load generator), `idcheck` (linearizability checker) and `idfs` (fault-injecting volume).
+- `CB_F1_D4_TOOLS` points to the unpacked `f1-d4-tools` package (`f1-d4-tools-v2-20261204-905a79e5`). The adapter uses only its `idnode` (node agent).
+- `CB_IDLOAD_DIR` must contain the current shared `idload` (load generator), `idcheck` (linearizability checker) and `idfs` (fault-injecting volume). The adapter requires all three even when the base kit has its own copies.
 - `CB_GRADE_TIMEOUT_S` defaults to 72000 unless the caller sets it. See “Grading time limit”.
 
 The adapter also reads the following environment variables, all of which have defaults:
@@ -110,7 +122,7 @@ The adapter also reads the following environment variables, all of which have de
 | `CB_F1_D4_CIDR` | `10.77.48.0/20` | The subnet of this run's internal network. |
 | `CB_F1_D4_BOOTSTRAP_PROBE` | Empty | Runs only the listed checks, for maintainers troubleshooting the environment. Checks not listed are recorded as not observed. |
 
-Without `CB_F1_D4_TOOLS` the adapter compiles the tools on the spot; without `CB_F1_D4_IMAGE` it uses the local tag `infracraftbench-f1-d4:single-host-v1`. See "Image and tool recipes".
+Without `CB_F1_D4_TOOLS` the adapter compiles the base kit on the spot. Without `CB_F1_D4_IMAGE` it uses the local tag `infracraftbench-f1-d4:single-host-v1`. See "Image and tool recipes".
 
 ### What the adapter does
 
@@ -119,7 +131,7 @@ Without `CB_F1_D4_TOOLS` the adapter compiles the tools on the spot; without `CB
 1. Checks Docker, privileges, required commands, Python modules, CPU, memory, the subnet, FUSE, path length and the kernel's network-fault features; see "Host requirements".
 2. Copies this task's package, public specification and statement to `<out>/package`. Without `--submission`, creates `<out>/reference` and runs `solution/solve.sh` to put the reference solution there.
 3. Writes to `evaluator.sha256` the SHA-256 of every file in the grading package, and of `runtime/idfs.go`, `runtime/Dockerfile`, `materialize.py`, `native.py`, `normalize.py`, `performance.json`, `profile.json` and `test.sh`.
-4. If the directory that `CB_F1_D4_TOOLS` names has no executable `idfs`, runs `tests/runtime/prepare` to compile the four tools into `<out>/tooling`. Then installs `idload` from the separate `CB_IDLOAD_DIR` package and the other three tools in `<out>/paired-tools`, and writes the SHA-256 of the four tools actually used to `tools.sha256`.
+4. If the directory that `CB_F1_D4_TOOLS` names has no executable `idnode`, runs `tests/runtime/prepare` to compile the base kit into `<out>/tooling`. Then installs `idnode` from that kit and the three tools from `CB_IDLOAD_DIR` in `<out>/paired-tools`, and writes the SHA-256 of the four tools actually used to `tools.sha256`.
 5. Creates a directory and mounts a tmpfs with a 48 GiB limit on it, called the runtime directory below. The nodes' data volumes, temporary directories and logs are all in it.
 6. Runs `tests/materialize.py` as root: it copies `<out>/package` into the runtime directory, replaces the placeholder in the three files with the hidden marker, and writes the SHA-256 of every file after the replacement to `materialized-package.sha256`. The grading package with the real value exists only in the runtime directory and disappears with the unmount at the end of the run.
 7. Creates an internal Docker network labeled with this run and saves its configuration as `topology.json`, then runs a trial container with a node's specification to confirm that the image works and can see the runtime directory.
@@ -142,7 +154,7 @@ This task adjusts the single-host grading behavior through `tests/native.py`; se
 - Addresses. The five nodes of each deployment take a new set of addresses in this run's subnet: the 1st deployment uses the addresses at offsets 11 to 15 (10.77.48.11 to 10.77.48.15 in the default subnet), the n-th takes five consecutive addresses starting at offset `11 + 5 × (n − 1)`, and when the subnet is used up the sequence starts over. If the same set of addresses were used repeatedly, connections left in TIME_WAIT by the previous deployment would occupy the port combinations available to the grading client and make connections fail, so adjacent deployments do not use the same set.
 - Labels and records. The node and deployer containers are attached to this run's network instead, and carry the labels `org.infracraftbench.run=<run-id>` and `org.infracraftbench.role=<role>`. Every container start and stop is recorded in `containers.jsonl`. For each execution of a check, one line is written to `native/cases.jsonl`: the case, the seed, the deployment it ran on, the duration and how it ended.
 
-`tests/runtime/idfs.go` adds a control endpoint `POST /space-error` to `idfs`: within a limited count and time, requests that grow a file or preallocate space return ENOSPC, without actually occupying space. The three checks for "the volumes of all members are full" (`F1-D4-FLT-008`, `F1-D4-B-FLT-011`, `F1-D4-RULE-DUR-003-S3`) use it through `tests/package/tests/suites/_space_error.py`, at most 1024 times per member and for at most 60 seconds. This version omits `POST /fill` and applies the delay setting to reads too.
+The shared [idfs](../../infrastructure/fault-injection/idfs/) supports `POST /space-error`. Within a limited count and time, requests that grow a file or preallocate space return ENOSPC, without actually occupying space. The three checks for "the volumes of all members are full" (`F1-D4-FLT-008`, `F1-D4-B-FLT-011`, `F1-D4-RULE-DUR-003-S3`) use it through `tests/package/tests/suites/_space_error.py`, at most 1024 times per member and for at most 60 seconds. The volume also applies the delay setting to reads.
 
 When power loss is simulated, the service may exit on its own after being enumerated and before KILL is sent. If the node agent reports that the target process no longer exists, the grader re-checks the state of the corresponding service on that node. Only after confirming that the original process has exited does it go on to check the volume and the recovery result. When judging the exit code after an `fsync` fault, the grader also checks the normal exit codes recorded on that node during the power loss, to exclude exits caused by the KILL the grader sent.
 
@@ -234,7 +246,7 @@ By default the supervisor gives the adapter 43200 seconds. This task's `task.tom
 The three files in `tests/runtime/` are not run when grading with the published images; the adapter only records the SHA-256 of two of them in `evaluator.sha256`.
 
 - `prepare <checkout> <new-dir>` compiles the four grading tools: it copies `infrastructure`, installs `idfs.go` as `fault-injection/idfs/main.go`, and compiles with `go build -trimpath` (`CGO_ENABLED=0`) in a container of the build-and-node image, downloading the Go modules from proxy.golang.org. The four tools in the published tool image `f1-d4-tools-v2-20261204-905a79e5` were compiled in `f1-d4-image-0fe2f683`. [assets/pack.sh](../../assets/pack.sh) can package `<new-dir>/bin` so the launcher finds the four tools directly under `/infracraftbench-assets/`. When `CB_F1_D4_TOOLS` is not set, the adapter also uses `prepare` to compile on the spot.
-- `idfs.go` is the F1-D4 implementation of `fault-injection/idfs/main.go` used by `prepare`.
+- `idfs.go` preserves the original base kit recipe used by `prepare`. Grading always installs the shared volume from `CB_IDLOAD_DIR`.
 - `Dockerfile` is a substitute for when the published image is not available: when `prepare` cannot find the image `CB_F1_D4_IMAGE` names locally (by default `infracraftbench-f1-d4:single-host-v1`), it builds one from this file. It contains Go 1.27.2 on Debian, plus Python 3 and a few common tools.
 
 The published build-and-node image `f1-d4-image-0fe2f683` was not built from this `Dockerfile`. It is the published toolchain image `toolchain-abd627d7` (`docker.io/congraaa/infracraftbench:toolchain-abd627d7`, Ubuntu 24.04, Python 3.12) with Go replaced by 1.27.2: the contents of `/usr/local/go` come from the official go.dev archive `go1.27.2.linux-amd64.tar.gz` (SHA-256 `ecbadb99091a3f46e31f5f934b068b1864eafa7995211b39eaddf76996045fe5`). The repository has no recipe file for this step.

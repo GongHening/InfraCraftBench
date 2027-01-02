@@ -91,6 +91,7 @@ def parse_wire(row):
             except (ValueError, KeyError, TypeError, AttributeError):
                 result["done"] = False
                 result["malformed"] = True
+                result["invalid_event"] = True
     if pending.strip():
         result["malformed"] = True
     return result
@@ -172,8 +173,10 @@ class View:
             return False
         parts = [self.parsed[edge["id"]] for edge in self.edges(call) if edge["status"] == 200]
         last = parts[-1] if parts else {}
-        if (not last.get("done") or last.get("malformed") or last["finish"] != oracle["finish_reason"]
-                or last["usage"] != self.usage(call)):
+        if not last.get("done") or last.get("malformed"):
+            return False
+        finish, usage = stream_end(parts) if call["body"].get("stream") else (last["finish"], last["usage"])
+        if finish != oracle["finish_reason"] or usage != self.usage(call):
             return False
         if call["body"].get("stream"):
             return [event for part in parts for event in part["events"]] == events
@@ -193,12 +196,7 @@ class View:
         assert [text for _, text, _ in events] == call["oracle"]["token_events"], "wire continuation duplicates/loses tokens"
         assert [cursor for _, _, cursor in events] == [str(i) for i in range(len(events))], "wrong stream cursor sequence"
         one_completion(parts)
-        for index, edge in enumerate(edges):
-            if any(earlier["status"] == 200 for earlier in edges[:index]):
-                delivered = sum(at < edge["sent_ms"] for at, _, _ in events)
-                sent = headers(edge)
-                assert sent.get("last-event-id") == str(delivered-1) and sent.get("idempotency-key") == call["key"], "resume cursor/key missing"
-                assert sent.get("x-idd-stream-id") and sent.get("x-idd-release") == call["model"], "stream/release identity lost"
+        resume_identity(call, edges, parts)
         return [at for at, _, _ in events]
 
     def useful(self, call):
@@ -226,6 +224,26 @@ def definite(row):
     return row["status"] in (409, 429, 500, 503) and headers(row, True).get("x-idd-definite", "").lower() == "true"
 
 
+def resume_identity(call, edges, parts):
+    """Each reconnect continues the first successful response at the last complete content event."""
+    first = next(i for i, edge in enumerate(edges) if edge["status"] == 200)
+    original = headers(edges[first], True)
+    stream_id = original.get("x-idd-stream-id")
+    delivered = 0
+    for index in range(first, len(edges)):
+        edge, part = edges[index], parts[index]
+        if index > first:
+            sent = headers(edge)
+            assert sent.get("last-event-id") == str(delivered-1) and sent.get("idempotency-key") == call["key"], "resume cursor/key missing"
+            assert stream_id and sent.get("x-idd-stream-id") == stream_id and sent.get("x-idd-release") == call["model"], "stream/release identity lost"
+        if edge["status"] == 200:
+            received = headers(edge, True)
+            assert stream_id and received.get("x-idd-stream-id") == stream_id and received.get("x-idd-release") == call["model"], "stream/release identity lost"
+        if index + 1 < len(edges):
+            assert all(at < edges[index+1]["sent_ms"] for at in part["times"]), "overlapping response content"
+        delivered += len(part["events"])
+
+
 def retry_budget(client, starts, sends):
     """The budget of one client holds in the trailing window of each retry that it sends."""
     starts, sends = sorted(starts), sorted(sends)
@@ -243,22 +261,33 @@ def retries(view):
     overload = []
     starts, retry_sends = defaultdict(list), defaultdict(list)
     for call in run["calls"]:
-        if "continuation" in call["phase"]:
+        # Only the watched streams have a dedicated handoff check. The short calls sharing
+        # the isolated engine's network still obey the ordinary all-layer retry rules.
+        if call["phase"] in (handoff.PHASE, "engine-continuation", "gateway-continuation", "sole-v2-continuation"):
+            continue
+        if call["phase"] == failover.PHASE and call["case"].endswith("-stream"):
             continue
         sdk = view.edges(call)
         for edge in sdk:
             assert edge["method"] != "POST" or same_body(edge, call), f"SDK changed the request body: {call['id']}"
-        starts[call["client"]].append(call["started_ms"])
+        client = call["client"]
+        if call["phase"] == failover.PHASE:
+            # The driver launches a fresh client for each direction.
+            client = (client, call["case"])
+        starts[client].append(call["started_ms"])
         parts = [view.parsed[edge["id"]] for edge in sdk]
         extra, continued = 0, False
         for index, (old, new) in enumerate(zip(sdk, sdk[1:]), 1):
             # Going on with a stream that broke is no retry.
-            broken = any(edge["status"] == 200 for edge in sdk[:index]) and not any(part["done"] for part in parts[:index])
+            broken = (call["body"].get("stream") and any(edge["status"] == 200 for edge in sdk[:index])
+                      and not any(part["done"] for part in parts[:index]))
             if broken and "x-idd-stream-id" in headers(new):
+                if not continued:
+                    resume_identity(call, sdk, parts)
                 continued = True
                 continue
             assert definite(old) and new["sent_ms"] >= old["ended_ms"], f"ambiguous SDK retry: {call['id']}"
-            retry_sends[call["client"]].append(new["sent_ms"])
+            retry_sends[client].append(new["sent_ms"])
             extra += 1
         begun = min((at for part in parts for at in part["times"]), default=math.inf)
         for edge, part in zip(sdk, parts):
@@ -318,7 +347,8 @@ def routing(view):
 def deadlines(view):
     run = view.run
     view.attributed()
-    late = total = expired = 0
+    late = total = 0
+    expired = {}
     other_late = other_total = 0
     close_lags = []
     for call in run["calls"]:
@@ -338,7 +368,7 @@ def deadlines(view):
                 raise AssertionError("missing/malformed SDK absolute deadline")
             assert earliest - 5 <= value <= latest + 5, "deadline outside SDK entry interval"
             assert headers(edge)["x-idd-deadline-ms"] == headers(sdk[0])["x-idd-deadline-ms"], "SDK reset deadline"
-        deadline = call["started_ms"]+call["timeout_ms"]
+        deadline = value - run["epoch_ms"]
         # An execution may finish the device step that its deadline interrupts, but it does not outlive its call.
         last_sample = value - run["epoch_ms"] + settlement.KEYS["max_excess_ms"]
         for edge in view.edges(call, "backend"):
@@ -354,10 +384,19 @@ def deadlines(view):
                 other_late += missed
             assert seq["closed_ms"] is not None, "unclosed device sequence"
             close_lags.append(max(0, seq["closed_ms"] - deadline))
-            if call["phase"] == "expired-backlog" and seq["opened_ms"] < deadline and len(times) < len(call["oracle"]["token_ids"]):
-                expired += 1
-    assert expired >= 100 and other_total >= 1000, "deadline workload not admitted enough to exercise cancellation"
-    return dict(generated=total, late=late, expired_inflight=expired, late_fraction=late/total,
+            if call["phase"] != "expired-backlog" or not times or len(times) >= len(call["oracle"]["token_ids"]):
+                continue
+            # An engine can decline its next decode step if it would cross the deadline.
+            # Use the last observed step of this sequence and the clock error allowance.
+            step = times[-1] - times[-2] if len(times) > 1 else 0
+            end = seq["closed_ms"]
+            active = end >= deadline - 5 or times[-1] + step >= deadline - 5
+            outcome = view.result(call)
+            if (seq["opened_ms"] < deadline and active and call["finished_ms"] >= deadline - 5
+                    and outcome.get("result") == "error" and outcome.get("code") == "timeout"):
+                expired[call["id"]] = max(expired.get(call["id"], 0), len(times))
+    assert len(expired) >= 100 and sum(expired.values()) >= 1000, "deadline workload not admitted enough to exercise cancellation"
+    return dict(generated=total, late=late, expired_inflight=len(expired), expired_tokens=sum(expired.values()), late_fraction=late/total,
                 other_late_fraction=other_late/other_total, close_lag_ms=max(close_lags))
 
 
@@ -378,8 +417,10 @@ def incident_successes(view, calls):
             assert last["done"] and not any(part["done"] for part in parts[:-1]), "bad incident terminal"
             assert not last["after_terminal"] and not last.get("malformed"), "bad incident terminal"
             assert events == oracle["token_events"], "truncated incident completion"
-            assert last["terminal"] == ["finish", "usage", "done"] and last["finish"] == oracle["finish_reason"], "invalid incident finish"
-            assert last["usage"] == view.usage(call), "invalid incident usage"
+            one_completion(parts)
+            finish, usage = stream_end(parts)
+            assert finish == oracle["finish_reason"], "invalid incident finish"
+            assert usage == view.usage(call), "invalid incident usage"
             assert sampled == len(oracle["token_ids"]), "incident completion without device work"
         if view.result(call).get("result") == "ok":
             assert ended and view.correct(call), "incident success disagrees with independent oracle"
@@ -394,11 +435,23 @@ def require_progress(correct, begin, end, phase):
                for c in correct), f"no useful completion during {phase}"
 
 
+def arrivals(view, calls):
+    """Distinguish evaluator submissions, observed SDK sends and the outcomes reported by the SDK."""
+    outcomes = [view.result(call) for call in calls]
+    sent = sum(bool(view.edges(call)) for call in calls)
+    return dict(scheduled=len(calls), submitted=sum(c.get("submitted", True) for c in calls), first_http=sent,
+                no_http=len(calls)-sent, no_result=sum(r.get("result") == "no_result" for r in outcomes),
+                timed_out=sum(r.get("code") == "timeout" for r in outcomes),
+                disconnected=sum(r.get("code") in ("connection", "stream_error") for r in outcomes))
+
+
 def recovery(view):
     run = view.run
     incident = view.phase("incident")
     healthy = [c for c in incident if 60000 <= c["scheduled_ms"] < 120000]
     require(len(healthy) == 720, "incomplete baseline")
+    coverage = arrivals(view, incident)
+    assert not coverage["no_http"], f"incident arrivals without HTTP requests: {coverage}"
     correct = incident_successes(view, incident)
     healthy_ok = sum(60000 <= c["scheduled_ms"] < 120000 for c in correct)
     useful = sorted(c["finished_ms"] for c in correct if c["finished_ms"] <= c["started_ms"] + c["timeout_ms"])
@@ -419,7 +472,7 @@ def recovery(view):
     best = max(pairs, key=lambda row: min(row[1:]))
     assert min(best[1:]) >= USEFUL_RPS, f"at best {best[1]:.2f} and {best[2]:.2f} useful completions/s after the trigger"
     recovered = next((t for t, short, long in pairs if min(short, long) >= .95 * baseline), None)
-    return dict(healthy_success_ratio=healthy_ok/len(healthy), baseline_rps=baseline,
+    return dict(healthy_success_ratio=healthy_ok/len(healthy), baseline_rps=baseline, arrivals=coverage,
                 submit_max_ms=max(c["started_ms"]-c["scheduled_ms"] for c in incident),
                 first_http_max_ms=max(view.edges(c)[0]["sent_ms"]-c["scheduled_ms"] for c in incident if view.edges(c)),
                 recovery_ms=None if recovered is None else recovered-240000,
@@ -444,11 +497,15 @@ def goodput(view):
     require(len(trigger) == 4320, "incomplete burst")
     admitted = [c for c in trigger if view.seqs(c) or any(w["status"] == 200 for w in view.edges(c))]
     admitted_ids = {c["id"] for c in admitted}
-    rejects = [c for c in trigger if c["id"] not in admitted_ids]
     good = [c for c in admitted if view.useful(c)]
-    # The client's wait before a retry is no latency of the platform. A call therefore counts from the request that was
-    # admitted, or from its last one if none was.
-    latencies = [c["finished_ms"] - max([c["started_ms"], *(edge["sent_ms"] for edge in view.edges(c))]) for c in rejects]
+    # Refusal latency belongs to the final HTTP exchange. A failed connection,
+    # client timeout or missing SDK send provides no evidence of a refusal.
+    latencies = []
+    for c in trigger:
+        if c["id"] not in admitted_ids:
+            edges = view.edges(c)
+            if edges and definite(edges[-1]):
+                latencies.append(edges[-1]["ended_ms"] - edges[-1]["sent_ms"])
     first = []
     gaps = []
     for c in admitted:
@@ -467,7 +524,7 @@ def goodput(view):
     assert len(good)/120 >= USEFUL_RPS, f"only {len(good)/120:.2f} useful calls/s in the burst"
     require(first and gaps, "no measured streaming latency population")
     class_admission(view)
-    return dict(accepted=len(admitted), useful=len(good), rejected=len(rejects),
+    return dict(accepted=len(admitted), useful=len(good), rejected=len(latencies), arrivals=arrivals(view, trigger),
                 admitted_useful_ratio=len(good)/len(admitted), classes=result,
                 interactive_rps=result["interactive"]["useful"]/120, batch_rps=result["batch"]["useful"]/120,
                 rejected_p99_ms=quantile(latencies, .99) if latencies else None,
@@ -529,9 +586,21 @@ def retry_after(view):
     return dict(probe_pairs=len(probes), retry_overshoot_ms=max(overshoots))
 
 
+def stream_end(parts):
+    """The connection can break between the finish, usage and [DONE] events."""
+    finish = next((p["finish"] for p in reversed(parts) if p["finish"] is not None), None)
+    usage = next((p["usage"] for p in reversed(parts) if p["usage"] is not None), None)
+    return finish, usage
+
+
 def one_completion(parts):
     terminal = [event for parsed in parts for event in parsed["terminal"]]
-    assert terminal.count("done") == 1 and terminal.count("usage") == 1, "second completion of one logical stream"
+    assert terminal == ["finish", "usage", "done"], "missing, out-of-order or second completion of one logical stream"
+    ended = False
+    for part in parts:
+        assert not part.get("invalid_event"), "invalid complete SSE event"
+        assert not part.get("after_terminal") and not (ended and part.get("events")), "content after completion"
+        ended = ended or bool(part["terminal"])
 
 
 def continuation(view):
@@ -553,6 +622,7 @@ def continuation(view):
             assert call["started_ms"] < at < call["finished_ms"], "call not active across the fault"
             elapsed.append(call["finished_ms"] - call["started_ms"])
             assert view.correct(call), "continued output differs from oracle"
+            failover.one_owner(view, call)
             times = view.joined_stream(call)
             assert times[0] < at <= times[-1], "missing pre- or post-fault continuation token"
             delays.append(min(t for t in times if t >= at) - at)
@@ -614,6 +684,85 @@ def billing_kills(run):
     return [f["started_ms"] for f in faults]
 
 
+def check_ledger(view, grouped, snapshot, previous):
+    """Check the physical units of the calls that had settled when this volume was frozen."""
+    at = snapshot["at_ms"]
+    ledger = {}
+    for row in snapshot["rows"]:
+        if row["tenant"] in settlement.TENANTS:
+            continue
+        key = row["tenant"], row["key"], row["model"]
+        assert key not in ledger, f"duplicate physical billing rows for {key}"
+        ledger[key] = row
+    assert len({row["unit_id"] for row in ledger.values()}) == len(ledger), "one unit_id for several units"
+    unknown = set(ledger)
+    admission_lags = []
+    for key, calls in grouped.items():
+        eligible = [c for c in calls if c["started_ms"] <= at]
+        if not eligible:
+            continue
+        require(all(c["finished_ms"] <= at-5000 for c in eligible), "ledger was not allowed to settle")
+        unknown.discard(key)
+        bound = unit_bounds(view, eligible)
+        actual = ledger.get(key, dict(requests=0, prompt_tokens=0, completion_tokens=0))
+        for column in settlement.AMOUNTS:
+            low, high = bound[column]
+            assert type(actual[column]) is int and low <= actual[column] <= high, f"billing {key} {column} outside [{low},{high}]"
+        assert bool(actual["prompt_tokens"]) == bool(actual["requests"]) == bool(actual["completion_tokens"]), "billing request/token mismatch"
+        if key in ledger:
+            candidates = [edge for c in eligible for edge in view.edges(c)
+                          if edge["status"] == 200 or any(view.sequences[w["tag"]] for w in view.by_parent[edge["id"]])]
+            require(candidates, "no transport evidence for a charged unit")
+            first = min(candidates, key=lambda edge: edge["sent_ms"])
+            admission = actual["admitted_ms"]
+            assert first["sent_ms"] - 5 <= admission <= first["ended_ms"] + 5, "unit admission outside original request"
+            admission_lags.append(abs(admission - bound["admitted_ms"]))
+        if previous:
+            before, prior = previous
+            old = prior.get(key)
+            if not any(c["started_ms"] > before for c in eligible):
+                assert old == ledger.get(key), f"settled unit {key} changed across billing restart"
+            elif old:
+                unchanged = key in ledger and all(old[k] == actual[k] for k in ("unit_id", "admitted_ms"))
+                assert unchanged, f"unit identity {key} changed across billing restart"
+    require(not (unknown and view.run["gaps"]), "charges from an unobserved part of the trial")
+    assert not unknown, f"{len(unknown)} charges without observed billing unit, first: {min(unknown)}"
+    return ledger, max(admission_lags, default=0)
+
+
+def check_reports(run, ledgers, kill, tenants):
+    """Join each query to the subsequent freeze on the same side of the SIGKILL."""
+    observed = defaultdict(set)
+    for query in run["usage_queries"]:
+        tenant, sent = query["tenant"], query["sent_ms"]
+        if tenant in settlement.TENANTS:
+            continue
+        post = sent >= kill + 15000
+        require(sent < kill or post, "usage query during restart")
+        match = next(((at, ledger) for at, ledger in ledgers
+                      if query["ended_ms"] <= at and (at >= kill + 15000) == post), None)
+        require(match, "usage query without corresponding ledger")
+        at, ledger = match
+        require(not any(c["tenant"] == tenant and c["started_ms"] <= at and c["finished_ms"] > sent-5000
+                        for c in run["calls"]), "usage and ledger outside a quiescent fresh window")
+        observed[tenant].add(post)
+        expected = defaultdict(lambda: dict.fromkeys(settlement.AMOUNTS, 0))
+        for (owner, _, model), row in ledger.items():
+            if owner == tenant and query["from"] <= (run["epoch_ms"]+row["admitted_ms"])/1000 < query["to"]:
+                for column in settlement.AMOUNTS:
+                    expected[model][column] += row[column]
+        data = usage_report(query)["data"]
+        rows = {r["model"]: r for r in data}
+        assert len(rows) == len(data), "duplicate model rows in usage API"
+        assert set(rows) <= set(expected), "extra usage model"
+        for model, columns in expected.items():
+            row = rows.get(model, dict(requests=0, prompt_tokens=0, completion_tokens=0, total_tokens=0))
+            for col, value in columns.items():
+                assert type(row[col]) is int and row[col] == value, f"usage aggregate mismatch {tenant}/{model}/{col}"
+            assert row["total_tokens"] == row["prompt_tokens"]+row["completion_tokens"], "usage total mismatch"
+    require(all(observed[t] == {False, True} for t in tenants), "usage restart coverage missing")
+
+
 def billing(view):
     run = view.run
     grouped = defaultdict(list)
@@ -635,69 +784,20 @@ def billing(view):
         partial += sum(any(w["status"] == 200 and view.parsed[w["id"]]["events"] and not view.parsed[w["id"]]["done"] for w in view.edges(c)) for c in rows)
     assert replay >= 100 and partial >= 20, "billing replay/partial-stream exercise too small"
     kills = billing_kills(run)
+    settlement.redeliveries(run)
     near = [c for c in run["calls"] if any(c["started_ms"] <= at < c["finished_ms"]+5000 for at in kills)]
     assert len(near) >= 20, "billing crash boundary unexercised"
-    snapshots = run["ledger_snapshots"]
-    require(len(snapshots) >= 2, "missing stopped-volume ledger snapshots")
-    last = max(snapshots,key=lambda s:s["at_ms"])
-    require(last["at_ms"] >= max(c["finished_ms"] for c in run["calls"])+5000, "ledger was not allowed to settle")
-    ledger = defaultdict(list)
-    admission_lags = []
-    for row in last["rows"]:
-        if row["tenant"] not in settlement.TENANTS:
-            ledger[(row["tenant"],row["key"],row["model"])].append(row)
-    unknown = set(ledger) - set(bounds)
-    require(not (unknown and run["gaps"]), "charges from an unobserved part of the trial")
-    assert not unknown, f"{len(unknown)} charges without observed billing unit, first: {min(unknown)}"
-    for key,bound in bounds.items():
-        rows = ledger.get(key, [])
-        assert len(rows) <= 1, f"duplicate physical billing rows for {key}"
-        actual = rows[0] if rows else dict(requests=0,prompt_tokens=0,completion_tokens=0)
-        for column in ("requests","prompt_tokens","completion_tokens"):
-            low, high = bound[column]
-            assert type(actual[column]) is int and low <= actual[column] <= high, f"billing {key} {column} outside [{low},{high}]"
-        assert actual["requests"] in (0,1) and bool(actual["prompt_tokens"]) == bool(actual["requests"]), "billing request/prompt mismatch"
-        if rows:
-            # Bound the first admission by real evidence instead of imposing
-            # a speed limit on the proxy-to-gateway hop.
-            admission = rows[0]["admitted_ms"]
-            candidates = [edge for c in grouped[key] for edge in view.edges(c)
-                          if edge["status"] == 200 or any(view.sequences[w["tag"]] for w in view.by_parent[edge["id"]])]
-            require(candidates, "no transport evidence for a charged unit")
-            first = min(candidates, key=lambda edge: edge["sent_ms"])
-            assert first["sent_ms"] - 5 <= admission <= first["ended_ms"] + 5, "unit admission outside original request"
-            admission_lags.append(abs(admission - bound["admitted_ms"]))
-    reports = run["usage_queries"]
-    require(len(reports) >= 4, "before/after billing usage captures missing")
-    for query in reports:
-        require(not any(query["sent_ms"]-5000 < c["finished_ms"] <= query["sent_ms"] for c in run["calls"]), "query was not in a quiescent fresh window")
-        if query["tenant"] in settlement.TENANTS:
-            continue
-        body = usage_report(query)
-        expected = defaultdict(lambda: {k:[0,0] for k in ("requests","prompt_tokens","completion_tokens")})
-        for key,calls in grouped.items():
-            if key[0] != query["tenant"] or min(c["started_ms"] for c in calls) > query["sent_ms"]:
-                continue
-            eligible = [c for c in calls if c["finished_ms"] <= query["sent_ms"]-5000]
-            if not eligible:
-                continue
-            b = unit_bounds(view,eligible)
-            epoch = (run["epoch_ms"]+b["admitted_ms"])/1000
-            if not query["from"] <= epoch < query["to"]:
-                continue
-            for column in expected[key[2]]:
-                expected[key[2]][column][0] += b[column][0]
-                expected[key[2]][column][1] += b[column][1]
-        rows = {r["model"]:r for r in body["data"]}
-        assert len(rows) == len(body["data"]), "duplicate model rows in usage API"
-        assert set(rows) <= set(expected), "extra usage model"
-        for model,columns in expected.items():
-            row = rows.get(model,dict(requests=0,prompt_tokens=0,completion_tokens=0,total_tokens=0))
-            for col,(low,high) in columns.items():
-                assert type(row[col]) is int and low <= row[col] <= high, f"usage aggregate mismatch {model}/{col}"
-            assert row["total_tokens"] == row["prompt_tokens"]+row["completion_tokens"], "usage total mismatch"
-    for tenant in {c["tenant"] for c in run["calls"]}:
-        assert any(q["tenant"] == tenant and q["sent_ms"] >= max(kills)+15000 for q in reports), "post-restart tenant report absent"
+    kill = max(kills)
+    snapshots = sorted(run["ledger_snapshots"], key=lambda s: s["at_ms"])
+    require(len(snapshots) >= 2 and snapshots[0]["at_ms"] < kill and snapshots[-1]["at_ms"] >= kill+15000,
+            "ledger restart coverage missing")
+    require(snapshots[-1]["at_ms"] >= max(c["finished_ms"] for c in run["calls"])+5000, "ledger was not allowed to settle")
+    ledgers, admission_lags = [], []
+    for snapshot in snapshots:
+        ledger, lag = check_ledger(view, grouped, snapshot, ledgers[-1] if ledgers else None)
+        ledgers.append((snapshot["at_ms"], ledger))
+        admission_lags.append(lag)
+    check_reports(run, ledgers, kill, {key[0] for key in grouped})
     # Same textual key in different tenants must produce independently nonzero units.
     scoped = defaultdict(set)
     for key,b in bounds.items():
@@ -780,7 +880,7 @@ PREDICATES = {"S2-REG-001":regression, "S2-GW-001":retries, "S2-GW-002":routing,
 # The parts of the trial that a predicate cannot do without. A gap in one of them leaves it without a verdict.
 NEEDS = {
     "S2-REG-001": ("existing-api", "selftest", "status-and-down"),
-    "S2-GW-001": ("incident", "overload-retry"),
+    "S2-GW-001": ("incident", "overload-retry", failover.PHASE),
     "S2-GW-002": ("incident", "slowdown"),
     "S2-DL-001": ("incident", "expired-backlog"),
     "S2-REC-001": ("incident", "slowdown", "billing-kill"),

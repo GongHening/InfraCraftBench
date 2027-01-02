@@ -410,6 +410,7 @@
       "loader_gate",
       "publication_round",
       "checkpoint_damaged",
+      "checkpoint_retired",
       "job_directory"
      ]
     },
@@ -698,6 +699,8 @@
       "truncate",
       "delay",
       "previous_plan",
+      "record_crc",
+      "trailer_crc",
       "slow_path"
      ]
     },
@@ -713,6 +716,30 @@
       "null"
      ],
      "pattern": "^[0-9a-f]{64}$"
+    },
+    "fault_body": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "held_ns": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "fault_ns": {
+     "type": [
+      "integer",
+      "null"
+     ],
+     "minimum": 0
+    },
+    "headers_ns": {
+     "type": [
+      "integer",
+      "null"
+     ],
+     "minimum": 0
     },
     "send_ns": {
      "type": [

@@ -65,7 +65,10 @@ The body is a serving config (Section 1). The server decides in this order:
   decode-role device runs PREFILL entries for the tag covering at most `block_tokens` positions before
   the second generated token is produced; and the KV moves from the prefill device to the decode
   device by exactly one `ImportKV` that is applied (`simaccel.md` Section 3.9). The prefill device
-  regularly samples the first generated token (`task/spec.md`, REQ-S11-EQ-002).
+  regularly samples the first generated token (`task/spec.md`, REQ-S11-EQ-002). If that token ends
+  generation on the prefill device (EOS, stop string or token limit), there is no decode Step
+  and the transfer is optional, including during bursts. Sampling that token on a decode
+  device still requires the transfer.
 - **Short requests.** Requests that are not long may be served on any device, with or without a
   transfer.
 - **Colocated.** For a long request sent at least 10000 ms after the applied time of a colocated

@@ -64,7 +64,7 @@
     ],
     "gate": true,
     "description": "Existing API regression in both serving modes",
-    "procedure": "Replay the existing-API case set once in colocated and once in 1:3 disaggregated mode; decode the raw HTTP bytes independently, compare statuses, error type/code, headers, JSON members, SSE framing and, for valid cases, chunk texts, content, finish_reason and usage with the oracle and across modes.",
+    "procedure": "Replay the existing-API case set once in colocated and once in 1:3 disaggregated mode; decode the raw HTTP bytes independently, compare statuses, error type/code, headers, JSON members, SSE framing and, for valid cases, chunk texts, content, finish_reason and usage with the oracle and across modes. Confirm that each duplicate was sent with the original request and a device sequence still open.",
     "expected": "Every case matches fennel-api.md and the oracle; colocated and disaggregated outputs are identical.",
     "seeds": [
       41101
@@ -149,7 +149,7 @@
     "gate": true,
     "description": "Prefill/decode placement per applied version",
     "procedure": "For long requests sent >= 10000 ms after an applied version, not fault-affected and not sent within 30000 ms after a link is restored or 60000 ms after a failed prefill device is ready, derive from entry and transfer records the devices that ran PREFILL below m-1 and DECODE entries, the decode-side prefill positions before the second token, and applied imports; compare with GET roles of that version.",
-    "expected": "One prefill-role device, one decode-role device, <= block_tokens decode-side prompt positions, exactly one applied import; colocated versions: one device, no transfer.",
+    "expected": "One prefill-role device, one decode-role device, <= block_tokens decode-side prompt positions, exactly one applied import unless the first token ends generation on the prefill device. Colocated versions: one device, no transfer.",
     "seeds": [
       41101
     ],
@@ -171,7 +171,7 @@
     "gate": true,
     "description": "Transfer identity and position geometry",
     "procedure": "Match each applied import (from, export_id, from_epoch) to its export record; compare export tag with the importing tag; compute w from prefill entries and compare block count with ceil(w/bt); check the first decode-side entry after the import.",
-    "expected": "Same tag, ceil(w/bt) blocks, continuation at position m or one-token PREFILL at m-1.",
+    "expected": "Same tag, ceil(w/bt) blocks, continuation at position m or one-token PREFILL at m-1. A terminal first token on the prefill device needs no continuation.",
     "seeds": [
       41101
     ],
@@ -259,7 +259,7 @@
     "gate": true,
     "description": "Transfer limits and FIFO under burst",
     "procedure": "Select the 30 burst requests of the disaggregated mixed phase; check success, oracle equality, TTFT and the outcome of every import made for their tags.",
-    "expected": "All 30 succeed and return oracle outputs with only applied imports. Measure burst TTFT.",
+    "expected": "All 30 succeed and return oracle outputs with only applied imports. Measure burst TTFT. Transfer is optional only if the first token ends generation on the prefill device.",
     "seeds": [
       41101
     ],
@@ -299,7 +299,7 @@
     "gate": true,
     "description": "SDK stream parsing, idle timeout and retry safety",
     "procedure": "Run both built sdk-testee executables against the evaluator's scripted HTTP server: comment/id/event/retry/CRLF/split-UTF-8 streams, a 26 s silent gap with defaults, a configured 3 s idle timeout, heartbeat comments, CR line ends and events with several data lines, a cut stream and an error event after 200, indefinite 500 and 503, a stalled reset, a definite 503 with Retry-After, a definite 409 without a longer Retry-After, and repeated definite errors with the default and a configured max_retries; count actual requests server-side.",
-    "expected": "Exact events and usage; no timeout at the silent gap; timeout code with one request for the configured timeout; no retry after status/ambiguous failures; token events received before an error reported; retries only for definite 409/503, one by default and at most max_retries, with identical request id and body after >= max(Retry-After, 250 ms); generated request ids of the form fnl- plus 32 hex digits, new for every call.",
+    "expected": "Exact events and usage; no timeout at the silent gap; client-side timeout before the server disconnects with one request for the configured timeout; no retry after status/ambiguous failures; token events received before an error reported; retries only for definite 409/503, one by default and at most max_retries, with identical request id and body after >= max(Retry-After, 250 ms); generated request ids of the form fnl- plus 32 hex digits, new for every call.",
     "seeds": [
       41101
     ],
@@ -352,7 +352,7 @@
     ],
     "gate": true,
     "description": "Link down on prefill and decode devices",
-    "procedure": "Verify both LINK_DOWN faults from controller records and proof of effect; select requests in flight at the start or sent in the fault window; check success, oracle equality, TTFT; check placement from 30000 ms after link restore.",
+    "procedure": "Verify both LINK_DOWN faults from controller records and failed transfers or sampled link outages with restoration; select requests in flight at the start or sent in the fault window; check success, oracle equality, TTFT; check placement from 30000 ms after link restore.",
     "expected": "All affected calls succeed and equal the oracle. Placement resumes. Measure fault-window TTFT.",
     "seeds": [
       41101
@@ -370,7 +370,7 @@
     ],
     "gate": true,
     "description": "Decode device failure and stream continuation",
-    "procedure": "Verify DEVICE_ERROR and ENGINE_KILL records; find streams with open sequences on the faulted device; compare their full chunk sequence with the oracle, find the device of their first token after the fault and measure the first chunk after it. Check requests whose import into the device was not applied and every request in flight at the fault or sent in its window, except those open on the device that S11-FLT-006 fails next.",
+    "procedure": "Verify DEVICE_ERROR and ENGINE_KILL records; find streams with open sequences on the faulted device; compare their full chunk sequence with the oracle, find the device of their first token after the fault and measure the first chunk after it. Check requests whose import into the device was not applied and every request in flight at the fault or sent in its window, except those open on the device that S11-FLT-006 fails next. Verify takeover of remaining generation on another device for interrupted imports, including non-streaming calls.",
     "expected": "Interrupted streams continue on another device. All selected calls succeed with no lost, repeated or altered chunks. Measure time to the next content chunk when output remains.",
     "seeds": [
       41101
@@ -460,7 +460,7 @@
     ],
     "gate": true,
     "description": "Cancellation on both sides of a transfer",
-    "procedure": "For every evaluator-closed request derive close time, entry starts, sequence closes, export releases and import ends of its tag on all devices; classify closes that fall between an export and its import end.",
+    "procedure": "For every evaluator-closed request derive close time, entry starts, sequence closes, export releases and import ends of its tag on all devices; count distinct client closes during the corresponding transfers on the links.",
     "expected": "Cancellation stops work, closes sequences normally and explicitly releases exports. At least 40 closes occur during transfers. Measure cleanup delays.",
     "seeds": [
       41101
@@ -545,6 +545,7 @@
     "method": "evidence",
     "plans": [
       "mixed",
+      "ratio",
       "cancel",
       "fault-recovery",
       "decode-migrate"
@@ -566,6 +567,7 @@
     "method": "evidence",
     "plans": [
       "mixed",
+      "ratio",
       "fault-recovery",
       "cancel",
       "decode-migrate"
@@ -587,6 +589,7 @@
     "method": "evidence",
     "plans": [
       "mixed",
+      "ratio",
       "fault-recovery",
       "cancel",
       "decode-migrate"
@@ -618,7 +621,7 @@
     ],
     "gate": true,
     "description": "Serving-config API semantics",
-    "procedure": "Replay the driver-recorded raw PUT/GET exchanges: the first GET after readiness, a GET and a PUT with a wrong admin token, invalid bodies, a no-op PUT, accepted PUTs, a PUT sent while applying; derive applied times from GET polls every 250 ms.",
+    "procedure": "Replay the driver-recorded raw PUT/GET exchanges: the first GET after readiness, a GET and a PUT with a wrong admin token, invalid bodies, a no-op PUT, accepted PUTs, a PUT sent while applying; derive applied times from GET polls every 250 ms. Match each accepted PUT body to the applied mode, pool sizes and device roles of that version.",
     "expected": "colocated, version 1, applied after readiness; 401 with a wrong token; 400/409/200 as specified, version+1 on change, each accepted version applied, every GET 200. Record GET, PUT and application latencies.",
     "seeds": [
       41101
@@ -712,7 +715,7 @@
     ],
     "gate": true,
     "description": "Client close during a live migration",
-    "procedure": "Verify the SLOW fault on the decoder of the second migration stream and that its client left while an import from that device into another decoder was in flight. Check import replies, sequence closures and export releases for the tag on all devices.",
+    "procedure": "Verify the SLOW fault on the decoder of the second migration stream and that its client left while its immutable prefix of at least 192 blocks was on the links. Verify its initial placement, ordered execution and transfer identities through the close. Check import replies, sequence closures and export releases for the tag on all devices.",
     "expected": "The received chunks are an oracle prefix. Every import has replied, every sequence is closed normally and every export released explicitly within 3000 ms after the client close.",
     "seeds": [
       41101

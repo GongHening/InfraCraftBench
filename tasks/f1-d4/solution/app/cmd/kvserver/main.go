@@ -79,8 +79,9 @@ func main() {
 		fail(log, "loading params.json", err)
 	}
 	if os.Getenv("GOMEMLIMIT") == "" {
-		// Keep the heap well inside REQ-F1-RES-002's bound.
-		debug.SetMemoryLimit(*capacity + 1<<30)
+		// Followers must fit even without any allowance for client
+		// connections. Leave headroom for RSS outside Go's accounting.
+		debug.SetMemoryLimit(*capacity + 448<<20)
 	}
 
 	eng := engine.New(*capacity)

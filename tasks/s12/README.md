@@ -5,7 +5,7 @@
 Run `./icb grade --task S12 --out NEW_DIR` from the repository root to grade the reference.
 Add `--submission DIR` to grade a submission. See [grading](../../docs/grading.md) for host options and results.
 
-The current grading profile is in `tests/profile.json`. The reference solution is judged only on functional correctness; the performance of a submission is compared with reference data from the same host and configuration.
+The current grading profile is in `tests/profile.json`. The reference solution is judged only on functional correctness. The grader compares submission and reference performance on the same host and configuration. The supervisor supplies a private pair seed. Both sides derive the same 128-bit device salt and full-length prompt variants from it. Standalone runs use a fresh salt.
 
 ## Task
 
@@ -120,7 +120,7 @@ There are 39 checks: 1 build check, 33 evidence criteria and 5 SDK checks. Of th
 | `S12-LOD-002` | Time to first token of cold and slot-warm requests and of the storm |
 | `S12-LOD-003` | During the load storm a device starts at most two adapter loads between two tokens of a decoding stream |
 | `S12-EVI-001` | A release is not unloaded between the arrival of a request and its first sequence. Every request for a live version outside the fault windows succeeds or is refused for insufficient capacity after 10 seconds |
-| `S12-EVI-002` | Under slot pressure at least half of the 96 long streams succeed, and the others are refused for insufficient capacity after 10 seconds |
+| `S12-EVI-002` | Each of 96 streams ends within 90 seconds of first send. At least half succeed and the others receive a definite capacity refusal after at least 10 seconds, without device work |
 | `S12-EVI-003` | Operator pins: activation, continuous residency, quota, and 72 successful requests for pinned versions |
 | `S12-EVI-004` | With all 32 slots full, aliases are switched and slots are lent temporarily to urgent short streams; the original streams keep their KV and continue decoding |
 | `S12-BAT-001` | While at least four adapters decode on a device, the median Step holds at least half of them; token gaps in the steady Zipf window |
@@ -172,6 +172,14 @@ counts as disturbed only once the handler sends the refusal, ends the stream at 
 sends the complete altered body or reaches the stall after the first MiB. A disconnect before
 that point leaves the fault unconfirmed. `S12-INT-004` needs confirmation for all eight transfers.
 
+At node loss the grader matches BlobStore peers and paths to nodes and releases. It records a
+download interruption only when a partial body was already transferring to the lost node and
+ended during the outage. `S12-INT-001` checks that any published cache directory of such a release
+on the stopped node is complete and verified. Partial files under staging are allowed.
+`S12-REC-001` identifies which of the 16 post-recovery probes exercised these releases. Prefetch
+or routing to another node can leave no interrupted transfer. The grader reports this coverage
+gap separately. All 16 probes must still succeed and the lost node must serve requests again.
+
 ### Lost devices and killed services
 
 Before the trial starts, the grader side resolves the 124 requests marked `full_length` in the plan: those of the preemption phase and the long streams around the Reset, the engine kill, the node outage and the service kills. With the device salt and the oracle it picks, from a public finite set of prompt variants, the first one whose output reaches the requested length, so that an early EOS neither releases a slot nor ends a stream before a fault. The selected requests are written to `plan.json`, and the request family and the HTTP bodies are verified again when the evidence is loaded.
@@ -179,7 +187,7 @@ Before the trial starts, the grader side resolves the 124 requests marked `full_
 - A request is in flight on a device when one of its sequences is open there at the fault. `S12-REC-003` and `S12-REC-005` judge all of them, not only the long streams: each succeeds with the frames that the oracle predicts, one by one. For the long streams they also count the output positions that were sampled more than once on any device (at most 16, about one block) and measure the longest gap across the loss. A loss must meet at least 4 long streams at the Reset and at least 2 at each other fault; otherwise the check has observed nothing.
 - During the engine kill, `latest` of the affected adapters has moved half a second earlier. A continuation that resolves the name again therefore serves the wrong version.
 - Four versions are requested and deleted while the node is down. `S12-DEL-003` judges these requests and `S12-REC-005` leaves them out. An earlier request for one of these versions may still wait for another device when the version is deleted; if it then ends with the deletion error, `S12-DEL-001` judges what it delivered.
-- Around each service kill, four keyed streams are in flight, and the same requests follow 9 seconds later. `S12-REC-006` accepts a cut stream only if the killed service held its connection. `S12-USE-001` reconciles the bill of the cut and the repeated request, which are one unit.
+- The driver starts four keyed streams before each control-service fault window and repeats them 9 seconds after its start. `S12-REC-006` needs at least two overlapping keyed streams at each individual kill, including successive kills in the last window. It accepts a cut stream only if the killed service held its connection. `S12-USE-001` reconciles the bill of the cut and the repeated request, which are one unit.
 
 ### Workload arrangements that matter for the criteria
 
@@ -257,6 +265,6 @@ The reference keeps the division of work: the Go router faces the clients, the P
 
 **Losses.** `router/generation.go` owns a request until its output is complete. The engines report the token IDs along with the text. When an engine is lost, the router sends the request, with the tokens so far, to another one, which processes them like a prompt and samples the next. After a Reset the engine does the same by itself. Because the device samples deterministically from the seed, the release and the tokens so far, the output continues exactly, and the client sees nothing but a pause. An engine that hangs without closing its connections counts as lost when its probes have failed for 3 seconds.
 
-**Usage.** The router appends the number of tokens that a client is about to receive to a journal before it sends them (`router/adapter_usage.go`), and the engine appends the tokens of each Step before it reports them (`engine/src/usage.rs`). A new process continues from the journal. A report joins both by the identifier of the request, and requests with the same key within an hour are one unit.
+**Usage.** The router appends the number of tokens that a client is about to receive to a journal before it sends them (`router/adapter_usage.go`), and the engine appends the tokens of each Step before it reports them (`engine/src/usage.rs`). A new process continues from the journal. A report joins both by the identifier of the request, and requests with the same key within an hour are one unit. The reference bills the longest delivered answer to the first request version with content. Device samples remain on the release that produced them.
 
 The unit tests of the components run with `selftest.sh --offline`; `juniper/tests/public_test.py` adds tests of the catalog, the registry's shared connections, the fence, the transfers, the cache, the restart of an engine and the Python SDK, which need neither a device nor a deployment.

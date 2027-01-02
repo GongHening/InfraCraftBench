@@ -48,11 +48,11 @@ def trace(*, late_begin=False, late_end=False, drop=False, reorder=False, extra_
                 continue
             dst = 3 - src
             size = sizes[3 - j] if reorder and src == 2 and j in (1, 2) else sizes[j]
-            send = hook(src, "send", peer=dst, bytes=size)
-            recv = hook(dst, "recv", peer=src, bytes=size)
+            send = hook(src, "send", peer=dst, bytes=size, tag=0)
+            recv = hook(dst, "recv", peer=src, bytes=size, tag=0)
             messages.append({"attempt_id": "a", "src_stage": src, "dst_stage": dst,
                              "src_pid": 10 + src, "dst_pid": 10 + dst, "bytes": size,
-                             "src_hook": send, "dst_hook": recv, "dtype": dtype,
+                             "src_hook": send, "dst_hook": recv, "dtype": dtype, "tag": 0,
                              "shape": [size // (128 * 1024), 128, 256],
                              "first_byte_ns": start + offset, "last_byte_ns": start + offset + 1})
         boundary("step_end", start + (1350 if late_end and step == 0 else 950))

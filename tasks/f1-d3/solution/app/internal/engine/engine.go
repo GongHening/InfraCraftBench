@@ -601,6 +601,22 @@ func (g *Engine) Load(m *Mutation, lsn uint64) {
 func (g *Engine) SortTombQueue() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.sortTombQueue()
+}
+
+// FinishRecovery restores the single-node engine's capacity accounting before
+// it serves requests. A later write may already reuse a reclaimed key's space.
+// Expiries from the log and snapshot can predate even the oldest DELETE.
+func (g *Engine) FinishRecovery() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now := g.now()
+	g.reapExpired(now, len(g.exp))
+	g.sortTombQueue()
+	g.reclaimTombstones(now, len(g.m))
+}
+
+func (g *Engine) sortTombQueue() {
 	var es []*entry
 	for e := g.tombs.oldest; e != nil; e = e.newer {
 		es = append(es, e)

@@ -145,6 +145,7 @@ def deployment(context, seed):
 
 
 def lifecycle(context, seed):
+    from telemetry import collect_pages
     case = context.case(DEPLOYMENT_CASE, seed)
     deploy = case["deploy"]
     statuses = deploy.get("status_runs") or []
@@ -175,10 +176,14 @@ def lifecycle(context, seed):
     purge = deploy["purge_run"]
     require(purge["exit_code"] == 0 and not purge["remaining"], "down --purge exited %s and left %s"
             % (purge["exit_code"], sorted({r.get("kind") for r in purge["remaining"]})))
-    for kind in ("job", "versions", "checkpoints", "events"):
-        before, after = case.http("dep.before.%s" % kind), case.http("dep.after.%s" % kind)
-        require(before.status == 200 and after.status == 200 and before.json() == after.json(),
-                "%s changed across down/up" % kind)
+    before, after = case.http("dep.before.job"), case.http("dep.after.job")
+    require(before.status == 200 and after.status == 200 and isinstance(before.json(), dict)
+            and before.json() == after.json(), "job changed across down/up")
+    for kind in ("versions", "checkpoints", "events"):
+        cursor = "after_seq" if kind == "events" else "after"
+        first, second = [collect_pages(case, f"dep.{stage}.{kind}", "next_" + cursor, cursor)
+                         for stage in ("before", "after")]
+        require(first == second, "%s changed across down/up" % kind)
     return {"status_runs": len(statuses), "down_runs": len(downs), "deploy_down_s": max(elapsed) / SECOND}
 
 
@@ -277,8 +282,10 @@ def job_lifecycle(context, seed):
         require((a, b) in legal, "%s: illegal transition %s -> %s" % (family, a, b))
     require(compressed[-1] == "SUCCEEDED", "%s: job ended in %s" % (family, compressed[-1]))
     succeeded = context.state_times(case, job)["SUCCEEDED"]
-    final = view.final_attempt()
-    require(final.end_ns is not None and final.end_ns <= succeeded, "%s: SUCCEEDED reported before the trainer finished" % family)
+    # finish() can make success visible before it returns and trainer_end is emitted.
+    require(view.final_attempt().end_ns is not None, "%s: missing trainer_end" % family)
+    require(all(e.commit_done_ns is not None and e.commit_done_ns <= succeeded for e in view.lineage()),
+            "%s: SUCCEEDED before all updates were committed" % family)
     log = ObjectLog(case)
     bucket = context.tenant_bucket(job["tenant"], case)
     final_version = view.initial + view.total
@@ -677,12 +684,32 @@ def _generate_expectation(context, case, job, view, exchange, request):
         require(version != "latest" and version not in published_before, "Generate of a published version failed with %s" % exchange.status)
         return None
     body = exchange.json()
-    require(isinstance(body, dict) and exchange.headers.get("x-policy-version") == str(body.get("version")), "X-Policy-Version mismatch")
+    require(isinstance(body, dict) and type(body.get("version")) is int
+            and exchange.headers.get("x-policy-version") == str(body["version"]), "X-Policy-Version mismatch")
     if version == "latest":
-        require(published_before and body["version"] >= max(published_before), "latest resolved to an older version")
+        require(published_before and body["version"] in published_by_end and body["version"] >= max(published_before),
+                "latest resolved to an older or unpublished version")
     else:
         require(body["version"] == version, "Generate served another version")
     return body
+
+
+def _retained_pair(context, case, job, view, sample):
+    previous, current = case.http("clean.pair.previous"), case.http("clean.pair.latest")
+    request = strict_json(previous.request_body)
+    version = request.get("version")
+    if (type(version) is not int or request != dict(sample, version=version)
+            or strict_json(current.request_body) != dict(sample, version="latest")):
+        raise InfraError("the retained-version probes do not match the plan")
+    history = ObjectLog(case).latest_history(view.job_id, context.tenant_bucket(job["tenant"], case))
+    published = {h["value"]["version"] for h in history if h["end_ns"] <= previous.start_ns}
+    require(version in published and version < max(published), "job status did not select an older published version")
+    latest = max(h["value"]["version"] for h in history if h["end_ns"] <= previous.end_ns)
+    if previous.status == 410 and version < latest - view.staleness - 1:
+        raise Incomplete("the requested older version left the retention window during the probe")
+    require(previous.status == 200 and current.status == 200,
+            f"Generate of retained version {version} and latest returned {previous.status} and {current.status}")
+    return previous, current
 
 
 def generate_api(context, seed):
@@ -694,18 +721,22 @@ def generate_api(context, seed):
     reference = context.replay(case, view)
     exchanges = case.http_prefix(prefix)
     require(exchanges, "%s: no Generate probes recorded" % family)
-    planned = {probe["id"]: probe for probe in context.plan.case_plan(family, seed)["generate_probes"]}
+    plan = context.plan.case_plan(family, seed)
+    planned = {probe["id"] for probe in plan["generate_probes"]}
     _job_probes(context, case, seed, "clean.err.")
-    for name in ("clean.err.future", "clean.err.evicted"):
-        exchange = case.http(name)
-        planned[name] = exchange
+    pair = _retained_pair(context, case, job, view, plan["retained_probe"])
+    for exchange in (*pair, case.http("clean.err.future"), case.http("clean.err.evicted")):
+        planned.add(exchange.id)
         exchanges.append(exchange)
+    audited = {probe["response_sha256"] for probe in view.probes}
     for exchange in exchanges:
         require(exchange.id in planned, "unexpected Generate probe " + exchange.id)
         request = strict_json(exchange.request_body)
         body = _generate_expectation(context, case, job, view, exchange, request)
         if body is None:
+            require(exchange not in pair, "no retained-version completion")
             continue
+        require(records.record_sha256(exchange.body) in audited, "Generate differs from the audited worker response")
         expected = reference["probes"].get("%d:%d:%d" % (request["prompt_id"], body["version"], request["sample_index"]))
         require(expected is not None, "replay lacks a served Generate sample")
         wanted = records.probe_response(view.job_id, body["request_id"], request["prompt_id"], body["version"],
@@ -713,4 +744,4 @@ def generate_api(context, seed):
         require(exchange.body == wanted, "%s: Generate response differs from the reference completion" % family)
         checked += exchange.id.startswith(prefix)
     require(checked >= 3, "too few successful Generate probes")
-    return {"responses": checked}
+    return {"responses": checked, "retained_pair": len(pair)}

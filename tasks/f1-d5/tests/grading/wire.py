@@ -341,7 +341,8 @@ class Conn:
         return resp
 
     def pipeline(self, reqs: list[tuple[str, dict[str, Any], tuple[str, ...]]],
-                 timeout: float | None = None) -> list[Response]:
+                 timeout: float | None = None, *,
+                 observe: Callable[[Response], None] | None = None) -> list[Response]:
         """Send all requests back to back, then collect responses by RequestId."""
         ids = []
         out = bytearray()
@@ -355,6 +356,8 @@ class Conn:
             r = self.recv_response(timeout)
             if r.request_id in got or r.request_id not in ids:
                 raise DecodeError(f"unexpected RequestId {r.request_id}")
+            if observe is not None:
+                observe(r)
             got[r.request_id] = r
         return [got[i] for i in ids]
 

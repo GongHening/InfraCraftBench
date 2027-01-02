@@ -285,7 +285,7 @@ The order in which waiting requests are admitted, and which request is preempted
 bounds of REQ-F2-PRE-003 (FAQ-39). REQ-F2-PRE-002 bounds the outcome only: during workload WL-F2-OVER,
 every chat completion request that the server does not answer with HTTP status 503 succeeds within
 600000 ms, and the requests sent during the overload phase that succeed amount to at least 5.5 per second
-of the phase. The overload phase offers 21.5 requests per second for 12 s, more than the cluster completes, and
+of the phase. The overload phase offers 21.5 requests per second for 12 s, and
 a recovery phase of 12 s at 5.5 requests per second follows, in which requests must succeed again; every request
 of a phase has ended 120 s after the last request of the phase was scheduled to be sent. The in-flight limit of
 REQ-F2-ERR-001 applies as always (HTTP status 503 with a Retry-After header at the limit, none below it).

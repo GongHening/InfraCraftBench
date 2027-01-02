@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import time
 
+from cbtools.runtime.containers import DEPLOY_COMMAND
 from native_grader.context import InfraError
 from native_coverage import ObserveNativeChecks
 from native_grader.run import Grader, parse_cpus
@@ -186,7 +187,7 @@ class SingleHostGrader(ObserveNativeChecks, Grader):
             container(name, "builder", "--network", "none", "--user", "1000:1000", "--cpus", "4",
                       "--memory", "8g", "--pids-limit", "1024", "--tmpfs", "/tmp:rw,exec,size=1024m",
                       "-v", f"{self.app}:/opt/app", "-w", "/opt/app", *shared(), "-e", "HOME=/tmp/home",
-                      BUILD, "bash", "-c", 'mkdir -p "$HOME" && exec bash ./deploy.sh build')
+                      BUILD, *DEPLOY_COMMAND, "build")
             try:
                 returncode = int(docker("wait", name, timeout=BUILD_TIMEOUT_S).stdout)
             except subprocess.TimeoutExpired:

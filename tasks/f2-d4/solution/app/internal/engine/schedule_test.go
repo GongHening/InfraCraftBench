@@ -41,9 +41,8 @@ func TestLateJobJoinsTheBatch(t *testing.T) {
 	}
 }
 
-// Two jobs outgrow the device: the younger one gives its blocks up, waits until it fits again and then writes its prompt and the
-// tokens it had with one PREFILL, which samples the next token. The older one does not notice; it has taken over even the blocks that
-// the prefix cache had kept of the younger one's prompt.
+// Two jobs outgrow the device. The younger one gives its blocks up and later rewrites the lost positions
+// without sampling. The next Step decodes the last known token.
 func TestYoungestJobMakesRoom(t *testing.T) {
 	v := newEnv(t)
 	v.dev.poolBlocks = 12
@@ -57,8 +56,8 @@ func TestYoungestJobMakesRoom(t *testing.T) {
 	}
 	v.checkOpenings([]string{"first", "second"}, []string{"second"})
 	calls := v.dev.stepCalls()
-	if len(calls) != 100+83 {
-		t.Fatalf("%d Steps, want the 100 of the first job and 83 for the rest of the second", len(calls))
+	if len(calls) != 100+1+83 {
+		t.Fatalf("%d Steps, want 100 for the first job, one recomputation and 83 more samples", len(calls))
 	}
 	for i, c := range calls {
 		want := []string{"second"}
@@ -73,11 +72,49 @@ func TestYoungestJobMakesRoom(t *testing.T) {
 	}
 	again := entsOf(calls[100].step)[0]
 	again.seq = 0
-	if want := (ent{flags: 1, pos: 0, n: 80 + 17, keep: 0, nAppend: 7}); again != want {
+	if want := (ent{flags: flagPrefill | flagNoSample, pos: 0, n: 80 + 16, keep: 0, nAppend: 6}); again != want {
 		t.Fatalf("the first Step of the second place: %+v, want %+v", again, want)
+	}
+	next := entsOf(calls[101].step)[0]
+	next.seq = 0
+	if want := (ent{pos: 80 + 16, n: 1, keep: 6, nAppend: 1}); next != want {
+		t.Fatalf("the first decode after recomputation: %+v, want %+v", next, want)
 	}
 	if n := v.obs.preempted.Load(); n != 1 {
 		t.Fatalf("%d preemptions are counted, want 1", n)
+	}
+	v.checkEmpty()
+}
+
+func TestShortRecomputationAtFullCapacity(t *testing.T) {
+	v := newEnv(t)
+	v.cfg.PrefillChunk = 256
+	v.start()
+	js := []*shared.Job{v.job("a", 7056, 256), v.job("b", 7056, 256), v.job("c", 7056, 256), v.job("short", 80, 240)}
+	for i, h := range v.submitTogether(js...) {
+		v.checkEvents(js[i], v.collect(h))
+	}
+	var previous uint64
+	samples, resumes := 0, 0
+	for _, call := range v.dev.stepCalls() {
+		index := slices.Index(call.tags, "short")
+		if index < 0 {
+			continue
+		}
+		en := entsOf(call.step)[index]
+		if previous != 0 && previous != en.seq {
+			resumes++
+			if samples == 0 || 80+samples > v.cfg.PrefillChunk || en.flags != flagPrefill|flagNoSample {
+				t.Fatalf("unexpected first entry on resume after %d samples: %+v", samples, en)
+			}
+		}
+		previous = en.seq
+		if en.flags&flagNoSample == 0 {
+			samples++
+		}
+	}
+	if resumes == 0 || samples != js[3].MaxTokens {
+		t.Fatalf("short job resumed %d times and sampled %d tokens", resumes, samples)
 	}
 	v.checkEmpty()
 }

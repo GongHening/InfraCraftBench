@@ -3,6 +3,7 @@
 
 import concurrent.futures
 import hashlib
+import http.client
 import json
 import os
 import random
@@ -10,7 +11,9 @@ import stat
 import threading
 import time
 
+from cbtools import kvp
 from native_grader.context import Inconclusive
+from _d4_helpers import http_node, views
 
 from _b_helpers import (Job, MIB, blob, crash, ok, save, service_key, tool_run, until)
 
@@ -53,7 +56,12 @@ def _recovery_probe(ctx, stop, expected):
     while not stop.is_set():
         i = rng.choice([0, 511, 1023, rng.randrange(1024)])
         try:
-            with ctx.raw(timeout=0.1) as c:
+            # This probe must not bind a leader or hold up the independent
+            # readiness deadline while an election is still in progress.
+            leader = ctx.leader(timeout=0)
+            if leader is None:
+                continue
+            with kvp.Conn(ctx.schema, ctx.node_addr(leader), timeout=0.1) as c:
                 hello = c.hello()
                 if hello.status != "OK":
                     samples.append({"op": "HELLO", "status": hello.status})
@@ -87,23 +95,78 @@ def _recovery_probe(ctx, stop, expected):
             "unavailable_stats": unavailable_stats, "samples": samples}
 
 
-def _recovery_timing(start, upper, ready, samples, starts):
-    """Intervals on the grader clock, avoiding cross-host wall clock subtraction."""
-    last_negative = next((s["readyz_sent"] for s in reversed(samples) if s["status"] != 200), None)
-    # The transition may have occurred at any point between the last
-    # unsuccessful request and the successful response. A first-poll success
-    # leaves the lower bound at zero.
-    low = None if upper is None else max(0, (last_negative or start) - upper)
-    return {"startup_upper_s": None if upper is None else upper - start,
-            "service_start_upper_s": [{"node": k[0], "service": k[1], "seconds": t - start}
-                                      for k, t in starts.items()],
-            "recovery_lower_s": low,
-            "recovery_upper_s": None if ready is None else ready - start,
-            "ready_interval_s": None if ready is None else ready - (last_negative or start),
-            "leader_lookup_s": sum(s["readyz_sent"] - s["sent"] for s in samples),
-            "readiness_rpc_s": sum(s["finished"] - s["readyz_sent"] for s in samples),
-            "poll_gaps_s": sum(b["sent"] - a["finished"] for a, b in zip(samples, samples[1:])),
-            "polls": len(samples)}
+def _ready_sample(ctx, name):
+    sent = time.monotonic_ns()
+    try:
+        code, _, _ = http_node(ctx, name, "admin", "/readyz", timeout=0.2)
+    except (OSError, http.client.HTTPException):
+        code = 0  # A partially written response is not a complete ready reply.
+    finished = time.monotonic_ns()
+    # admin.yaml applies the 200 ms limit to the entire readiness reply.
+    return {"node": name, "sent": sent / 1e9, "finished": finished / 1e9, "status": code,
+            "ready": code == 200 and finished - sent <= 200_000_000}
+
+
+def _measure_recovery(ctx, old_services):
+    """Observe each node from its own process start, including automatic restarts."""
+    nodes = set(ctx.node_names())
+    if {name for name, _ in old_services} != nodes:
+        raise Inconclusive("no pre-crash service identity for every node")
+    starts, ready, samples = {}, {}, []
+    # The agent and grader share a host clock. Only the service processes
+    # can see injected offsets. Convert the agent's Unix milliseconds once.
+    offset = time.monotonic() - time.time()
+    until_started = time.monotonic() + 35
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(nodes)) as pool:
+            while ready.keys() != nodes:
+                if len(starts) < len(old_services):
+                    for node, v in ctx.services():
+                        key = service_key(node, v)
+                        if (key in old_services and v["state"] == "running" and
+                                (v["pid"], v["started_at_ms"], v["restarts"]) != old_services[key]):
+                            starts.setdefault(key, v["started_at_ms"] / 1000 + offset)
+                    if len(starts) < len(old_services) and time.monotonic() >= until_started:
+                        raise Inconclusive("did not observe a replacement process for every service")
+                pending = {name for name in nodes - ready.keys()
+                           if all(k in starts for k in old_services if k[0] == name)}
+                for sample in pool.map(lambda name: _ready_sample(ctx, name), sorted(pending)):
+                    samples.append(sample)
+                    name = sample["node"]
+                    started = min(t for (n, _), t in starts.items() if n == name)
+                    sample["elapsed_s"] = sample["finished"] - started
+                    if sample["ready"]:
+                        ready[name] = sample["finished"]
+                    elif sample["sent"] >= started + 30.001:
+                        ctx.fail(f"{name}: readiness still not 200 more than 30 s after process start")
+                if ready.keys() != nodes:
+                    time.sleep(0.025)
+    finally:
+        timings = [{"node": name, "service": service, "started": start,
+                    "ready": ready.get(name), "elapsed_s": ready[name] - start if name in ready else None}
+                   for (name, service), start in starts.items()]
+        save(ctx, "readiness.json", {"services": timings, "samples": samples})
+        ctx.note("recovery_time", {"bound_s": 30, "services": timings})
+    for row in timings:
+        if row["elapsed_s"] > 30:
+            raise Inconclusive(f"{row['node']}: first successful poll straddles the 30 s deadline")
+    return max(ready.values())
+
+
+def _leader_after_ready(ctx, members, ready_at):
+    """REP-004 requires every running member to report the same leader."""
+    deadline = ready_at + ctx.cal.get("t_recover_ms", 10000) / 1000
+    while True:
+        snapshot = views(ctx, members)
+        now = time.monotonic()
+        leaders = {(snapshot[node] or {}).get("leader") for node in members}
+        agreed = len(leaders) == 1 and next(iter(leaders)) in members
+        if agreed or now >= deadline:
+            ctx.note("recovery_leader", {"views": snapshot, "seconds_after_ready": now - ready_at})
+            ctx.check(agreed and now <= deadline,
+                      "not all members reported one leader after recovery within the REQ-F1-REP-004 interval")
+            return
+        time.sleep(min(0.025, deadline - now))
 
 
 @observation_only
@@ -119,64 +182,22 @@ def recover_one_gib(ctx):
         ctx.check(s["UsedBytes"] == 1024 * MIB and s["LiveKeys"] == 1024,
                   "REQ-F1-OBS-003: precondition: STATS does not report exactly the 1024 MiB of live data "
                   "that the grader wrote")
+    members = ctx.members()
     old_services = {service_key(node, v): (v["pid"], v["started_at_ms"], v["restarts"])
-                    for node, v in ctx.services()}
-    starts = {}
-    lower_start = time.monotonic()
+                    for node, v in ctx.services() if v["state"] == "running"}
     crash(ctx, "kill")
     stop = threading.Event()
     probe = Job(_recovery_probe, ctx, stop, expected)
-    samples = []
-    # The process starts inside an RPC or by its permitted automatic policy.
-    # Bracket it on the grader clock instead of comparing different machines'
-    # wall clocks, or subtracting a guessed RPC overhead from 30 seconds.
-    upper_start = None
-    deadline = lower_start + 35  # observation only, not a 35-second acceptance bound
-    first_ready = None
-    definite_late = False
     try:
         ctx.restart(wait_ready=False)
-        while time.monotonic() < deadline:
-            changed = set()
-            for node, v in ctx.services():
-                key = service_key(node, v)
-                if (key in old_services and v["state"] == "running"
-                        and (v["pid"], v["started_at_ms"], v["restarts"]) != old_services[key]):
-                    starts.setdefault(key, time.monotonic())
-                    changed.add(key)
-            if upper_start is None and changed == old_services.keys():
-                upper_start = time.monotonic()
-                deadline = max(deadline, upper_start + 30.5)
-            sent = time.monotonic()
-            # ctx.http resolves the rebound leader on first use. Record the
-            # lookup separately while preserving the original deadline clock.
-            if ctx.rebind == "leader":
-                ctx.bound_node()
-            readyz_sent = time.monotonic() if ctx.rebind == "leader" else sent
-            code, _ = ctx.http("admin", "/readyz", timeout=0.2)
-            finished = time.monotonic()
-            samples.append({"sent": sent, "readyz_sent": readyz_sent, "finished": finished, "status": code})
-            if code == 200:
-                first_ready = finished
-                break
-            if upper_start is not None and sent >= upper_start + 30:
-                definite_late = True
-                break
-            stop.wait(0.025)
+        ready_at = _measure_recovery(ctx, old_services)
+        stop.set()
+        _leader_after_ready(ctx, members, ready_at)
     finally:
         stop.set()
-        ctx.note("recovery_diagnostics", _recovery_timing(lower_start, upper_start, first_ready, samples, starts))
-        save(ctx, "readiness.json", {"start_lower": lower_start, "start_upper": upper_start,
-                                     "first_ready": first_ready, "samples": samples})
-        report = probe.result(5)
+        report = probe.result(10)
         save(ctx, "recovery-probes.json", report)
         ctx.note("recovery_probes", {key: value for key, value in report.items() if key != "samples"})
-    ctx.note("recovery_time", {"start_bracket_s": None if upper_start is None else upper_start - lower_start,
-                               "first_ready_from_action_s": None if first_ready is None else first_ready - lower_start,
-                               "bound_s": 30, "definitely_late": definite_late})
-    ctx.check(not definite_late, "readiness still not 200 more than 30 s after the latest possible process start")
-    if first_ready is None or first_ready > lower_start + 30:
-        raise Inconclusive("readiness deadline falls inside process-start/polling uncertainty")
     # A fast /readyz alone cannot pass: all acknowledged second-generation bytes
     # and versions are checked, including the end of the recovery dataset.
     with ctx.connect(timeout=30) as c:

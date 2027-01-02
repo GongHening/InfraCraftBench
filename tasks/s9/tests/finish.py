@@ -143,10 +143,11 @@ def full_window(r):
 
 # What each check reads, and the fault it has to have survived.
 STAGES = {"S9-LDR-003": ("power loss",), "S9-EGR-002": ("proxies",), "S9-HRD-001": ("proxies",),
-          "S9-ROL-001": ("publication",), "S9-INT-002": ("proxies", "publication"),
-          "S9-CRS-001": ("power loss", "proxies", "publication"), "S9-SLW-001": ("proxies",)}
+          "S9-ROL-001": ("publication", "proxies"), "S9-INT-002": ("proxies", "publication"),
+          "S9-CRS-001": ("power loss", "file operations", "proxies", "publication"), "S9-SLW-001": ("proxies",)}
 FAULTS = {("S9-LDR-003", "skew"): reseal, ("S9-ROL-001", "skew"): reseal, ("S9-ROL-001", "origin-errors"): origin_faults,
-          ("S9-ROL-001", "crash"): crash_schedule, ("S9-CRS-001", "crash"): power_losses}
+          ("S9-ROL-001", "crash"): crash_schedule, ("S9-CRS-001", "crash"): power_losses,
+          ("S9-HRD-001", "origin-errors"): origin_faults}
 
 
 def judge(cid, release, r):
@@ -155,7 +156,7 @@ def judge(cid, release, r):
     # A trial that the submission broke off ends without a terminal state.
     need(r.get("rollout", {}).get("terminal_t") is not None, "the measured rollout reached no terminal state")
     configured_topology(r)
-    if cid == "S9-EGR-002":
+    if cid in ("S9-EGR-002", "S9-HRD-001"):
         full_window(r)
     detail = topology_checks.FUNCTIONS[cid](release, r)
     if (cid, r["plan"]) in FAULTS:

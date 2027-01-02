@@ -144,7 +144,9 @@ class Deployment:
         self.answer(dict(id=name, target="coord", method="POST", path="/v1/revision"), status, body)
 
     def restarted(self, label, receipt):
-        self.event("publication_round", ["coord"], id=label, deployed=True, killed=True, recovered=True)
+        acknowledged = label in ("rival", "change-3", "answer")
+        self.event("publication_round", ["coord"], id=label, deployed=True, killed=True, recovered=True,
+                   sent_ns=1, finished_ns=4 if acknowledged else 6, signal_ns=5, exited_ns=7, changes_ns=[2, 3])
         self.published(label, receipt)
 
     def published(self, label, receipt):
@@ -372,6 +374,21 @@ class ConformanceTests(unittest.TestCase):
                 publication_crashes(self.ctx, SEED)
         self.fails(publication_crashes, self.detail("publication_round", "answer"), Missing, id="other")
 
+    def test_publish_must_be_interrupted_in_flight(self):
+        records = self.system.records
+        self.assertIn("unobserved write targets ['change-3']", publication_crashes(self.ctx, SEED))
+        with patch.dict(self.detail("publication_round", "answer"), finished_ns=6), self.assertRaises(Missing):
+            publication_crashes(self.ctx, SEED)
+        for label in ("gate", "change-1", "change-2"):
+            self.detail("publication_round", label)["finished_ns"] = 4
+        with self.assertRaisesRegex(Missing, "no publication interrupted"):
+            publication_crashes(self.ctx, SEED)
+        for label in ("gate", "change-1", "change-2"):
+            for key in ("publish", "receipt", "A", "B", "retry", "after-A", "after-B", "after-receipt"):
+                records[f"{label}-{key}"] = records[f"answer-{key}"]
+        with self.assertRaisesRegex(Missing, "no publication interrupted"):
+            publication_crashes(self.ctx, SEED)
+
     def test_loader_waits_for_the_publication(self):
         for change in (dict(batches=17), dict(batches=8), dict(states=2)):
             self.fails(publication_crashes, self.detail("loader_gate"), **change)
@@ -380,6 +397,13 @@ class ConformanceTests(unittest.TestCase):
         stale = revised_plan()
         stale.tokens = tokens
         self.fails(publication_crashes, self.system.files, **{"gate-loader.out": self.system.deliver(stale)})
+
+    def test_invalid_dataset_requires_a_diagnostic(self):
+        regression(self.ctx, SEED)
+        for variant in ("missing-normalization", "short-tail", "missing-eval"):
+            name = "reg-validate-" + variant
+            self.fails(regression, self.system.records[name], exit_code=0)
+            self.fails(regression, self.system.files, **{name + ".err": b"no INVALID_MANIFEST"})
 
     def test_wrenctl(self):
         regression(self.ctx, SEED)

@@ -379,6 +379,22 @@ class RunView:
         return None
 
 
+def finished_at_prefill(view: RunView, call, roles):
+    """Only a terminal first token sampled with the entire prompt leaves no work to hand off."""
+    ids = call["oracle"]["token_ids"]
+    if len(ids) != 1:
+        return False
+    tag, m = call["id"], view.m(call)
+    tokens = view.tokens(tag)
+    if len(tokens) != 1 or tokens[0][1:3] != (m - 1, ids[0]) or roles.get(tokens[0][3]) != "prefill":
+        return False
+    entries = view.entries(tag)
+    if not entries or any(node != tokens[0][3] or not flags & FLAG_PREFILL for _, _, _, _, flags, _, node in entries):
+        return False
+    _, end, pos, size, flags, _, _ = entries[-1]
+    return end == tokens[0][0] and pos + size == m and not flags & FLAG_NO_SAMPLE
+
+
 def placement_violation(view: RunView, call, roles: dict, mode: str):
     """None when a long request's device work follows the roles of serving-config.md Section 4."""
     tag, m = call["id"], view.m(call)
@@ -401,6 +417,11 @@ def placement_violation(view: RunView, call, roles: dict, mode: str):
     if decode_nodes and (len(decode_nodes) != 1 or roles.get(next(iter(decode_nodes))) != "decode"):
         return "decode entries on %s (roles %s)" % (sorted(decode_nodes), roles)
     k = len(call["oracle"]["token_ids"])
+    if k == 1:
+        if not imports and finished_at_prefill(view, call, roles):
+            return None
+        if len(imports) != 1 or roles.get(imports[0][0]) != "decode":
+            return "expected one applied import unless generation finished on the prefill device"
     if k >= 2:
         if len(decode_nodes) != 1:
             return "no decode device"

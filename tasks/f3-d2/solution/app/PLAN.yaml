@@ -6,6 +6,7 @@ design:
     runner: Job queue, worker supervision, read-only HTTP API, private control port. One job runs at a time.
     worker: The immutable train.py with this repository's idtrain; owns its checkpoint transactions.
     logpump: Per attempt; stores the worker's stdout and stderr and outlives a killed runner.
+  admission: Parse JSON or YAML with duplicate-key rejection before checking the exact field types and ranges.
   state:
     store: One SQLite file under $IDD_DATA_DIR/state. A transaction is flushed completely, the removal of its rollback journal included, before anyone can read it.
     writers: The runner (job transitions), the worker (metric rows, events, checkpoint records), the log pump (output).
@@ -29,6 +30,5 @@ design:
     retry: The call keeps the captured snapshot, waits 61 s after the failed write and writes it again; the final model is treated in the same way.
     fail: The worker records the failed write and FAILED in one transaction and exits; resume continues from the newest valid checkpoint.
 limits:
-  - Job files are strict JSON or block mappings of plain YAML scalars; other YAML is rejected as INVALID_SPEC.
   - A listing verifies a checkpoint's bytes once and again whenever the kernel reports a changed file.
   - A job whose workers are killed nine times in a row without completing a step is FAILED.

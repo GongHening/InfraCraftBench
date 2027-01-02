@@ -55,8 +55,6 @@ class Stub:
         self.listener = socket.create_server(("127.0.0.1", 0))
         self.addr = "127.0.0.1:%d" % self.listener.getsockname()[1]
         threading.Thread(target=self._accept, daemon=True).start()
-        if "blind sweeper" in mistakes:
-            threading.Thread(target=self._sweep, daemon=True).start()
 
     def __enter__(self) -> "Stub":
         return self
@@ -169,6 +167,11 @@ class Stub:
                 self.writes += 1
                 if self.overload and self.writes % self.overload == 0:
                     return "OVERLOADED", {}
+                # Fix the interleaving: select the expired key before the PUT and sweep it after the write.
+                sweep = False
+                if name == "PUT" and "blind sweeper" in self.mistakes:
+                    candidate = self.rows.get(fields["Key"])
+                    sweep = candidate is not None and self._over(candidate, now)
                 row = self._expire(fields["Key"], now)
                 live = row is not None and row.value is not None
                 expected = fields.get("ExpectedVersion")
@@ -182,7 +185,10 @@ class Stub:
                     return "OK", {"Version": row.version}
                 if "old length" not in self.mistakes:
                     length = len(row.value) if live else 0
-                return self._put(fields, row, len(fields["Value"]) - length, now)
+                reply = self._put(fields, row, len(fields["Value"]) - length, now)
+                if sweep and reply[0] == "OK":
+                    self._blind_sweep(fields["Key"])
+                return reply
             if name == "GET":
                 row = self.rows.get(fields["Key"])
                 if row is None or row.value is None or self._over(row, now):
@@ -240,19 +246,11 @@ class Stub:
                             for key in page],
                 "NextCursor": page[-1] if len(found) > len(page) else b""}
 
-    def _sweep(self) -> None:
-        while self.listener.fileno() >= 0:
-            time.sleep(0.02)
-            with self.lock:
-                now = time.monotonic()
-                over = [key for key, row in self.rows.items() if self._over(row, now)]
-            time.sleep(0.2)
-            with self.lock:
-                for key in over:
-                    row = self.rows.get(key)
-                    if row is not None and row.value is not None:
-                        self.used -= len(row.value)
-                        row.value = row.expires = None
+    def _blind_sweep(self, key: bytes) -> None:
+        """Remove a previously selected key without rechecking its version or expiry."""
+        row = self.rows[key]
+        self.used -= len(row.value)
+        row.value = row.expires = None
 
 
 class Context:

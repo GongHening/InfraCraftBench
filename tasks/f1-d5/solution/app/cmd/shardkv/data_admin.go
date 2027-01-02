@@ -63,7 +63,7 @@ func (s *Service) serveDataAdmin(w http.ResponseWriter, r *http.Request) {
 			writeAdminJSON(w, http.StatusOK, map[string]string{"snapshot_index": strconv.FormatUint(index, 10)})
 		}
 	default:
-		s.mutateDataGroup(w, r, g)
+		s.mutateDataGroup(w, r, g, started)
 	}
 }
 
@@ -118,7 +118,7 @@ func (s *Service) writeCluster(w http.ResponseWriter, g *group) {
 	writeAdminJSON(w, http.StatusOK, value)
 }
 
-func (s *Service) mutateDataGroup(w http.ResponseWriter, r *http.Request, g *group) {
+func (s *Service) mutateDataGroup(w http.ResponseWriter, r *http.Request, g *group, started time.Time) {
 	var action, target string
 	if r.Method == http.MethodDelete {
 		action, target = "remove", r.PathValue("id")
@@ -175,6 +175,31 @@ func (s *Service) mutateDataGroup(w http.ResponseWriter, r *http.Request, g *gro
 	if result.Cluster.ID == "" {
 		writePlacementFailure(w, placementFailure(http.StatusServiceUnavailable, "committed member view unavailable"))
 		return
+	}
+	if action != "transfer" && len(result.Cluster.Members) == 3 && result.Cluster.Leader != nil {
+		voters := make([]string, 0, 3)
+		for _, member := range result.Cluster.Members {
+			voters = append(voters, member.ID)
+		}
+		// Keep a completed replacement and the next split in catalog order.
+		deadline := started.Add(7900 * time.Millisecond)
+		if action == "remove" {
+			deadline = started.Add(9900 * time.Millisecond)
+		}
+		for {
+			t := s.table.Load()
+			if t != nil && !s.stableVoters(t, *result.Cluster.Leader, voters) {
+				break
+			}
+			if t != nil && (t.shard(g.def.ID) == nil || sameVoters(t.shard(g.def.ID).Replicas, voters)) {
+				break
+			}
+			if time.Now().After(deadline) {
+				writePlacementFailure(w, placementFailure(http.StatusServiceUnavailable, "membership publication unavailable"))
+				return
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
 	}
 	writeAdminJSON(w, http.StatusOK, result.Cluster)
 }

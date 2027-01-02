@@ -338,6 +338,11 @@ requests that the router has to reject, such as a malformed `stop` or a pin to t
 Metrics are scraped at quiescent points before and after the main trial. The durable replay subtrial
 and the recovery subtrial below come last.
 
+For each planned client cancellation the evaluator uses the requested number of content events.
+If the oracle predicts an earlier stop or exactly that many tokens, the evaluator sets the cutoff
+to one event before the last token, with a minimum of one event. The ingress proxy can hold back
+later events until the client closes. The SDK reports cancellation.
+
 **Durable replay subtrial (canary-rollback only).** After billing-retry, use the same deployment.
 These sparse batches use deterministic routing at 0% and 100%. The statistical split and cache-hit
 windows apply only to the main trial. The public generator emits
@@ -382,7 +387,9 @@ batches as `rec-*` phases with offsets relative to each batch's start.
    the evaluator schedules both tenant records queries for 10 s after it first observes a successful
    billing health response. The router has already returned to readiness at this point.
 2. *Controller and engine.* At weight 100 and during rec-transition the evaluator finalizes the
-   rollout (`canary-rollback`) or rolls it back (`full-rollout-slow`). It kills the controller 1, 4 or
+   rollout (`canary-rollback`) or rolls it back (`full-rollout-slow`). Two early streams use sessions
+   bound to the retiring v1. The evaluator selects sampling seeds for which the v1 oracle produces
+   1408 tokens to exercise the drain. Fast transitions are allowed. It kills the controller 1, 4 or
    7 s after the answer, depending on the seed, and then the engine of the first replica that has
    given up the retired release. It sends no other command until the rollout has ended and every
    replica serves, and polls the rollout and the placement every second. After rec-final it repeats

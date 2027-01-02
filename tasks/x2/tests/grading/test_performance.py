@@ -28,7 +28,7 @@ def recorded(ident, kind, due, purpose="slo", tenant="alpha"):
                               tenant=tenant, start=due + 60*MS, end=due + 75*MS, ok=True, complete=True,
                               status=200, req_header=headers.get, header=headers.get, is_stream=streamed,
                               obj=lambda: {}, events=lambda: events,
-                              request_json=lambda: {"query": "q", "stream": streamed, "max_tokens": 8})
+                              request_json=lambda: {"query": "q", "question": "q", "stream": streamed, "max_tokens": 8})
     return SimpleNamespace(id=rid, request_id=rid, key=None, tenant=tenant, kind=kind, scheduled=due,
                            purpose=purpose, extra={"stream": streamed}, receipts=[attempt])
 
@@ -71,9 +71,10 @@ class Measurements(unittest.TestCase):
         with patch.object(sys, "path", [str(ROOT), *sys.path]):
             import load
         case, ctx = fixture({})
-        def send(kind, due, purpose, tenant="alpha"):
+        def send(kind, due, purpose, tenant="alpha", gateway=0):
             i = len(case.ops)
             case.ops[i] = recorded(i, kind, due, purpose, tenant)
+            case.ops[i].receipts[0].endpoint = ("a", "b")[gateway]
 
         def dispatch(jobs):
             anchor = (1 + len(case.ops))*NS
@@ -86,12 +87,12 @@ class Measurements(unittest.TestCase):
                 patch.object(predicates, "context", return_value=ctx), \
                 patch.object(predicates, "answer_check", return_value=[]) as oracle:
             work = SimpleNamespace(seed=5, config={"embedding": {"model": "test"}}, case=lambda name: case,
-                cluster=SimpleNamespace(path=Path(temp)),
+                cluster=SimpleNamespace(path=Path(temp), endpoints={"gateway":["a", "b"]}),
                 doc=lambda t, i, rev=0: SimpleNamespace(tenant=t, index=i, revision=rev),
                 query=lambda q, t="alpha", purpose="", scheduled=None, **kw: send("retrieve", scheduled, purpose, t),
-                answer=lambda q, purpose, scheduled, **kw: send("answer", scheduled, purpose),
-                put=lambda d, p, scheduled: send("overwrite" if d.revision else "ingest", scheduled, p, d.tenant),
-                remove=lambda d, p, scheduled: send("delete", scheduled, p, d.tenant))
+                answer=lambda q, t, purpose, scheduled, gateway, **kw: send("answer", scheduled, purpose, t, gateway),
+                put=lambda d, p, scheduled, **kw: send("overwrite" if d.revision else "ingest", scheduled, p, d.tenant),
+                remove=lambda d, p, scheduled, **kw: send("delete", scheduled, p, d.tenant))
             grade = runner["Results"](Path(temp) / "results.jsonl", 5)
             grade.runtime = lambda data: None
             load.service_load(grade, work)

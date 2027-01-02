@@ -5,6 +5,7 @@
 #include <cerrno>
 #include <chrono>
 #include <limits>
+#include <set>
 #include <charconv>
 #include <cstring>
 #include <future>
@@ -291,13 +292,17 @@ int FileSystem::validate(OpenFile& f, Attr* out) {
     if (status != kStOK) return fail(status);
     Attr attr = attr_from(result[0]);
     if (out) *out = attr;
-    if (f.dirty.empty()) {
+    if (f.keep == UINT64_MAX) {
         f.size = attr.size;
-        f.chunks.clear();
-        for (const auto& entry : result[1].items) {
-            ChunkRef ref = chunk_from(entry);
-            f.chunks[ref.index] = std::move(ref);
+        if (!f.dirty.empty()) {
+            const auto& last = *f.dirty.rbegin();
+            f.size = std::max(f.size, last.first * kChunkSize + last.second.end());
         }
+    }
+    f.chunks.clear();
+    for (const auto& entry : result[1].items) {
+        ChunkRef ref = chunk_from(entry);
+        f.chunks[ref.index] = std::move(ref);
     }
     return 0;
 }
@@ -325,25 +330,74 @@ int FileSystem::read_chunk(const ChunkRef& ref, uint64_t within, uint64_t n, cha
     return now_ms() >= deadline ? -ETIMEDOUT : -EIO;
 }
 
-// Fills out with the bytes [offset, end) of the buffered chunks and the committed layout. Holes read as zeros.
+void Patches::write(uint64_t offset, const char* bytes, uint64_t count) {
+    const uint64_t limit = offset + count;
+    auto it = ranges.upper_bound(offset);
+    if (it != ranges.begin()) --it;
+    while (it != ranges.end() && it->first < limit) {
+        const auto start = it->first;
+        const auto end = start + it->second.size();
+        if (end > limit) ranges.emplace(limit, it->second.substr(limit - start));
+        if (start < offset) {
+            if (end > offset) it->second.resize(offset - start);
+            ++it;
+        } else {
+            it = ranges.erase(it);
+        }
+    }
+    ranges.emplace(offset, std::string(bytes, count));
+}
+
+void Patches::truncate(uint64_t length) {
+    ranges.erase(ranges.lower_bound(length), ranges.end());
+    if (end() > length) {
+        auto& last = *ranges.rbegin();
+        last.second.resize(length - last.first);
+    }
+}
+
+uint64_t Patches::end() const {
+    if (ranges.empty()) return 0;
+    const auto& last = *ranges.rbegin();
+    return last.first + last.second.size();
+}
+
+// Fill gaps between this handle's writes from the latest committed layout.
+// A complete replacement never needs to read a damaged old chunk.
 int FileSystem::read_range(const OpenFile& f, uint64_t offset, uint64_t end, char* out) {
     for (uint64_t pos = offset; pos < end;) {
-        uint64_t idx = pos / kChunkSize;
-        uint64_t within = pos % kChunkSize;
-        uint64_t n = std::min(end - pos, kChunkSize - within);
+        uint64_t idx = pos / kChunkSize, within = pos % kChunkSize;
+        uint64_t count = std::min(end - pos, kChunkSize - within);
         char* dst = out + (pos - offset);
-        pos += n;
-        std::memset(dst, 0, n);
-        auto buffered = f.dirty.find(idx);
-        if (buffered != f.dirty.end()) {
-            const std::string& chunk = buffered->second;
-            if (within < chunk.size()) std::memcpy(dst, chunk.data() + within, std::min<uint64_t>(n, chunk.size() - within));
-            continue;
-        }
+        std::memset(dst, 0, count);
         auto committed = f.chunks.find(idx);
-        if (committed == f.chunks.end()) continue;
-        int rc = read_chunk(committed->second, within, n, dst);
-        if (rc < 0) return rc;
+        uint64_t need = pos < f.keep ? std::min(count, f.keep - pos) : 0;
+        if (committed != f.chunks.end() && within < committed->second.len) {
+            need = std::min(need, committed->second.len - within);
+        } else {
+            need = 0;
+        }
+        auto dirty = f.dirty.find(idx);
+        if (dirty != f.dirty.end()) {
+            uint64_t covered = within;
+            for (const auto& [start, bytes] : dirty->second.ranges) {
+                if (start > covered) break;
+                covered = std::max<uint64_t>(covered, start + bytes.size());
+            }
+            if (covered >= within + need) need = 0;
+        }
+        if (need) {
+            int rc = read_chunk(committed->second, within, need, dst);
+            if (rc < 0) return rc;
+        }
+        if (dirty != f.dirty.end()) {
+            for (const auto& [start, bytes] : dirty->second.ranges) {
+                auto lo = std::max(within, start);
+                auto hi = std::min<uint64_t>(within + count, start + bytes.size());
+                if (lo < hi) std::memcpy(dst + (lo - within), bytes.data() + (lo - start), hi - lo);
+            }
+        }
+        pos += count;
     }
     return 0;
 }
@@ -380,42 +434,16 @@ int64_t FileSystem::pwrite(int fd, const void* buf, uint64_t count, uint64_t off
     if (rc < 0) return rc;
     if (count > std::numeric_limits<uint64_t>::max() - offset) return -EINVAL;
     if (count == 0) return 0;
-    // Everything that can fail comes before the first change to the buffered chunks: a write that returns an error
-    // must not be committed by a later fsync or close.
-    if (f->dirty_bytes > kDirtyLimit || f->dirty.size() >= kDirtyChunks) {
-        rc = flush_locked(*f);
-        if (rc < 0) return rc;
-    }
+    // Buffer only changed ranges. No amount of buffering publishes a new layout.
     const uint64_t end = offset + count;
-    std::map<uint64_t, std::string> bases;
-    for (uint64_t pos = offset; pos < end;) {
-        uint64_t idx = pos / kChunkSize;
-        uint64_t within = pos % kChunkSize;
-        uint64_t n = std::min(end - pos, kChunkSize - within);
-        pos += n;
-        if (f->dirty.count(idx) > 0) continue;
-        auto committed = f->chunks.find(idx);
-        if (committed == f->chunks.end()) continue;
-        const ChunkRef& ref = committed->second;
-        // A write over all committed bytes needs none of them, so it also replaces an unreadable chunk.
-        if (within == 0 && n >= ref.len) continue;
-        std::string base(ref.len, '\0');
-        rc = read_chunk(ref, 0, ref.len, base.data());
-        if (rc < 0) return rc;
-        bases.emplace(idx, std::move(base));
-    }
-    f->dirty.merge(bases);
     const char* src = static_cast<const char*>(buf);
     for (uint64_t pos = offset; pos < end;) {
         uint64_t within = pos % kChunkSize;
         uint64_t n = std::min(end - pos, kChunkSize - within);
-        std::string& chunk = f->dirty[pos / kChunkSize];
-        if (chunk.size() < within + n) chunk.resize(within + n, '\0');
-        std::memcpy(&chunk[within], src + (pos - offset), n);
+        f->dirty[pos / kChunkSize].write(within, src + (pos - offset), n);
         pos += n;
     }
     f->size = std::max(f->size, end);
-    f->dirty_bytes += count;
     return static_cast<int64_t>(count);
 }
 
@@ -466,45 +494,81 @@ int FileSystem::store_chunk(const OpenFile& f, uint64_t idx, const std::string& 
     return now_ms() >= deadline ? -ETIMEDOUT : -EIO;
 }
 
-int FileSystem::flush_locked(OpenFile& f) {
-    if (f.dirty.empty()) return validate(f);  // reports an expired session even when there is nothing to store
-    std::vector<Value> indexes;
-    std::vector<const std::pair<const uint64_t, std::string>*> uploads;
-    for (const auto& entry : f.dirty) {
-        indexes.push_back(Value::U(entry.first));
-        uploads.push_back(&entry);
+int FileSystem::commit_draft(OpenFile& f, uint64_t generation) {
+    // Shrinking within a committed chunk also produces a new, shorter replica.
+    std::set<uint64_t> changed;
+    for (const auto& entry : f.dirty) changed.insert(entry.first);
+    if (f.keep != UINT64_MAX && f.keep % kChunkSize) {
+        auto cut = f.chunks.find(f.keep / kChunkSize);
+        if (cut != f.chunks.end() && cut->second.len > f.keep % kChunkSize) changed.insert(cut->first);
     }
+    std::vector<Value> indexes;
+    for (auto idx : changed) indexes.push_back(Value::U(idx));
     Value allocated;
     int allocation = allocate_chunks(f, indexes, allocated);
     if (allocation < 0) return allocation;
     const int64_t deadline = OperationBudget::bound(meta_->deadline_ms());
     std::vector<Value> refs;
-    std::vector<ChunkRef> stored(uploads.size());
     constexpr size_t parallel = 4;
-    for (size_t start = 0; start < uploads.size(); start += parallel) {
-        size_t end = std::min(start + parallel, uploads.size());
+    for (size_t start = 0; start < indexes.size(); start += parallel) {
+        size_t count = std::min(parallel, indexes.size() - start);
+        std::vector<std::string> bytes(count);
+        std::vector<ChunkRef> stored(count);
         std::vector<std::future<int>> transfers;
-        for (size_t i = start; i < end; ++i) {
-            transfers.push_back(std::async(std::launch::async, [&, i]() {
-                return upload_chunk(uploads[i]->first, uploads[i]->second, allocated[i], stored[i], deadline);
+        for (size_t i = 0; i < count; ++i) {
+            uint64_t idx = indexes[start + i].as_u();
+            uint64_t base = idx * kChunkSize;
+            auto dirty = f.dirty.find(idx);
+            uint64_t length = dirty == f.dirty.end() ? 0 : dirty->second.end();
+            auto old = f.chunks.find(idx);
+            if (old != f.chunks.end() && base < f.keep) {
+                length = std::max(length, std::min<uint64_t>(old->second.len, f.keep - base));
+            }
+            bytes[i].resize(length);
+            int rc = read_range(f, base, base + length, bytes[i].data());
+            if (rc < 0) return rc;
+            transfers.push_back(std::async(std::launch::async, [&, i, idx]() {
+                return upload_chunk(idx, bytes[i], allocated[start + i], stored[i], deadline);
             }));
         }
-        for (size_t i = start; i < end; ++i) {
-            int rc = transfers[i - start].get();
-            if (rc < 0) rc = store_chunk(f, uploads[i]->first, uploads[i]->second, stored[i]);
+        for (size_t i = 0; i < count; ++i) {
+            int rc = transfers[i].get();
+            if (rc < 0) rc = store_chunk(f, indexes[start + i].as_u(), bytes[i], stored[i]);
             if (rc < 0) return rc;
             refs.push_back(chunk_value(stored[i]));
         }
     }
     Value result;
     int st = meta_->call(kOpCommit,
-                         {Value::B(f.session), Value::U(f.handle), Value::U(f.ino), Value::U(f.size), Value::L(refs), Value::I(0)},
-                         result);
+                         {Value::B(f.session), Value::U(f.handle), Value::U(f.ino), Value::U(f.size),
+                          Value::L(std::move(refs)), Value::U(f.keep), Value::U(generation)}, result);
     if (st != kStOK) return fail(st);
-    for (auto& ref : stored) f.chunks[ref.index] = std::move(ref);
-    f.dirty.clear();
-    f.dirty_bytes = 0;
-    return 0;
+    // An empty receipt means another handle committed first. Its layout must
+    // become the base of this draft before the server can accept it.
+    return result.size() == 0 ? -EAGAIN : 0;
+}
+
+int FileSystem::flush_locked(OpenFile& f) {
+    const int64_t deadline = OperationBudget::bound(meta_->deadline_ms());
+    while (now_ms() < deadline) {
+        Attr seen;
+        int rc = validate(f, &seen);
+        if (rc < 0 || !f.modified()) return rc;
+        rc = commit_draft(f, seen.gen);
+        if (rc == -EAGAIN) continue;
+        if (rc == -EIO) {
+            // A concurrent commit may have retired a base chunk during the read.
+            Attr current;
+            int status = validate(f, &current);
+            if (status < 0) return status;
+            if (current.gen != seen.gen) continue;
+        }
+        if (rc < 0) return rc;
+        f.dirty.clear();
+        f.keep = UINT64_MAX;
+        return 0;
+    }
+    return -ETIMEDOUT;
 }
 
 int FileSystem::fsync(int fd) {
@@ -524,7 +588,7 @@ int FileSystem::close(int fd) {
         files_.erase(it);
     }
     std::lock_guard<std::mutex> lock(f->mu);
-    int rc = f->dirty.empty() ? 0 : flush_locked(*f);
+    int rc = f->modified() ? flush_locked(*f) : 0;
     Value result;
     int status = meta_->call(kOpClose, {Value::B(f->session), Value::U(f->handle)}, result);
     if (status == kStTransport) {
@@ -540,7 +604,7 @@ int FileSystem::fstat(int fd, Attr& out) {
     std::lock_guard<std::mutex> lock(f->mu);
     int rc = validate(*f, &out);
     if (rc < 0) return rc;
-    if (!f->dirty.empty()) out.size = f->size;
+    if (f->modified()) out.size = f->size;
     return 0;
 }
 
@@ -549,27 +613,16 @@ int FileSystem::ftruncate(int fd, uint64_t size) {
     if (!f) return -EBADF;
     if (!writable(f->flags)) return -EBADF;
     std::lock_guard<std::mutex> lock(f->mu);
-    int rc = flush_locked(*f);
+    int rc = validate(*f);
     if (rc < 0) return rc;
-    std::vector<Value> refs;
-    if (size < f->size && size % kChunkSize != 0) {
-        uint64_t index = size / kChunkSize;
-        auto found = f->chunks.find(index);
-        size_t length = size % kChunkSize;
-        if (found != f->chunks.end() && found->second.len > length) {
-            std::string prefix(length, '\0');
-            rc = read_chunk(found->second, 0, length, prefix.data());
-            if (rc < 0) return rc;
-            ChunkRef shortened;
-            rc = store_chunk(*f, index, prefix, shortened);
-            if (rc < 0) return rc;
-            refs.push_back(chunk_value(shortened));
-        }
+    f->keep = std::min(f->keep, size);
+    f->size = size;
+    auto cut = f->dirty.lower_bound(size / kChunkSize);
+    if (cut != f->dirty.end() && cut->first == size / kChunkSize) {
+        cut->second.truncate(size % kChunkSize);
+        if (!cut->second.ranges.empty()) ++cut;
     }
-    Value result;
-    int status = meta_->call(kOpCommit, {Value::B(f->session), Value::U(f->handle), Value::U(f->ino),
-                                     Value::U(size), Value::L(refs), Value::I(0)}, result);
-    if (status != kStOK) return fail(status);
+    f->dirty.erase(cut, f->dirty.end());
     return 0;
 }
 

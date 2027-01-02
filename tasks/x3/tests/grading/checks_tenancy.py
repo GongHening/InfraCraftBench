@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections import Counter
 
 from checks_platform import PATIENCE, _exit_ns, _plan_probes, _probe_ok, _symbol
-from checks_rl import _billed, _check_inputs, _events_match, _faults_applied, _publication, _replay_compare
+from checks_rl import _billed, _buffer_peak, _check_inputs, _events_match, _faults_applied, _publication, _replay_compare
 from model import Incomplete, require
 from objlog import ObjectLog
 from rewardlog import KEY, RewardLog
@@ -74,12 +74,25 @@ def _nothing_works(case, job, view, since, until):
         require(not own or not since < entry["start_ns"] < until, "stopped job %s: object %s written" % (job_id, entry["key"]))
 
 
+def _checkpoints(view, log, bucket, until=None):
+    """Verify every boundary already due, even when both the manifest and the event are absent."""
+    commits = log.checkpoints(view.job_id, bucket)
+    completed = view.total if until is None else view.committed_before(until)
+    observed = {(c["version"], c["updates_applied"]) for c in commits
+                if until is None or c["end_ns"] <= until}
+    for updates in range(1, completed + 1):
+        if updates % view.interval == 0 or updates == view.total:
+            require((view.initial + updates, updates) in observed,
+                    f"job {view.job_id} missing checkpoint after {updates} updates")
+    return commits
+
+
 def _continues(context, case, job, view, since):
     """The first trainer attempt after this moment starts from the newest checkpoint committed by then."""
     later = [attempt for attempt in view.attempts.values() if attempt.start_ns > since]
     require(later, "job %s got no trainer again" % view.job_id)
     attempt = min(later, key=lambda attempt: attempt.start_ns)
-    commits = ObjectLog(case).checkpoints(view.job_id, context.tenant_bucket(job["tenant"], case))
+    commits = _checkpoints(view, ObjectLog(case), context.tenant_bucket(job["tenant"], case), since)
     newest = max((commit["updates_applied"] for commit in commits if commit["end_ns"] <= attempt.start_ns), default=0)
     require(attempt.start["start_update"] == newest, "job %s continued from update %d although its newest checkpoint has %d"
             % (view.job_id, attempt.start["start_update"], newest))
@@ -208,6 +221,7 @@ def replayed_jobs(context, seed):
         view.check_staleness()
         _check_inputs(view, context.prompt_count())
         log, published = _publication(context, case, job, view)
+        _checkpoints(view, log, context.tenant_bucket(job["tenant"], case))
         require(set(published) == view.published_versions_required(), "job %s published versions %s" % (view.job_id, sorted(published)))
         reference = _replay_compare(context, case, view, all_generations=True)
         weights = [(version, entry["param_sha256"]) for version, entry in published.items()]
@@ -220,7 +234,9 @@ def replayed_jobs(context, seed):
         require(usage.get("samples_consumed") == 32 * view.total and usage.get("groups_dropped") == drops,
                 "job %s reports %s consumed samples and %s dropped groups, expected %d and %d"
                 % (view.job_id, usage.get("samples_consumed"), usage.get("groups_dropped"), 32 * view.total, drops))
-        result[symbol] = {"updates": view.total, "groups": len(view.generations), "drops": drops}
+        peak = _buffer_peak(view, events.get("group_dropped", []))
+        result[symbol] = {"updates": view.total, "groups": len(view.generations), "drops": drops,
+                          "peak_buffered_samples": peak}
     return result
 
 

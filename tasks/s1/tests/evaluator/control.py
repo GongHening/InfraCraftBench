@@ -32,11 +32,13 @@ READERS = 4         # each reads five times per second
 LAG = 3 * SECOND    # a view may trail behind the other controllers for this long
 
 
-def choose(seed, nonce):
+def choose(seed, nonce, seeds):
     """The private part of the plan. The nonce itself is never written down."""
     rng = random.Random(f"{seed}:{nonce}")
     selective, target = rng.sample(DATA, 2)
-    return rng, dict(seed=seed, kind=("write", "read")[seed % 2], selective=selective, target=target,
+    # Cover each operation once in three trials, regardless of the seed values.
+    kind = tuple(KINDS)[seeds.index(seed) % len(KINDS)]
+    return rng, dict(seed=seed, kind=kind, selective=selective, target=target,
                      order=rng.sample(CONTROLS, 3), marks={}, outages=[], rounds=[], requests=[])
 
 
@@ -320,7 +322,8 @@ def judge_diagnosis(log, alerts, reads, delayed, cluster):
                 f"no successful {op} while every disk was slow")
     kind = tuple(KINDS).index(log["kind"])
     kinds = [op for start, op in delayed[target] if marks["selective_on"] <= start < marks["selective_off"]]
-    if set(kinds) - {kind}:
+    if set(kinds) - {kind} or any(marks["selective_on"] <= start < marks["selective_off"]
+                                  for role in DATA if role != target for start, _ in delayed[role]):
         raise InfrastructureInvalid("the selective fault delayed other operations")
     require(len(kinds) >= 3, f"{target} made too few {log['kind']} calls to be diagnosed")
     only(log, {target}, marks["selective_on"], marks.get("fault_on", math.inf))
@@ -410,8 +413,8 @@ def drive(cluster, log, rng):
     return problems
 
 
-def run(cluster, seed, launch_lock, nonce=None):
-    rng, log = choose(seed, nonce or secrets.token_hex(16))
+def run(cluster, seed, launch_lock, nonce=None, *, seeds):
+    rng, log = choose(seed, nonce or secrets.token_hex(16), seeds)
     try:
         try:
             with launch_lock:

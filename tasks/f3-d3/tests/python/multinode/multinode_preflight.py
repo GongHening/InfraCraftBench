@@ -108,11 +108,21 @@ def check_node(runtime, dataset, lock_file, workload, scratch):
         storage = stack.enter_context(SharedStorage(root / "storage", os.environ["CB_F3_D3_SHARED_PROXY"]))
         node = stack.enter_context(Node(root / "nodes", "preflight", network, app, workload, runtime, lock_file,
                                         dataset, storage.add_proxy("preflight"),
+                                        local_data=storage.add_proxy("preflight", local=True),
                                         cpuset=os.environ["CB_F3_D3_CPUSET"]))
         nodes = {"preflight": node}
         written = node.command("/usr/bin/python3", "-c", "open('/shared/preflight', 'w').write('x')")
         if written["exit_code"] != 0:
             raise RuntimeError("a node cannot write to the shared volume: " + written["stderr"][-400:])
+        write = node.command("/usr/bin/python3", "-c",
+                             "import os; f=open('/data/test', 'wb', buffering=0); "
+                             "f.write(b'kept'); os.fsync(f.fileno()); f.write(b'lost'); f.close()")
+        if write["exit_code"] != 0:
+            raise RuntimeError("a node cannot write to local storage: " + write["stderr"][-400:])
+        evidence = storage.restore_local("preflight")
+        read = node.command("/usr/bin/python3", "-c", "print(open('/data/test').read())")
+        if read["stdout"].strip() != "kept" or len(evidence["restored"]) != 1:
+            raise RuntimeError("the local volume did not retain exactly its flushed bytes")
         mounted_environment(nodes, runtime, json.loads(lock_file.read_text()), dataset, workload)
         network.hold_launch("preflight", 80, True)
         network.hold_launch("preflight", 80, False)

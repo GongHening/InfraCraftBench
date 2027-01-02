@@ -197,7 +197,11 @@ func (s *Server) parse(w http.ResponseWriter, r *http.Request) *call {
 		c.usage, _ = options["include_usage"].(bool)
 	}
 	c.payload, _ = json.Marshal(canonical(body))
-	digest := sha256.Sum256([]byte(tenant.ID + "\x00" + c.key))
-	c.unit = hex.EncodeToString(digest[:])
+	c.unit = unitName(tenant.ID, c.key)
 	return c
+}
+
+func unitName(tenant, key string) string {
+	digest := sha256.Sum256([]byte(tenant + "\x00" + key))
+	return hex.EncodeToString(digest[:])
 }

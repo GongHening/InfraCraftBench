@@ -7,6 +7,47 @@ import (
 	"time"
 )
 
+func TestUsageAcrossAliasMove(t *testing.T) {
+	dir := t.TempDir()
+	u, err := openAdapterUsage(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sampled []tokenCount
+	for i, a := range []boundAdapter{
+		{Name: "guide", Version: 1, Release: "guide-r1"},
+		{Name: "guide", Version: 2, Release: "guide-r2"},
+	} {
+		id := "request-" + a.Release
+		if err := u.admit("birch", "key", id, time.Unix(100, int64(i)), a); err != nil {
+			t.Fatal(err)
+		}
+		if err := u.deliver(id, 20, int64(4+i)); err != nil {
+			t.Fatal(err)
+		}
+		sampled = append(sampled, tokenCount{id, a.Release, int64(6 + i)})
+	}
+	u.file.Close()
+	u, err = openAdapterUsage(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer u.file.Close()
+	rows := u.report("birch", 100, 101, sampled)
+	if len(rows) != 2 {
+		t.Fatalf("want two device rows, got %v", rows)
+	}
+	want := []adapterUsageRow{
+		{"guide", 1, "guide-r1", 1, 20, 5, 6},
+		{"guide", 2, "guide-r2", 0, 0, 0, 7},
+	}
+	for i, row := range rows {
+		if *row != want[i] {
+			t.Errorf("got %+v, want %+v", *row, want[i])
+		}
+	}
+}
+
 func TestAdapterUsageSurvivesRestartAndCountsOneUnit(t *testing.T) {
 	dir := t.TempDir()
 	a := boundAdapter{Name: "guide", Version: 2, Release: "guide-r2"}

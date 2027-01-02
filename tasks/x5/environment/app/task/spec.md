@@ -39,8 +39,9 @@ prevents observation gives an inconclusive result, which earns no credit.
 - **Seed and cases.** Every behavioural check is evaluated in each of its applicable case families (six in total,
   `faults/plans.json`). Each family runs once with the fixed seed 11 on a fresh pair of regions. The seed decides the
   fault times and durations that `faults/plans.json` gives as ranges, clock offsets and steps, key names and request
-  bodies. Credentials, the device salt, and the moments of the process kills, names and contents of the recovery case
-  are new in every run.
+  bodies. Each independent run or comparison pair gets fresh private inputs. The submission and reference in a pair
+  share the device salt for each case, the quota workload and the recovery names, contents and process kill offsets.
+  Credentials are fresh for each side. Actual kill times depend on the progress of each platform.
 - **PASS/FAIL/INCONCLUSIVE.** A check is PASS only when every predicate holds with the prescribed nonempty coverage
   in every applicable case, FAIL when a predicate is violated, and INCONCLUSIVE when evidence or an evaluator facility
   is missing. Only PASS earns credit.

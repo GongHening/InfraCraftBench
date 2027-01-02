@@ -301,19 +301,21 @@ class KillTests(CaseTest):
 
 
 class StallTests(CaseTest):
-    """rank-kill-17-0: rank 0 of a stops at the end of checkpoint 39, rank 0 of b is killed in checkpoint 59."""
+    """rank-kill-17-0: rank 0 of a stops at the end of checkpoint 39, a peer dies before 49, rank 0 dies during 59."""
 
     def setUp(self):
         self.plan(
             "rank-kill-17-0",
             faults=[(50, "a", {"signal": 19, "pid": 10, "start_time_ticks": 1, "stopped_ns": ns(50.02),
                                "stopped_threads": [[10, 1], [14, 2]], "continued_ns": None, "ended_ns": ns(62)}),
-                    (97, "b", {})],
-            attempts=[*cohort("a", 1, 62, None), *cohort("b", 63, 98, 29), *cohort("c", 99, 120, 49)],
-            commits=[commit(9, 20), commit(19, 30), commit(29, 41), commit(39, 76, "b"), commit(49, 87, "b")],
-            recoveries=[recovery(0, "b", "a", 63, 29, 66, "worker_unavailable"), recovery(1, "c", "b", 99, 49, 102)],
+                    (87, "b", {}), (115, "c", {})],
+            attempts=[*cohort("a", 1, 62, None), *cohort("b", 63, 88, 29), *cohort("c", 89, 116, 39),
+                      *cohort("d", 117, 130, 49)],
+            commits=[commit(9, 20), commit(19, 30), commit(29, 41), commit(39, 76, "b"), commit(49, 104, "c")],
+            recoveries=[recovery(0, "b", "a", 63, 29, 66, "worker_unavailable"), recovery(1, "c", "b", 89, 39, 92),
+                        recovery(2, "d", "c", 117, 49, 120)],
             events=events(restart("worker_unavailable", "a"), resumed("b", 29), restart("worker_killed", "b"),
-                          resumed("c", 49)))
+                          resumed("c", 39), restart("worker_killed", "c"), resumed("d", 49)))
 
     def test_a_stopped_rank_is_replaced(self):
         verify.check_stall(self.evidence)
@@ -334,7 +336,34 @@ class StallTests(CaseTest):
                 self.assertIn("fault 1", self.evidence.missing.pop())
         self.fails(verify.check_stall, "another cohort", **self.changed("recoveries", 0, previous_attempt_id="x"))
 
-    def test_the_two_faults_have_two_judges(self):
+    def test_a_peer_death_invalidates_the_whole_staged_transaction(self):
+        # The directory was renamed, then removed before the next survey.
+        root = "/shared/ckpt/j"
+        stage = root + "/.staging-49-b"
+        gate = {"op": "fsync", "path": (stage + "/manifest.json").removeprefix("/shared/"),
+                "process_pid": 630, "pid": 630, "start_time_ticks": 1, "inode": 100, "at_ns": ns(86)}
+        peer = {"kind": "SIGKILL", "phase": "before_publish", "target": "worker", "rank": 2,
+                "observed_trigger_step": 49, "attempt_id": "b", "pid": 632, "signal": 9, "start_time_ticks": 1,
+                "wait_status_signal": 9, "at_ns": ns(87), "exit_observed_ns": ns(87.1),
+                "phase_witness": {"filesystem": gate}}
+        self.case.update(commits=[], metadata_publications=[],
+                         fs_events=[{"op": "fsync_file", "node": "worker-0", "raw_path": "/shared/" + gate["path"],
+                                     "pid": 630, "inode": 100, "enter_ns": ns(85), "at_ns": ns(87.2), "result": 0}])
+        self.case["faults"][1] = peer
+        with patch.object(self.evidence, "audit", return_value=[]):
+            verify.distributed_state(self.evidence, self.case)
+            self.case["fs_events"].append({"op": "rename", "result": 0, "raw_path": stage,
+                                           "destination": root + "/49", "at_ns": ns(88)})
+            with self.assertRaisesRegex(verify.Failure, "dead rank"):
+                verify.distributed_state(self.evidence, self.case)
+            self.case["fs_events"].pop()
+            with patch.dict(peer, exit_observed_ns=ns(88)), self.assertRaises(verify.MissingEvidence):
+                verify.distributed_state(self.evidence, self.case)
+            for target in (peer, gate):
+                with patch.dict(target, start_time_ticks=2), self.assertRaises(verify.MissingEvidence):
+                    verify.distributed_state(self.evidence, self.case)
+
+    def test_stops_and_kills_have_separate_judges(self):
         self.case["recoveries"][1]["started_ns"] = ns(128)
         verify.check_stall(self.evidence)
         with patch.object(verify, "check_partition_trial"), self.assertRaisesRegex(verify.Failure, "limit 30s"):
@@ -352,8 +381,9 @@ class WindowTests(CaseTest):
             attempts=[*cohort("a", 1, 53, None), *cohort("b", 55, 71, 38), *cohort("c", 73, 88, 51),
                       *cohort("d", 90, 95, 60)],
             commits=[commit(12, 23, removed=38), commit(25, 37, removed=57),
-                     {**commit(38, 56, interrupted=True), "publish_ns": ns(51.9)}, commit(51, 70, "b"),
-                     commit(60, 87, "c")],
+                     {**commit(38, 56, removed=71, interrupted=True), "publish_ns": ns(51.9),
+                      "first_listed_ns": ns(58)}, commit(51, 70, "b", removed=88),
+                     commit(60, 87, "c")], fs_events=[], events=[],
             recoveries=[recovery(0, "b", "a", 55, 38, 60), recovery(1, "c", "b", 73, 51, 76),
                         recovery(2, "d", "c", 90, 60)],
             restore_reads=[read(38, "b", 57, 25, 38), read(51, "c", 74, 51), read(60, "d", 91, 60)],
@@ -372,13 +402,32 @@ class WindowTests(CaseTest):
         self.fails(verify.check_commit_windows, "listed before", **self.changed("commits", 2, first_listed_ns=ns(55)))
 
     def test_a_platform_may_remove_what_was_not_flushed(self):
-        self.case["commits"][1:3] = commit(25, 37, removed=67), commit(38, 66, "b")
+        self.case["commits"][1:3] = commit(25, 37, removed=67), commit(38, 66, "b", removed=71)
         self.case["restore_reads"][0] = read(25, "b", 57, 25)
         self.case["checkpoint_views"][1].update(cli_steps=[25], http_steps=[25])
         self.case["recoveries"][0] = recovery(0, "b", "a", 55, 25, 60)
         for worker in self.case["attempts"][4:8]:
             worker["restore_step"] = 25
         verify.check_commit_windows(self.evidence)
+
+    def test_every_publication_has_its_own_cleanup_deadline(self):
+        self.fails(verify.check_commit_windows, "checkpoint 25", **self.changed("commits", 1, removed_ns=ns(71)))
+        self.case["commits"][1]["removed_ns"] = ns(66)
+        verify.check_commit_windows(self.evidence)
+        # A genuine, still open restore pins the old generation through the deadline.
+        self.case["restore_reads"].append({**read(25, "b", 54, 25), "close_ns": ns(68)})
+        self.case["commits"][1]["removed_ns"] = ns(69)
+        verify.check_commit_windows(self.evidence)
+        self.fails(verify.check_commit_windows, "checkpoint 25", **self.changed("commits", 1, removed_ns=ns(79)))
+
+    def test_late_orphan_cleanup_cannot_be_hidden_by_a_clean_terminal_inventory(self):
+        path = "/shared/ckpt/j/.staging-38-a"
+        self.case["fs_events"] = [
+            {"op": "create", "raw_path": path, "result": 0, "inode": 100, "at_ns": ns(50)},
+            {"op": "unlink", "raw_path": path, "result": 0, "inode": 100, "at_ns": ns(58)}]
+        self.case["retention"]["observed_ns"] = ns(130)
+        verify.check_commit_windows(self.evidence)
+        self.fails(verify.check_commit_windows, "incomplete", **self.changed("fs_events", 1, at_ns=ns(121)))
 
     def test_the_last_checkpoint_ends_the_training(self):
         self.fails(verify.check_commit_windows, "trained further", **self.changed("recoveries", 2, first_step=60))
@@ -449,6 +498,8 @@ class PowerLossTests(CaseTest):
             self.audit.extend({**row, "at_ns": row["at_ns"] - 1000, "received_at_ns": row["at_ns"]} for row in raw)
             fault["shown"].update(at_ns=cut - ns(1.25), end_ns=cut - ns(1), status={
                 **final, "state": "RUNNING", "attempt_id": attempt, "current_step": step - 1, "updated_at_ms": 2})
+            fault["local_volumes"] = {node: {"checked_ns": cut + 2, "files": 1, "flushed": 1,
+                                             "restored": []} for node in victims}
             fault.update(killed_by_node=victims, killed=sorted(tasks[0]["pid"] for tasks in victims.values()),
                          start_ns=cut + ns(1), phase_witness={"training": raw}, undone=[])
             if index == 1:
@@ -468,6 +519,14 @@ class PowerLossTests(CaseTest):
         """The part of the check that this job has for itself."""
         with patch.multiple(verify, **self.later):
             verify.check_power_loss(evidence)
+
+    def test_both_cuts_require_every_local_volume(self):
+        for index in range(2):
+            with patch.dict(self.case, self.changed("faults", index, local_volumes={})):
+                self.check(self.evidence)
+                self.assertIn("local volume evidence", self.evidence.missing.pop())
+        self.check(self.evidence)
+        self.assertEqual(self.evidence.missing, [])
 
     def test_an_error_after_the_cut_cannot_be_ignored(self):
         with patch.dict(self.case, self.changed("faults", 0, observer_error="lost observation", violation=False)):
@@ -579,7 +638,7 @@ class PowerLossTests(CaseTest):
         running = {**waiting, "job_id": "j", "name": "gpt-17", "state": "RUNNING", "attempt_id": "b"}
         cancelled = {**waiting, "state": "CANCELLED"}
         action = {"op": "cancel_pending", "job": "k", "exit_code": 0, "stdout": json.dumps(cancelled),
-                  "observed_state": "CANCELLED", "queued_submit": {"stdout": '{"job_id": "k", "state": "PENDING"}'},
+                  "observed_state": "CANCELLED", "queued_submit": {"at_ns": 1, "end_ns": 2, "stdout": '{"job_id": "k", "state": "PENDING"}'},
                   "queued_status": {"value": waiting, "live_worker_pids": []}, "primary_status": {"value": running}}
         case = verify.Case(self.case, operations=[action], known_job_states=["CANCELLED", "SUCCEEDED"])
         verify.waiting_job(self.evidence, case)

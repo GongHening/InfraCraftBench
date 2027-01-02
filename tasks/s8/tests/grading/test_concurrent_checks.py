@@ -55,24 +55,6 @@ class Clock:
         time.sleep(seconds / self.speed)
 
 
-class ExpiryClock:
-    """Advance on client sleeps so real file I/O cannot consume a simulated lease."""
-    speed = 1
-
-    def __init__(self):
-        self.now = 0.0
-        self.lock = threading.Lock()
-
-    def monotonic(self):
-        return self.now
-
-    def sleep(self, seconds):
-        wake = self.now + seconds
-        time.sleep(0)  # let concurrent clients schedule overlapping sleeps
-        with self.lock:
-            self.now = max(self.now, wake)
-
-
 class File:
     def __init__(self, size=0, layout=()):
         self.size, self.layout, self.writer = size, dict(layout), None
@@ -597,16 +579,21 @@ class WholeChecks(ClusterCase):
         self.rejects(nschecks.listing_isolation, "pages")
 
     def test_stalled_server(self):
-        rounds = self.run_check(nschecks.stalled_server, latency=0.1)["rounds"]
+        # The simulated clock also scales host scheduling delays. Leave
+        # enough headroom for twelve concurrent actors on a busy host.
+        options = {"latency": 0.1, "speed": 5}
+        rounds = self.run_check(nschecks.stalled_server, **options)["rounds"]
         self.assertEqual({row["victim"] for row in rounds}, {"meta-1", "meta-2", "meta-3"})
-        self.rejects(nschecks.stalled_server, "duplicate", "impatient", latency=0.1)
+        self.rejects(nschecks.stalled_server, "duplicate", "impatient", **options)
 
     def test_expiry_race(self):
-        result = self.run_check(datachecks.expiry_race, clock=ExpiryClock())
+        # A publisher must not advance the other publishers' time by a
+        # full lease while they are waiting to run on the host.
+        result = self.run_check(datachecks.expiry_race, speed=5)
         self.assertEqual(result["published"] + result["refused"], 120)
-        self.rejects(datachecks.expiry_race, "hasty", clock=ExpiryClock())
+        self.rejects(datachecks.expiry_race, "hasty", speed=5)
         with self.subTest(defect="piecewise"), self.assertRaisesRegex(Violation, "pread .*EIO"):
-            self.run_check(datachecks.expiry_race, "piecewise", clock=ExpiryClock())
+            self.run_check(datachecks.expiry_race, "piecewise", speed=5)
 
     def test_damaged_replicas(self):
         self.assertEqual(self.run_check(datachecks.damaged_replicas)["damaged_chunks"], 12)

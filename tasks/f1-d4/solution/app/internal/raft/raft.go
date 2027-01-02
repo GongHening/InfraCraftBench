@@ -53,7 +53,6 @@ type Options struct {
 	MaxInflight    int // MsgApp in flight per follower
 	CacheBytes     int // cached log entries kept beyond those still needed
 	FetchBytes     int // entries per Fetch
-	LeavingTicks   int // how long a removed member keeps receiving the log
 	Seed           uint64
 }
 
@@ -86,11 +85,12 @@ type Raft struct {
 	id   string
 	rng  *rand.Rand
 
-	term    uint64
-	vote    string
-	state   stateType
-	lead    string
-	removed bool // the leader said this node is no longer a member
+	term      uint64
+	vote      string
+	state     stateType
+	lead      string
+	removed   []string // leader's committed voters if this node missed its removal
+	removedAt uint64   // index of that configuration, even if an older snapshot arrives later
 
 	log         raftLog
 	voters      []string
@@ -158,7 +158,7 @@ func (r *Raft) isVoter(id string) bool {
 }
 
 // promotable reports whether this node may campaign.
-func (r *Raft) promotable() bool { return r.isVoter(r.id) && !r.removed }
+func (r *Raft) promotable() bool { return r.isVoter(r.id) && r.removed == nil }
 
 // Soft returns the node's current view.
 func (r *Raft) Soft() SoftState {
@@ -176,7 +176,13 @@ func (r *Raft) Soft() SoftState {
 	return s
 }
 
-func (r *Raft) Voters() []string             { return slices.Clone(r.voters) }
+func (r *Raft) Voters() []string {
+	if r.removed != nil {
+		return slices.Clone(r.removed)
+	}
+	return slices.Clone(r.voters)
+}
+
 func (r *Raft) ConfIndex() uint64            { return r.confIndex }
 func (r *Raft) Committed() uint64            { return r.log.committed }
 func (r *Raft) LastIndex() uint64            { return r.log.last }
@@ -286,9 +292,6 @@ func (r *Raft) tickLeader() {
 		pr := r.prs[id]
 		if pr == nil {
 			continue
-		}
-		if pr.leaving > 0 {
-			pr.leaving--
 		}
 		if pr.fetching {
 			if pr.fetchAge++; pr.fetchAge > r.opts.ElectionTicks {
@@ -466,7 +469,7 @@ func (r *Raft) InstallSnapshot(meta SnapMeta) bool {
 		return false
 	}
 	r.log.restore(meta.Index, meta.Term)
-	r.voters, r.confIndex, r.removed = normalize(meta.Voters), meta.Index, false
+	r.setVoters(normalize(meta.Voters), meta.Index)
 	r.reset = &SnapMeta{Index: meta.Index, Term: meta.Term, Voters: slices.Clone(r.voters)}
 	if r.lead != None {
 		r.matchHint = meta.Index
@@ -808,8 +811,12 @@ func (r *Raft) handleAppend(m Message) {
 
 func (r *Raft) handleHeartbeat(m Message) {
 	r.commitTo(min(m.Commit, r.log.last))
-	if m.Reject {
-		r.removed = true
+	if m.Reject && m.Index >= max(r.confIndex, r.removedAt) && len(m.Entries) == 1 {
+		// A stale voter can learn its removal without receiving user
+		// data. Keep this status view separate from the local Raft log.
+		if voters, err := DecodeConfig(m.Entries[0].Data); err == nil && !slices.Contains(voters, r.id) {
+			r.removed, r.removedAt = voters, m.Index
+		}
 	}
 	thinksVoter := uint64(0)
 	if r.promotable() {
@@ -882,7 +889,7 @@ func (r *Raft) stepLeader(m Message) {
 		if pr.state == stateReplicate && len(pr.inflight) >= r.opts.MaxInflight {
 			pr.inflight = pr.inflight[1:] // the window may be full of lost messages: let one more through
 		}
-		if (pr.voter || pr.leaving > 0) && pr.match < r.log.last {
+		if pr.voter && pr.match < r.log.last {
 			r.sendAppend(m.From, true)
 		}
 		if m.Context > pr.readRound {
@@ -900,7 +907,7 @@ func (r *Raft) stepLeader(m Message) {
 
 func (r *Raft) bcastAppend(sendIfEmpty bool) {
 	for _, id := range r.opts.Peers {
-		if pr := r.prs[id]; pr != nil && (pr.voter || pr.leaving > 0) {
+		if pr := r.prs[id]; pr != nil && pr.voter {
 			r.sendAppend(id, sendIfEmpty)
 		}
 	}
@@ -912,14 +919,23 @@ func (r *Raft) bcastHeartbeat() {
 		if pr == nil {
 			continue
 		}
-		r.send(Message{Type: MsgHeartbeat, To: id, Commit: min(pr.match, r.log.committed), Context: r.readRound,
-			Reject: !pr.voter && pr.leaving == 0 && pr.thinksVoter})
+		m := Message{Type: MsgHeartbeat, To: id, Index: r.confIndex, Commit: min(pr.match, r.log.committed),
+			Context: r.readRound}
+		if !pr.voter {
+			// Late replies from the old pipeline cannot advance a spare.
+			m.Commit = pr.retireCommit
+			if pr.thinksVoter {
+				m.Reject = true
+				m.Entries = []Entry{{Type: EntryConfig, Index: r.confIndex, Data: EncodeConfig(r.voters)}}
+			}
+		}
+		r.send(m)
 	}
 }
 
 func (r *Raft) sendAppend(to string, sendIfEmpty bool) {
 	pr := r.prs[to]
-	if pr == nil || pr.paused(r.opts.MaxInflight) {
+	if pr == nil || !pr.voter || pr.paused(r.opts.MaxInflight) {
 		return
 	}
 	prev := pr.next - 1
@@ -948,9 +964,8 @@ func (r *Raft) sendAppend(to string, sendIfEmpty bool) {
 	}
 }
 
-// maybeCommit advances the commit index to the highest entry of the
-// current term that is durable on a majority of the voters.
-func (r *Raft) maybeCommit() bool {
+// quorumIndex is the highest index durable on a majority of the current voters.
+func (r *Raft) quorumIndex() uint64 {
 	m := make([]uint64, 0, len(r.voters))
 	for _, id := range r.voters {
 		if id == r.id {
@@ -962,23 +977,42 @@ func (r *Raft) maybeCommit() bool {
 		}
 	}
 	if len(m) == 0 {
-		return false
+		return 0
 	}
 	slices.Sort(m)
-	q := m[len(m)-(len(m)/2+1)]
-	if t, _ := r.log.term(q); q <= r.log.committed || t != r.term {
-		return false
-	}
+	return m[len(m)-(len(m)/2+1)]
+}
+
+// maybeCommit applies one configuration at a time. A current-term quorum
+// can prove an inherited configuration committed, but entries after the
+// change need the new voters' durable acknowledgments.
+func (r *Raft) maybeCommit() bool {
+	before := r.log.committed
 	wasInTerm := r.committedInTerm()
-	r.commitTo(q)
-	if !wasInTerm && r.state == stateLeader {
+	for r.state == stateLeader {
+		q := r.quorumIndex()
+		if q <= r.log.committed || !r.log.matchTerm(q, r.term) {
+			break
+		}
+		for i := r.log.committed + 1; i < q; i++ {
+			if r.log.entry(i).Type == EntryConfig {
+				q = i
+				break
+			}
+		}
+		r.commitTo(q)
+		if r.confIndex != q {
+			break
+		}
+	}
+	if !wasInTerm && r.state == stateLeader && r.committedInTerm() {
 		wait := r.readsWait
 		r.readsWait = nil
 		for _, req := range wait {
 			r.queueRead(req)
 		}
 	}
-	return true
+	return r.log.committed > before
 }
 
 // commitTo advances the commit index and applies committed configuration
@@ -1000,8 +1034,15 @@ func (r *Raft) afterCommit(old uint64) {
 	}
 }
 
+func (r *Raft) setVoters(voters []string, index uint64) {
+	r.voters, r.confIndex = voters, index
+	if index >= r.removedAt {
+		r.removed, r.removedAt = nil, 0
+	}
+}
+
 func (r *Raft) applyConfig(voters []string, index uint64) {
-	r.voters, r.confIndex, r.removed = voters, index, false
+	r.setVoters(voters, index)
 	if r.state != stateLeader {
 		if !r.promotable() && r.state != stateFollower {
 			r.becomeFollower(r.term, r.lead)
@@ -1015,7 +1056,8 @@ func (r *Raft) applyConfig(voters []string, index uint64) {
 		}
 		v := r.isVoter(id)
 		if pr.voter && !v {
-			pr.leaving = r.opts.LeavingTicks
+			pr.retireCommit = min(index, pr.match)
+			pr.thinksVoter = true
 		}
 		if !pr.voter && v {
 			pr.becomeProbe()

@@ -25,7 +25,7 @@ case "$target" in
         file="$here/grader/Dockerfile"
         context="$here/grader" ;;
     loadgen)
-        tag=infracraftbench-idload:local
+        tag=infracraftbench-idload:local-v2
         context="$root/infrastructure"
         file="$context/loadgen/Dockerfile" ;;
     environment)

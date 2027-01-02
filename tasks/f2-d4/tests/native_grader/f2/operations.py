@@ -14,6 +14,7 @@ from cbtools.runtime.namespace import AgentError
 from native_grader.context import InfraError, Inconclusive, TestFailure
 from native_grader.f2 import cases, clients, replicas, wire
 from native_grader.f2.api import rejected
+from native_grader.f2.metrics import recomputations
 from native_grader.f2.registry import check
 from native_grader.f2.workloads import Workloads, closed, replay
 
@@ -108,14 +109,30 @@ def cancelled(ctx, response):
     check_disconnects(ctx, [response])
 
 
-def record_effect(ctx, device, fault, name='fault'):
+def record_effect(ctx, device, fault, name='fault', *, idle_epoch=None):
     """Record a real device failure and its recovery interval in device time."""
     effect = device.fault_effect(fault)
+    # GetStats can detect a fault without any work call failing. In the two idle
+    # scenarios allow polling to catch up, then require the simulator's reset
+    # record and a new device epoch. Live interruptions still need a failed call.
+    deadline = time.monotonic() + 60
+    while (idle_epoch is not None and effect.get('phase') == 'FAULT_ACTIVE'
+           and not int(effect.get('first_effect_ns', 0)) and time.monotonic() < deadline):
+        time.sleep(.25)
+        effect = device.fault_effect(fault)
     applied, first = (int(effect.get(key, 0)) for key in ('applied_ns', 'first_effect_ns'))
-    if not first or not applied or first < applied:
+    ended = int(effect.get('ended_ns', 0))
+    if (not first and idle_epoch is not None and effect.get('kind') == 'FAULT_DEVICE_ERROR'
+            and effect.get('phase') == 'FAULT_ENDED' and effect.get('ended_by') == 'FAULT_END_RESET'
+            and effect.get('id') == fault['id'] and 0 < applied == int(fault.get('applied_ns', 0)) <= ended):
+        stats = device.stats()
+        if stats.get('state') != 'DEVICE_STATE_READY' or int(stats['epoch']) == idle_epoch:
+            raise InfraError(f'{device.node}: reset did not restore the device in a new epoch')
+        ctx.note(f'{name}_reset', {'previous_epoch': idle_epoch, 'epoch': int(stats['epoch'])})
+    elif not applied or first < applied or (ended and first > ended):
         raise InfraError(f'{device.node}: injected DEVICE_ERROR did not affect an accelerator operation')
     ctx.note(name, {'node': device.node, **effect})
-    ctx.faults.append([applied, int(effect.get('ended_ns', 0)) or None])
+    ctx.faults.append([applied, ended or None])
     return effect
 
 
@@ -559,10 +576,13 @@ def fault_burst(ctx, count, *, idle=False, name='fault'):
     body = enduring_stream(ctx, 512, 384)
     injected = []
     lock = threading.Lock()
+    idle_epoch = None
 
     def arm():
+        nonlocal idle_epoch
         if idle:
             device = ctx.rng.choice(ctx.devices)
+            idle_epoch = int(device.stats()['epoch'])
             injected.append((device, device.inject('FAULT_DEVICE_ERROR'), None))
 
     barrier = threading.Barrier(count, action=arm, timeout=15)
@@ -597,7 +617,7 @@ def fault_burst(ctx, count, *, idle=False, name='fault'):
             ctx.verify_many(responses)
             raise Inconclusive('no active producing replica for DEVICE_ERROR')
         device, fault, tag = injected[0]
-        effect = record_effect(ctx, device, fault, name)
+        effect = record_effect(ctx, device, fault, name, idle_epoch=idle_epoch)
         applied = int(effect['applied_ns'])
         verify_device_streams(ctx, responses, applied, require_live=not idle)
         if tag:
@@ -670,10 +690,13 @@ def hot_cache_fault(ctx):
             responses = list(pool.map(lambda body: ctx.chat(body, verify=False, on_event=on_event), bodies))
         # A legitimate router may send the whole burst elsewhere. In that case
         # the holder loses its cached prefix while idle.
-        inject()
+        idle_epoch = None
+        if not injected:
+            idle_epoch = int(holder.stats()['epoch'])
+            inject()
         applied = int(injected[0]['applied_ns'])
         later = [ctx.chat(body, verify=False) for body in (ctx.body(messages=hot, stream=True, max_tokens=64), *bodies[:3])]
-        record_effect(ctx, holder, injected[0])
+        record_effect(ctx, holder, injected[0], idle_epoch=idle_epoch)
         verify_device_streams(ctx, responses, applied, require_live=False)
         ctx.verify_many(later)
         recover(ctx)
@@ -740,19 +763,24 @@ def wait_between_faults(ctx, device, fault):
     deadline = time.monotonic() + 120
     while True:
         effect = device.fault_effect(fault)
-        if int(effect.get('ended_ns', 0)) and any(
-                item['release'] == ctx.params['model']['id'] and item['state'] == 'LOADED_LOADED'
-                for item in device.rpc('ListLoaded')['item']):
-            break
+        reset = int(effect.get('ended_ns', 0))
+        if reset:
+            loaded = [int(item['t_load_end_ns']) for item in device.rpc('ListLoaded')['item']
+                      if item['release'] == ctx.params['model']['id'] and item['state'] == 'LOADED_LOADED']
+            if loaded:
+                # Reset can preserve a loaded model (simaccel.md Section 7.1).
+                recovered = max(reset, max(loaded))
+                break
         if time.monotonic() >= deadline:
             # The post-fault success obligation holds even if the service
             # never restored this replica.
             ctx.chat(ctx.body(stream=True, max_tokens=8))
             raise Inconclusive('first fault has not ended with a loaded model')
         time.sleep(.25)
-    ctx.faults[-1][1] = int(effect['ended_ns'])
-    ctx.note('first_fault_ended_ns', int(effect['ended_ns']))
-    time.sleep(60)
+    ctx.faults[-1][1] = recovered
+    ctx.note('first_fault_ended_ns', recovered)
+    replicas.check_rejoined(ctx, recovered)
+    wait_until_ns(recovered + 60 * SECOND)
     ctx.chat(ctx.body(stream=True, max_tokens=8))
 
 
@@ -945,7 +973,8 @@ def process_kill(ctx, *, replica):
     addresses = ctx.endpoints['services']['llm']
     with ThreadPoolExecutor(max_workers=24) as pool:
         if replica:
-            selected, address, jobs = replicas.active_streams(ctx, pool, count=12, max_tokens=1024)
+            observed = set()
+            selected, address, jobs = replicas.active_streams(ctx, pool, count=12, max_tokens=1024, observed=observed)
             assigned = [address] * len(jobs)
         else:
             selected = None
@@ -987,9 +1016,8 @@ def process_kill(ctx, *, replica):
         for response in responses:
             check_interrupted_stream(ctx, response)
         produced, active = replicas.check_continuity(ctx, responses, at, require_live=replica)
-        if replica and not any(e['node'] == node.name and e['produced_ns'] <= at
-                               for tag in active for e in produced[tag]):
-            raise Inconclusive('no active stream was interrupted on the killed replica')
+        if replica:
+            replicas.interrupted_streams(ctx, node, produced, active, at, observed)
     return at
 
 
@@ -1008,7 +1036,8 @@ def node_failure(ctx):
         return samples
 
     with ThreadPoolExecutor(max_workers=16) as pool:
-        node, _, jobs = replicas.active_streams(ctx, pool, count=12, max_tokens=1024)
+        observed = set()
+        node, _, jobs = replicas.active_streams(ctx, pool, count=12, max_tokens=1024, observed=observed)
         addresses = replicas.survivors(ctx, node)
         before = processes(ctx)
         occurred = ctx.cluster.node_down(node.name)
@@ -1052,7 +1081,9 @@ def node_failure(ctx):
         for stream in streams:
             check_interrupted_stream(ctx, stream)
         produced, active = replicas.check_continuity(ctx, streams, down)
-        replicas.check_transfer(ctx, node, produced, active, down, up)
+        interrupted = replicas.interrupted_streams(ctx, node, produced, active, down, observed)
+        if interrupted:
+            replicas.check_transfer(ctx, node, produced, interrupted, down, up)
     ctx.settled(up)
     replicas.check_rejoined(ctx, up)
     ctx.empty(idle=1)
@@ -1239,17 +1270,56 @@ def deploy_contract(ctx):
     closed(ctx,'MIX',4,3)
 
 
+def overload_pressure(ctx, accepted):
+    """Device evidence of queueing and recomputation. Admission delay alone has no known cause."""
+    tags = [r.tag for r in accepted]
+    with ctx.sealed_reads():
+        repeated = recomputations(ctx, tags)
+        waiting = 0
+        for r in accepted:
+            opened = [s['opened'] for d in ctx.devices for s in d.seqs(r.tag)]
+            if opened and min(opened) > r.sent_complete_ns + clients.TRANSIT:
+                waiting += 1
+    return {'no_sequence_after_100ms': waiting, 'recomputed_requests': sum(bool(v) for v in repeated.values())}
+
+
 def overload_observation(ctx, phase, responses):
     """Separate admission with eventual completion from in-window service."""
     bounds = ctx.notes['workload']
     start, duration = bounds['start_ns'], bounds['window_s']
     cutoff = start + int(duration * 1e9)
     accepted = [r for r in responses if r.status == 200]
+    # The client can be full at a scheduled arrival. Count a logical request
+    # when it was first sent completely, even if its response drains later.
+    successful = sum(start <= (r.first_attempt.get('sent_complete_ns') or r.sent_complete_ns) < cutoff
+                     for r in accepted)
+    by_address = {}
+    for r in responses:
+        if r.sent_complete_ns:
+            by_address.setdefault(r.endpoint, []).extend([(r.sent_complete_ns, 1), (r.ended_ns, -1)])
+        first = r.first_attempt
+        if first.get('sent_complete_ns'):
+            by_address.setdefault(first['endpoint'], []).extend([(first['sent_complete_ns'], 1), (first['ended_ns'], -1)])
+    peaks = {}
+    for address, events in by_address.items():
+        current = peaks[address] = 0
+        for t, change in sorted(events):
+            if t >= cutoff:
+                break
+            current += change
+            peaks[address] = max(peaks[address], current)
+    try:
+        pressure = overload_pressure(ctx, accepted)
+    except InfraError as exc:
+        pressure = {'unavailable': str(exc)}
     ended = max(r.ended_ns for r in responses)
     ctx.note(phase, {**bounds, 'accepted': len(accepted), 'rejected_503': len(responses) - len(accepted),
+                     'peak_in_flight_by_address': peaks, 'device_pressure': pressure,
+                     'successful_sends_in_window': successful, 'successful_sends_per_s': successful / duration,
                      'completed_in_window': sum(r.ended_ns <= cutoff for r in accepted),
                      'admitted_per_s': len(accepted) / duration,
                      'drain_ms': max(0, ended - bounds['last_scheduled_ns']) / 1e6})
+    return successful / duration
 
 
 @check('OPS-003','OPS-007','OPS-009')
@@ -1260,10 +1330,10 @@ def sustained(ctx):
         running = processes(ctx)
         overloaded = replay(ctx, 'CODE', rate=ctx.cal['over_high_rate'], window=ctx.cal['over_high_s'],
                             poisson=True, allow_errors=(503,))
-        overload_observation(ctx, 'overload_phase', overloaded)
+        goodput = overload_observation(ctx, 'overload_phase', overloaded)
         admission_checks(ctx, overloaded)
         admitted = [r for r in overloaded if r.status == 200]
-        ctx.check(len(admitted) / ctx.cal['over_high_s'] >= ctx.cal['over_goodput'],
+        ctx.check(goodput >= ctx.cal['over_goodput'],
                   'overload service fell below minimum goodput')
         ctx.check(all(r.ended_ns - r.arrived_ns <= ctx.cal['over_complete_ms'] * 1e6 for r in admitted),
                   'accepted overloaded request exceeded its completion bound')

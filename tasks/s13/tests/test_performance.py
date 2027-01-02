@@ -71,13 +71,16 @@ class PerformanceTests(unittest.TestCase):
                             main_calls=lambda: rows, catalog=SimpleNamespace(releases=[V1, V2]),
                             success=lambda c: True, exempt=lambda c: False, reused=lambda c: c["reused"],
                             prompt=lambda c, r: range(64), served=lambda c: (c["release"], None, None),
-                            sequences=lambda c: [{"model_release": V2}])
+                            sequences=lambda c: [{"model_release": V2, "opened_ms": c.get("opened_ms", c["started_ms"])}])
         self.assertEqual(affinity(v)["baseline_hit_ratio"], 0.25)
         self.assertEqual(affinity(v)["canary_v2_hit_ratio"], 0)
         detail = rollback(v)
         self.assertEqual(detail["calls"], 150)
         self.assertEqual(detail["rollback_150_calls_ms"], 249000)
         self.assertEqual(detail["rollback_hit_ratio"], 0)
+        rows.append(dict(id="queued", started_ms=419999, opened_ms=420001, finished_ms=420010, release=V2, reused=0))
+        self.assertEqual(rollback(v)["inflight_v2"], 0)
+        rows.pop()
         del rows[-2:]  # 149 v1 completions and one v2 are insufficient.
         with self.assertRaises(Missing):
             rollback(v)

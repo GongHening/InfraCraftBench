@@ -78,7 +78,7 @@ Inside the evaluator container, `evaluate.py` does the following:
 2. Read the grading package and verify that the check plan agrees with `profile.json`: the check IDs and whether each is required are the same item by item, and the seeds derived from the plan equal the profile's `seeds`.
 3. Run the native grader (`Grader` in `tests/native_grader/run.py`):
    - Scan the submission statically. Each of the following is a violation: a hidden marker from `tests/params.json` appears in a file, a symbolic link points outside the submission, there is a special file such as a device file, a single file exceeds 100 MB, or the total exceeds 2 GB.
-   - Run `bash ./deploy.sh build` in the build container. A static scan violation, a submission that cannot be copied, or a build that fails or times out makes every check FAIL.
+   - Run `./deploy.sh build` in the build container. All four subcommands use the interpreter declared by the executable. Bash handles a shell script that lacks the executable bit. A static scan violation, a submission that cannot be copied, or a build that fails or times out makes every check FAIL.
    - Deploy. Start the device container, wait for its two sockets to appear, and verify the device's startup attestation (the evaluator container uses the oracle to compute a set of expected values from this deployment's salt and hands them to the device; at startup the device compares them with the values it computes itself, and the evaluator container reads the result of the comparison). Start the node and the deployer container, run `deploy.sh up`, and call `deploy.sh status` every 2 seconds until it reports ready. Then confirm through the device's admin interface that the model has been loaded, and if it has not, wait until it has; a premature ready report is judged by COMP-011 on its own deployment. Then observe for a period during which the service does not exit or restart and the readiness endpoint keeps returning 200. The first deployment is observed for 30 seconds and each later redeployment for 3 seconds. The first deployment is not used by any check; if it fails, OPS-002 is judged FAIL. If the first three deployments all fail, no more deployments are made and the remaining checks are judged FAIL.
    - Run the checks one by one in the order leaf, comp, e2e, flt, slo, ops. `native/tests.json` is updated after each check. A check that times out, raises an exception or pushes the evaluation process's memory above 8 GiB affects only itself.
 
@@ -129,6 +129,10 @@ Several other fields in the check plan point to content defined elsewhere. `reqs
 
 `reqs.sentences.yaml`, `requirements.yaml`, `meta.yaml` and `trace.csv` in `hidden/` let maintainers look up where the requirements, constraints and thresholds came from. `tests/test_rules.py` compares them with the task documents and the check plan.
 
+COMP-007 varies temperature and top_p independently on repeated inputs and checks their binary32 representations in the device sequence log. The server chooses the seed. The grader reconstructs the text from the earliest production at each position.
+
+COMP-011 starts chat, readiness and TCP probes in parallel when it sees a valid endpoints file. An absent or invalid file still observed after the load establishes late publication. The contract sets no minimum lead time. If the observer misses the pre-load chat window, the grader retries the case on a new deployment. Exhausted retries leave the check unobserved.
+
 ### Fault and overload checks
 
 The grader checks HTTP responses against the device’s token log, open sequences and allocated blocks. It uses the node agent’s event log to check that no service exited or restarted. All of them except FLT-006 end with a flush, after which the device must be empty.
@@ -140,10 +144,12 @@ The grader checks HTTP responses against the device’s token log, open sequence
 | FLT-003 | DEVICE_ERROR while 8 streams of 2048 tokens fill most of the device; a second one 60 seconds later on the idle device | All 8 streams go on and match the oracle. Requests from 30 seconds after a fault succeed. |
 | FLT-004 | All 8 clients of a batch leave at the second event | From 1000 ms after a client has left, its request has no open sequence and gets no token. |
 | FLT-005 | A client leaves in the middle of a prefill of 7800 tokens, 8 more leave at events 2 to 9, 4 streams stay | As FLT-004, and the 4 streams match the oracle. |
-| FLT-006 | 256 requests, streaming or not; 8 more after one second | The 256 succeed. While the wave is still in flight, excess requests must receive 503 within 100 ms. Rejected requests produce no tokens. |
+| FLT-006 | 256 requests, streaming or not; 8 more after one second | The 256 succeed. Each successful response matches the device records for its tag. While the wave is still in flight, excess requests must receive the complete 503 response within 100 ms. Rejected requests produce no tokens. |
 | FLT-007 | 4 clients that never read their stream of 1984 tokens, two of which leave after 8 seconds, and 64 that send incomplete, random or invalid requests, next to 8 clients with WL-F2-MIX for 25 seconds | The 8 clients get the oracle's output, truncated JSON gets 400, and nothing remains of the 4 streams 1000 ms after their clients have left. |
-| FLT-022 | DEVICE_ERROR in the middle of 6 generations of 1200 tokens, some of which hold text back that could become a stop string; a request waits, and the client of one generation leaves at this moment | The other 5 generations and the waiting request succeed and match the oracle. The abandoned generation does not come back. The metrics agree with the responses and the device. |
+| FLT-022 | DEVICE_ERROR during long generations, some of which hold text back for a possible stop string. A request waits and another client leaves. | The continuing requests match the oracle. If the intended cancellation target finishes early, its response counts toward both latency histograms and a fresh client leaves at the fault. The abandoned generation does not come back. |
 | FLT-023 | 256 clients send a request and leave after one second; the burst of FLT-006 follows | The burst is judged as in FLT-006: every place is free again, and no place more. The metrics agree with the responses. |
+
+The grader checks sequence lifetimes and token production against each departing client's own deadline. FLT-005 also takes a live snapshot at each deadline. In FLT-002 and FLT-004 through FLT-007, a recovery stream must finish within two seconds and within 15 seconds of the end of the last affected request. The grader records each probe's timestamps in the request log.
 
 After a DEVICE_ERROR, FLT-003 and FLT-022 measure the pause of each stream that had begun: from the time at which the device applied the fault to the arrival of the first token event whose token the device had not produced before the fault. It must not exceed 5000 ms (`resume_ms` in `tests/package/tests/params.json`). The check's notes in `native/tests.json` give the pauses and the number of tokens of each stream at the fault. A fault that did not hit the requests as planned is an infrastructure error, and the check is repeated on a new deployment.
 
@@ -154,6 +160,8 @@ The plan runs each check once. The seed is `1000 + (CRC-32 of the check ID mod 9
 `native_coverage.py` writes one line to `native-check-observations.jsonl` for each completed run (case, seed, elapsed time, verdict, number of assertions). The supervisor uses it to verify that all 35 cases and seeds have observations.
 
 SLO-001 measures the machine's baseline speed once before and once after each run (single-core SHA-256 throughput, memory copy, fdatasync latency, loopback round-trip time). A difference of more than 10% between the two is only recorded and does not affect the verdict.
+
+For each side of SLO-001, the grader reads all completed Steps of the replay, including warm-up, and records the nearest-rank P99 of `wake_late_ns` and `late_ns`. A wake-up P99 above 1 ms triggers an infrastructure retry under [the SimAccel timing rule](environment/task/interfaces/simaccel.md#latency). The release P99 is diagnostic.
 
 ### The adapter's native verdict
 

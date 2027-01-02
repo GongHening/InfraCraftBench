@@ -27,7 +27,9 @@ def reply(**fields):
 def evidence(kind="single", case_id=None):
     """One collected case: the given one, or the first of a kind."""
     plan = next(row for row in verify.cases() if case_id in (None, row["id"]) and (case_id or row["kind"] == kind))
-    case = dict(id=plan["id"], config=plan["job"], outcome="collected", job_id="one")
+    case = dict(id=plan["id"], config=plan["job"], outcome="collected", job_id="one",
+                runner_restart=dict(before=dict(pid=12, start_time_ticks=10), after=dict(pid=13, start_time_ticks=30),
+                                    stop=dict(exit_code=0, remaining_pids=[])))
     e = verify.Evidence(None, GRADING / "contracts", capture={"cases": [case]})
     e.expected = {plan["id"]: plan}
     return e, case
@@ -105,6 +107,22 @@ class AdmissionTests(unittest.TestCase):
             verify.check_lifecycle(self.e)
         self.case["events_after_runner_restart"] = []
         with self.assertRaisesRegex(verify.Failure, "not durable"):
+            verify.check_lifecycle(self.e)
+
+    def test_diagnostic_restart_requires_exit_and_a_new_runner(self):
+        restart = self.case["runner_restart"]
+        for observed in (dict(exit_code=1), dict(remaining_pids=[12])):
+            restart["stop"] = dict({"exit_code": 0, "remaining_pids": []}, **observed)
+            with self.assertRaisesRegex(verify.Failure, "diagnostic stop"):
+                verify.check_lifecycle(self.e)
+        restart["stop"] = dict(exit_code=0, remaining_pids=[])
+        restart["after"] = restart["before"].copy()
+        with self.assertRaisesRegex(verify.Failure, "same runner"):
+            verify.check_lifecycle(self.e)
+        restart["after"]["start_time_ticks"] += 1  # PID reuse
+        verify.check_lifecycle(self.e)
+        del self.case["runner_restart"]
+        with self.assertRaisesRegex(verify.MissingEvidence, "runner_restart"):
             verify.check_lifecycle(self.e)
 
     def test_illegal_transition_and_premature_success(self):

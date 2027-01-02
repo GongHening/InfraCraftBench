@@ -97,8 +97,9 @@ described in BCP 14 [RFC 2119] [RFC 8174] when, and only when, they appear in al
   completed or failed.
 - A **replica** is a device of the deployment together with the server processes that drive it; this
   deployment has 3 replicas, on n1, n2 and n3.
-- A device is **faulted** from a DEVICE_ERROR until the server's Reset and LoadModel calls on that device have
-  returned (`interfaces/simaccel.md` Section 7.1). A SLOW fault does not make a device faulted.
+- A device is **faulted** from a DEVICE_ERROR until the server's Reset has returned and the model is
+  loaded on that device. If Reset preserved the model, no new LoadModel is needed
+  (`interfaces/simaccel.md` Section 7.1). A SLOW fault does not make a device faulted.
 - A **replica fault** is a DEVICE_ERROR or a SLOW fault of a device, a node going down, the kill of server
   processes, or a pause of the server processes of a node (Section 5). It has **ended** when the device is no
   longer faulted, when the grader has lifted the SLOW fault, when the node is up again, directly after the

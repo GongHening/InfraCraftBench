@@ -72,31 +72,31 @@ platform.
 
 | ID | Task | Domain | Format | Grading profile | Configuration |
 | --- | --- | --- | --- | --- | --- |
-| [F1-D2](tasks/f1-d2/) | KV-1: single-node key-value service | Storage | Ladder, depth 2 | `single-host-v3-paired-compact2` | [task.toml](tasks/f1-d2/task.toml) |
-| [F1-D3](tasks/f1-d3/) | KV-2: durability and snapshots | Storage | Ladder, depth 3 | `single-host-v4-paired-compact2` | [task.toml](tasks/f1-d3/task.toml) |
-| [F1-D4](tasks/f1-d4/) | KV-3: replication and high availability | Storage | Ladder, depth 4 | `single-host-v4-paired-compact1` | [task.toml](tasks/f1-d4/task.toml) |
-| [F1-D5](tasks/f1-d5/) | KV-4: sharded durable storage and client SDKs | Storage | Ladder, depth 5 | `single-host-v8-shard-state-paired` | [task.toml](tasks/f1-d5/task.toml) |
-| [F2-D2](tasks/f2-d2/) | INF-1: single-accelerator inference service | Inference | Ladder, depth 2 | `single-host-v3-paired-compact2` | [task.toml](tasks/f2-d2/task.toml) |
-| [F2-D3](tasks/f2-d3/) | INF-2: continuous batching and preemption | Inference | Ladder, depth 3 | `single-host-v4-paired-compact1` | [task.toml](tasks/f2-d3/task.toml) |
-| [F2-D4](tasks/f2-d4/) | INF-3: inference cluster with prefix caching | Inference | Ladder, depth 4 | `single-host-v2-paired-compact1` | [task.toml](tasks/f2-d4/task.toml) |
-| [F3-D2](tasks/f3-d2/) | Single-node training runner | Training | Ladder, depth 2 | `single-host-v4` | [task.toml](tasks/f3-d2/task.toml) |
-| [F3-D3](tasks/f3-d3/) | Multi-node data-parallel training | Training | Ladder, depth 3 | `single-host-v4` | [task.toml](tasks/f3-d3/task.toml) |
-| [S1](tasks/s1/) | Harborstone: slow disks without failed heartbeats | Storage | Scenario, depth 5 | `single-host-v5` | [task.toml](tasks/s1/task.toml) |
-| [S5](tasks/s5/) | Tidewater: online migration from triple replication to erasure coding | Storage | Scenario, depth 6 | `single-host-v7` | [task.toml](tasks/s5/task.toml) |
-| [S8](tasks/s8/) | Lattice FS: incremental checkpoint publication and cross-shard rename | Storage | Scenario, depth 6 | `single-host-v1.4` | [task.toml](tasks/s8/task.toml) |
-| [S9](tasks/s9/) | Bramble: model-weight distribution without a thundering herd | Storage | Scenario, depth 5 | `single-host-v5` | [task.toml](tasks/s9/task.toml) |
-| [S2](tasks/s2/) | Cinder: retries outlive the traffic spike | Inference | Scenario, depth 6 | `single-host-v6` | [task.toml](tasks/s2/task.toml) |
-| [S11](tasks/s11/) | Fennel: retrofit prefill/decode disaggregation into a monolithic server | Inference | Scenario, depth 6 | `single-host-v4` | [task.toml](tasks/s11/task.toml) |
-| [S12](tasks/s12/) | Juniper: hot-loading hundreds of LoRA adapters | Inference | Scenario, depth 5 | `single-host-v8` | [task.toml](tasks/s12/task.toml) |
-| [S13](tasks/s13/) | Halyard: version skew during a rolling model upgrade | Inference | Scenario, depth 5 | `single-host-v5` | [task.toml](tasks/s13/task.toml) |
-| [S14](tasks/s14/) | Lanternfish: cross-tenant isolation of the prefix cache | Inference | Scenario, depth 5 | `single-host-v1.4-compact1` | [task.toml](tasks/s14/task.toml) |
-| [S3](tasks/s3/) | Checkpoint pauses in a distributed training platform | Training | Scenario, depth 5 | `juniper-single-host-v6` | [task.toml](tasks/s3/task.toml) |
-| [S18](tasks/s18/) | Osprey: sharded optimizer state and resharding checkpoints | Training | Scenario, depth 6 | `single-host-v2.3-compact1` | [task.toml](tasks/s18/task.toml) |
-| [S19](tasks/s19/) | Heron: pipeline-parallel hangs and activation memory | Training | Scenario, depth 6 | `single-host-v7` | [task.toml](tasks/s19/task.toml) |
-| [S20](tasks/s20/) | Wren: an exactly-once, deterministic streaming data pipeline | Training | Scenario, depth 5 | `single-host-v4` | [task.toml](tasks/s20/task.toml) |
-| [X2](tasks/x2/) | Multi-tenant retrieval-augmented generation with verifiable freshness and deletion | Cross-domain | Composite | `single-host-v4` | [task.toml](tasks/x2/task.toml) |
-| [X3](tasks/x3/) | Online RL post-training loop with a rollout fleet and weight synchronization | Cross-domain | Composite | `single-host-v8` | [task.toml](tasks/x3/task.toml) |
-| [X5](tasks/x5/) | Two-region disaster recovery for an AI platform | Cross-domain | Composite | `single-host-v1.9` | [task.toml](tasks/x5/task.toml) |
+| [F1-D2](tasks/f1-d2/) | KV-1: single-node key-value service | Storage | Ladder, depth 2 | `single-host-v4-paired` | [task.toml](tasks/f1-d2/task.toml) |
+| [F1-D3](tasks/f1-d3/) | KV-2: durability and snapshots | Storage | Ladder, depth 3 | `single-host-v5-paired` | [task.toml](tasks/f1-d3/task.toml) |
+| [F1-D4](tasks/f1-d4/) | KV-3: replication and high availability | Storage | Ladder, depth 4 | `single-host-v5-paired` | [task.toml](tasks/f1-d4/task.toml) |
+| [F1-D5](tasks/f1-d5/) | KV-4: sharded durable storage and client SDKs | Storage | Ladder, depth 5 | `single-host-v9-shard-state-paired` | [task.toml](tasks/f1-d5/task.toml) |
+| [F2-D2](tasks/f2-d2/) | INF-1: single-accelerator inference service | Inference | Ladder, depth 2 | `single-host-v4-paired` | [task.toml](tasks/f2-d2/task.toml) |
+| [F2-D3](tasks/f2-d3/) | INF-2: continuous batching and preemption | Inference | Ladder, depth 3 | `single-host-v5-paired` | [task.toml](tasks/f2-d3/task.toml) |
+| [F2-D4](tasks/f2-d4/) | INF-3: inference cluster with prefix caching | Inference | Ladder, depth 4 | `single-host-v3-paired` | [task.toml](tasks/f2-d4/task.toml) |
+| [F3-D2](tasks/f3-d2/) | Single-node training runner | Training | Ladder, depth 2 | `single-host-v5` | [task.toml](tasks/f3-d2/task.toml) |
+| [F3-D3](tasks/f3-d3/) | Multi-node data-parallel training | Training | Ladder, depth 3 | `single-host-v5` | [task.toml](tasks/f3-d3/task.toml) |
+| [S1](tasks/s1/) | Harborstone: slow disks without failed heartbeats | Storage | Scenario, depth 5 | `single-host-v6` | [task.toml](tasks/s1/task.toml) |
+| [S5](tasks/s5/) | Tidewater: online migration from triple replication to erasure coding | Storage | Scenario, depth 6 | `single-host-v8` | [task.toml](tasks/s5/task.toml) |
+| [S8](tasks/s8/) | Lattice FS: incremental checkpoint publication and cross-shard rename | Storage | Scenario, depth 6 | `single-host-v1.5` | [task.toml](tasks/s8/task.toml) |
+| [S9](tasks/s9/) | Bramble: model-weight distribution without a thundering herd | Storage | Scenario, depth 5 | `single-host-v6` | [task.toml](tasks/s9/task.toml) |
+| [S2](tasks/s2/) | Cinder: retries outlive the traffic spike | Inference | Scenario, depth 6 | `single-host-v7` | [task.toml](tasks/s2/task.toml) |
+| [S11](tasks/s11/) | Fennel: retrofit prefill/decode disaggregation into a monolithic server | Inference | Scenario, depth 6 | `single-host-v5` | [task.toml](tasks/s11/task.toml) |
+| [S12](tasks/s12/) | Juniper: hot-loading hundreds of LoRA adapters | Inference | Scenario, depth 5 | `single-host-v9` | [task.toml](tasks/s12/task.toml) |
+| [S13](tasks/s13/) | Halyard: version skew during a rolling model upgrade | Inference | Scenario, depth 5 | `single-host-v6` | [task.toml](tasks/s13/task.toml) |
+| [S14](tasks/s14/) | Lanternfish: cross-tenant isolation of the prefix cache | Inference | Scenario, depth 5 | `single-host-v1.5` | [task.toml](tasks/s14/task.toml) |
+| [S3](tasks/s3/) | Checkpoint pauses in a distributed training platform | Training | Scenario, depth 5 | `juniper-single-host-v7` | [task.toml](tasks/s3/task.toml) |
+| [S18](tasks/s18/) | Osprey: sharded optimizer state and resharding checkpoints | Training | Scenario, depth 6 | `single-host-v2.4` | [task.toml](tasks/s18/task.toml) |
+| [S19](tasks/s19/) | Heron: pipeline-parallel hangs and activation memory | Training | Scenario, depth 6 | `single-host-v8` | [task.toml](tasks/s19/task.toml) |
+| [S20](tasks/s20/) | Wren: an exactly-once, deterministic streaming data pipeline | Training | Scenario, depth 5 | `single-host-v5` | [task.toml](tasks/s20/task.toml) |
+| [X2](tasks/x2/) | Multi-tenant retrieval-augmented generation with verifiable freshness and deletion | Cross-domain | Composite | `single-host-v5` | [task.toml](tasks/x2/task.toml) |
+| [X3](tasks/x3/) | Online RL post-training loop with a rollout fleet and weight synchronization | Cross-domain | Composite | `single-host-v9` | [task.toml](tasks/x3/task.toml) |
+| [X5](tasks/x5/) | Two-region disaster recovery for an AI platform | Cross-domain | Composite | `single-host-v1.10` | [task.toml](tasks/x5/task.toml) |
 
 The grader reads the current checkout, including uncommitted changes. Editing an adapter, profile, test or scoring rule
 requires no image build. Use `--image` to select a trusted build of the common grader.

@@ -37,12 +37,19 @@ alive, mirrors the manifest, renames the staging directory and records the commi
 
 ## Reservations, retention and readers
 
-The journal of a job counts the committed generations and those being erased against the quota. A
-background thread, the janitor, erases a generation if `keep_last` newer valid ones exist, if the
+The journal of a job counts the committed generations and those being erased against the quota.
+Reservations also count the files already under `/data/transactions` and the larger of twice their
+size and 1 MiB for metadata updates. The background janitor erases a generation if
+`keep_last` newer valid ones exist, if the
 generation in flight does not fit, or if it is damaged beyond repair and the job has ended. It never
 erases the newest valid one. A removal is recorded before the first file goes, leaves the catalog at
 that moment and is finished by the next service if this one dies. No checkpoint request waits for an
 erasure, except a declaration that needs its space.
+
+After the four ranks exit successfully, the controller fences the job and verifies the last
+`keep_last` scheduled checkpoints in the catalog, including the terminal one. A short job needs
+only the checkpoints it scheduled. If the quota could not retain that history, the controller
+reports FAILED with the event `retention_failed`. Readers may still hold older generations.
 
 A reader holds a shared flock on the generation directory. The janitor needs the exclusive lock and
 never waits for it. It looks again after 0.25 seconds, because a reader closes without notice.

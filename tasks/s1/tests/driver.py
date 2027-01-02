@@ -383,7 +383,8 @@ def verify_safety(cluster, plan, seed, stopped, events, initial, origin_ns, end)
         cluster.restart(node)
     count = scenario.durability(cluster,plan,seed,events,initial)
     verify_schedule(events, origin_ns, end)
-    observed, details = check_history(events,initial)
+    crashes = [event["ns"] for event in cluster.events if event["action"] == "all-participants-stopped"]
+    observed, details = check_history(events, initial, crashes=crashes)
     assert observed, details
     baseline = [r for r in events if origin_ns+scenario.WARM*1_000_000_000 <= r.get("scheduled",0) < cluster.onset_ns]
     healthy_count = sum(r["status"]=="ok" for r in baseline)
@@ -424,6 +425,8 @@ def run_trial(work, raw, tag, image, evaluator, plan, seed, cores, launch_lock, 
     folder = raw/(tag+"-"+name)
     try:
         cluster = new_cluster(work,raw,folder.name,image,evaluator)
+        if plan == "control":
+            return control.run(cluster, seed, launch_lock, nonce, seeds=PROFILE["seeds"])
         if plan in SCRIPTED:
             return SCRIPTED[plan].run(cluster, seed, launch_lock, nonce)
         evidence = load_trial(cluster, plan, seed, cores, launch_lock)

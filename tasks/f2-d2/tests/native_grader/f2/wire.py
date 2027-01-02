@@ -2,6 +2,8 @@
 from dataclasses import dataclass, field
 import http.client
 import json
+import socket
+import threading
 import time
 import queue
 
@@ -41,12 +43,29 @@ class Response:
             raise TestFailure(f'invalid response JSON: {exc}') from exc
 
 
+class Interrupt:
+    """Stop an outstanding read even while the server sends no events or trickles bytes."""
+    def __init__(self):
+        self.sock = None
+        self.at_ns = 0
+
+    def close(self):
+        if self.sock is not None:
+            self.at_ns = time.monotonic_ns()
+            try:
+                self.sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass   # the response already ended
+
+
 def request(address, path, body=None, *, method='POST', headers=(), timeout=120,
-            cancel_after=None, on_event=None, on_sent=None, raw=None, pool=None, cancel_event=None, tag=''):
+            cancel_after=None, on_event=None, on_sent=None, raw=None, pool=None, cancel_event=None, tag='',
+            interrupt=None, deadline_ns=None):
     """Accept header pairs so duplicate-header tests are possible; bound response memory."""
     result = Response(body=body or {}, tag=tag)
     conn = pool.take(address, timeout) if pool else http.client.HTTPConnection(address, timeout=timeout)
     data = raw if raw is not None else json.dumps(body, ensure_ascii=True, separators=(',', ':')).encode() if body is not None else b''
+    timer = None
     try:
         conn.putrequest(method, path)
         for k, v in [('Content-Type', 'application/json'), ('Content-Length', str(len(data))), *headers]:
@@ -55,6 +74,13 @@ def request(address, path, body=None, *, method='POST', headers=(), timeout=120,
         try:
             conn.endheaders(data)
             result.body_sent_ns = time.monotonic_ns()
+            if deadline_ns is not None:
+                interrupt = Interrupt()
+            if interrupt is not None:
+                interrupt.sock = conn.sock
+            if deadline_ns is not None:
+                timer = threading.Timer(max(0, (deadline_ns-time.monotonic_ns())/1e9), interrupt.close)
+                timer.start()
             if on_sent is not None:
                 on_sent(result.body_sent_ns)
         except (BrokenPipeError, ConnectionResetError):
@@ -94,10 +120,18 @@ def request(address, path, body=None, *, method='POST', headers=(), timeout=120,
             require(len(result.raw) <= 64 << 20, 'response exceeds verifier limit')
     except (OSError, http.client.HTTPException) as exc:
         result.error = f'{type(exc).__name__}: {exc}'
-    except (ValueError, RecursionError) as exc:
-        raise TestFailure(f'invalid SSE encoding: {exc}') from exc
+    except (ValueError, RecursionError, TestFailure) as exc:
+        if interrupt is None or not interrupt.at_ns:   # a local shutdown can cut a data line in half
+            if isinstance(exc, TestFailure):
+                raise
+            raise TestFailure(f'invalid SSE encoding: {exc}') from exc
     finally:
         result.ended_ns = time.monotonic_ns()
+        if timer is not None:
+            timer.cancel()
+        if interrupt is not None and interrupt.at_ns and interrupt.at_ns <= result.ended_ns:
+            result.cancelled = True
+            result.ended_ns = interrupt.at_ns
         if pool and not result.error and not result.cancelled and result.status:
             pool.put(address, conn)
         else:

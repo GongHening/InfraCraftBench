@@ -1,5 +1,5 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
-"""The job API of jobs.md, /metrics, and the reports of ranks and agents. No request waits for anything but the lock."""
+"""The job API of jobs.md, /metrics, and the reports of ranks and agents."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 from osprey_format import parity
 from osprey_format.common import Invalid, strict_json
 from osprey_format.layout import WORLDS
+from . import agents
 from .job import TERMINAL, Job
 from .metrics import exposition
 
@@ -118,10 +119,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def route(self, raw):
         platform = self.server.platform
-        workers = len(platform.workers)
         url = urlsplit(self.path)
+        route = (self.command, *url.path.strip("/").split("/"))
+        # A slow or restarting agent must not block job progress, status queries or other reports.
+        match route:
+            case ("POST", "v1", "jobs") | ("POST", "v1", "jobs", _, "resize"):
+                workers = agents.healthy_count(platform.workers)
         with platform.update():
-            match (self.command, *url.path.strip("/").split("/")):
+            match route:
                 case "GET", "readyz":
                     return 200, dict(pid=os.getpid())
                 case "GET", "metrics":

@@ -5,6 +5,7 @@ package replica
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"time"
@@ -46,6 +47,10 @@ func (n *Node) applyLoop() {
 		}
 		for _, t := range tasks {
 			switch {
+			case t.retire:
+				n.retire()
+			case t.lookup != nil:
+				t.lookup()
 			case t.ents != nil:
 				n.applyEntries(t.ents)
 			case t.install != "":
@@ -55,6 +60,11 @@ func (n *Node) applyLoop() {
 				case <-t.snap.canceled:
 					continue
 				default:
+				}
+				if n.retired {
+					// Never compact the log against an empty spare's engine.
+					close(t.snap.reply)
+					continue
 				}
 				st := snapState{
 					meta: snapMeta{Index: n.fsm.applied, Term: n.fsm.appliedTerm, Clock: n.fsm.clock.Load(),
@@ -79,6 +89,14 @@ func (n *Node) applyLoop() {
 // applyEntries applies committed entries, then answers the writes this node
 // proposed and the reads that waited for these entries.
 func (n *Node) applyEntries(ents []raft.Entry) {
+	if n.retired {
+		if err := n.rejoin(ents[0].Index - 1); err != nil {
+			n.cfg.Hooks.Fatal("rejoin_failed", err)
+		}
+		if n.retired {
+			return // an accepted snapshot supersedes these entries
+		}
+	}
 	type completion struct {
 		w *waiter
 		o Outcome
@@ -117,19 +135,85 @@ func (n *Node) applyEntries(ents []raft.Entry) {
 	n.note()
 }
 
-// install replaces the state machine with a snapshot received from the
-// leader (already durable and verified).
-func (n *Node) install(path string) {
+// retire releases the logical database and invalidates any open snapshot.
+// Keep the durable Raft prefix so a future add can resume replication.
+func (n *Node) retire() {
+	if n.retired {
+		return
+	}
 	n.eng.Reset()
+	n.fsm.sess = newSessions()
+	n.retired = true
+}
+
+// rejoin rebuilds the prefix exactly as on restart, before applying a
+// catch-up suffix. Snapshot publication and incoming WAL resets must not
+// replace that prefix while it is being replayed.
+func (n *Node) rejoin(through uint64) error {
+	n.publishMu.Lock()
+	defer n.publishMu.Unlock()
+	if n.snapHanded.Load() > through {
+		return nil
+	}
+	if err := n.wal.Sync(); err != nil {
+		return err
+	}
+	snaps, err := listSnapshots(n.cfg.DataDir)
+	if err != nil {
+		return err
+	}
+	n.fsm = newFSM(n.eng, n.cfg.Members)
+	if len(snaps) > 0 {
+		if _, err := n.loadSnapshot(snaps[len(snaps)-1].path); err != nil {
+			return err
+		}
+	}
+	if err := n.replay(through); err != nil {
+		return err
+	}
+	n.retired = false
+	return nil
+}
+
+func (n *Node) replay(through uint64) error {
+	for n.fsm.applied < through {
+		first := n.fsm.applied + 1
+		ents, err := n.wal.Entries(first, through+1, 16<<20)
+		if err != nil {
+			return err
+		}
+		if len(ents) == 0 || ents[0].Index != first {
+			return fmt.Errorf("missing committed log entry %d", first)
+		}
+		for k := range ents {
+			n.fsm.apply(&ents[k])
+		}
+	}
+	return nil
+}
+
+func (n *Node) loadSnapshot(path string) (snapMeta, error) {
 	meta, err := readSnapshot(path, func(m snapMeta, ss *sessions) {
 		n.fsm.sess, n.fsm.voters, n.fsm.confIndex = ss, m.Voters, m.Index
 		n.fsm.clock.Store(m.Clock)
 	}, func(m *engine.Mutation) { n.eng.Load(m, 0) })
 	if err != nil {
-		n.cfg.Hooks.Fatal("snapshot_install_failed", err)
+		return snapMeta{}, err
 	}
 	n.eng.SortTombQueue()
 	n.fsm.applied, n.fsm.appliedTerm = meta.Index, meta.Term
+	return meta, nil
+}
+
+// install replaces the state machine with a snapshot received from the
+// leader (already durable and verified).
+func (n *Node) install(path string) {
+	n.eng.Reset()
+	meta, err := n.loadSnapshot(path)
+	if err != nil {
+		n.cfg.Hooks.Fatal("snapshot_install_failed", err)
+	}
+	n.retired = false
 	n.applied.Store(meta.Index)
 	var gone []*waiter
 	n.mu.Lock()
@@ -178,7 +262,10 @@ func (n *Node) snapshotCut(ctx context.Context) (snapState, error) {
 	reply := make(chan snapState)
 	n.enqueueApply(applyTask{snap: &snapStart{reply: reply, canceled: ctx.Done()}})
 	select {
-	case st := <-reply:
+	case st, ok := <-reply:
+		if !ok {
+			return snapState{}, ErrSnapshotBusy
+		}
 		return st, nil
 	case <-ctx.Done():
 		return snapState{}, ctx.Err()

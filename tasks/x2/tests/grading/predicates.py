@@ -412,7 +412,7 @@ def citations(rt, c):
     checked = _answer_problems(rt, c)
     need(len(checked) >= 100, "%d answers, 100 required" % len(checked))
     bad = [p for _, problems in checked for p in problems if p[0] in ("citation", "budget", "partial")]
-    bad += [(v[0], v[1]) for a, _ in checked for v in a.kinds("offsets", "forbidden", "foreign", "unknown", "filter", "order")]
+    bad += [v for a, _ in checked for v in a.violations]
     require(not bad, "; ".join(p[1] for p in bad[:5]))
     sequences = device_sequences(c)
     long_probes = ops_of(c, "prompt-too-long")
@@ -421,7 +421,16 @@ def citations(rt, c):
         problem = error_problem(final(c, op), 400, "PROMPT_TOO_LONG", True)
         require(problem is None, problem or "")
         require(not sequences.get(op.request_id), "%s: device work for a prompt over budget" % op.id)
-    return {"answers": len(checked), "too_long": len(long_probes)}
+    # Answers allow k <= 8. The published recall@10 threshold is inapplicable.
+    # Small, quiescent filters must return the entire independently reconstructed set.
+    recall = {}
+    for tenant in ("alpha", "beta"):
+        rows = [a for a, _ in checked if a.tenant == tenant and a.recall is not None
+                and a.x.header("idempotent-replay") != "true"]
+        small = [a for a in rows if a.filter and not a.allowed_present and 0 < a.required_count <= a.k]
+        require(small and all(a.recall == 1 for a in small), f"{tenant}: missing filtered answer evidence")
+        recall[tenant] = {str(k): mean([a.recall for a in rows if a.k == k]) for k in sorted({a.k for a in rows})}
+    return {"answers": len(checked), "too_long": len(long_probes), "answer_recall_at_k": recall}
 
 
 def templates(rt, c):
@@ -628,12 +637,40 @@ def _traceparent(x):
     return parts[1], parts[2]
 
 
+def trace_search(analysis, spans, shards, observed):
+    """A prior complete query on this quiescent corpus may supply cached results or embeddings."""
+    key = (analysis.tenant, analysis.generation, analysis.model, analysis.query, analysis.k,
+           json.dumps(analysis.filter, sort_keys=True))
+    label = analysis.x.id
+    embedded, searched = False, set()
+    for span in spans:
+        attrs = span.get("attributes") or {}
+        if span["name"] == "quarry.embed":
+            require(attrs.get("quarry.embedding_model") == analysis.model
+                    and type(attrs.get("quarry.texts")) is int and attrs["quarry.texts"] > 0,
+                    f"{label}: invalid embedding span")
+            embedded = True
+        elif span["name"] == "quarry.shard.search":
+            shard = attrs.get("quarry.shard")
+            require(type(shard) is int and shard in shards and attrs.get("quarry.pod")
+                    and attrs.get("quarry.index_generation") == analysis.generation
+                    and attrs.get("quarry.embedding_model") == analysis.model,
+                    f"{label}: invalid shard search span")
+            searched.add(shard)
+    require(not analysis.partial and not analysis.violations, f"{label}: invalid traced retrieval")
+    if key not in observed:
+        require(embedded, f"{label}: cold query lacks quarry.embed")
+        require(searched == shards, f"{label}: cold query search spans cover {sorted(searched)}")
+        observed.add(key)
+
+
 def traces(rt, c):
     ctx = context(rt, c)
     spans, by_trace = _spans(rt, c)
     shards = set(range(rt.config["index"]["shards"]))
     counted = {"retrieve": 0, "answer": 0, "ingest": 0}
     commits = {}
+    observed = set()
     export_lag = []
     for x in c.exchanges:
         trace, parent = _traceparent(x)
@@ -662,12 +699,8 @@ def traces(rt, c):
                  "missing or invalid collector timestamp")
             # A synchronous export can reach the collector before the HTTP response ends.
             export_lag.append(max(0, s["received_ns"] - x.end))
-        names = [s["name"] for s in mine]
         if x.route in ("retrieve", "answer") and x.ok:
-            require("quarry.embed" in names, "%s: quarry.embed missing" % x.id)
-            searched = {(s.get("attributes") or {}).get("quarry.shard") for s in mine if s["name"] == "quarry.shard.search"}
-            if not ctx.analysis(x).partial:
-                require(shards <= searched, "%s: shard search spans cover %s" % (x.id, sorted(s for s in searched if s is not None)))
+            trace_search(ctx.analysis(x), mine, shards, observed)
         if x.route == "answer" and x.ok:
             generate = [s for s in mine if s["name"] == "quarry.generate"]
             require(generate, "%s: quarry.generate missing" % x.id)
@@ -696,6 +729,7 @@ def traces(rt, c):
     for key, x in commits.items():
         require(applies.get(key, 0) >= rt.config["index"]["replicas"], "%s: fewer quarry.index.apply spans than replicas" % x.id)
     need(counted["retrieve"] >= 100 and counted["answer"] >= 20 and counted["ingest"] >= 50, "too few traced requests: %s" % counted)
+    need(len(observed) >= 2, "missing cold retrieval or answer trace")
     need(export_lag, "no timed trace exports")
     return {**counted, "trace_export_ms": max(export_lag) / MS}
 

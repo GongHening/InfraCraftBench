@@ -14,7 +14,7 @@ class MeasurementTest(unittest.TestCase):
         r.job = {"checkpoint": {"interval_steps": 50}}
         r.last = 599
         r.case = {"id": "case", "kind": "clean", "expected_terminal": "COMPLETED"}
-        r.observed = {"terminal": {"state": "COMPLETED", "spec": r.job, "metrics": {}},
+        r.observed = {"terminal": {"id": "job", "state": "COMPLETED", "spec": r.job, "metrics": {}},
                       "processing": {"all_stopped": True}, "observed_faults": [],
                       "final": {"local": "x", "remote": "x", "tensor": "y"}}
         r.replay = {"final_param_sha256": "y"}
@@ -23,12 +23,16 @@ class MeasurementTest(unittest.TestCase):
         # Each checkpoint becomes durable during the next step.
         r.commits = [dict(step=s, attempt="a", at_ns=(s+1)*NANO + NANO//4) for s in range(49, 600, 50)]
         r.end = 750*NANO
+        peers = [{"pid": rank + 1, "start_ticks": 1, "exited": True} for rank in range(4)]
+        r.observed["completion"] = {"response_ns": r.end, "local": "x", "peers": peers}
         r.audit = []
         for rank in range(4):
-            r.audit.append(dict(at_ns=600*NANO, record=dict(event="checkpoint_ready", step=599, rank=rank)))
-            r.audit.append(dict(at_ns=700*NANO, record=dict(event="process_end", next_step=600, rank=rank)))
+            r.audit.append(dict(pid=rank+1, start_ticks=1, at_ns=600*NANO,
+                                record=dict(event="checkpoint_ready", step=599, rank=rank)))
+            r.audit.append(dict(pid=rank+1, start_ticks=1, at_ns=700*NANO,
+                                record=dict(event="process_end", next_step=600, rank=rank)))
         r.host = [{"op": "deploy", "action": "stop", "duration_ns": 12*NANO}]
-        r.blob = []
+        r.blob = [dict(op="put_complete", key="job/final.safetensors", status=201, sha256="x", at_ns=650*NANO)]
 
     def test_slow_paired_steps_require_all_checkpoint_windows(self):
         r = self.record

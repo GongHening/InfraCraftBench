@@ -114,7 +114,7 @@ def evaluate(args):
             continue
         predicate = PREDICATES[identity]
         outcome = reduce(predicate, evidence, case)
-        if family == "regionloss" and identity in ("X5-FBK-003", "X5-OPS-003"):
+        if identity == "X5-FBK-003" or (family == "regionloss" and identity == "X5-OPS-003"):
             def without_disposed(e, c):
                 effective, disposed = failback_obligations(e, c)
                 return {"failback": predicate(e, effective), "disposed_acknowledgements": disposed}

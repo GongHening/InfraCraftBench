@@ -24,7 +24,7 @@ var integerFields = map[string]bool{
 	"seed": true, "initial_version": true, "total_updates": true, "versions": true, "publish_every_updates": true,
 	"rollout_workers": true, "interval_updates": true, "keep_last": true, "max_samples": true, "prompt_id": true,
 	"sample_index": true, "version": true, "limit": true, "after": true, "after_seq": true, "max_active_jobs": true,
-	"max_rollout_workers": true, "max_buffered_samples": true, "max_inflight_generate": true,
+	"max_rollout_workers": true, "max_buffered_samples": true, "max_inflight_generate": true, "prefetch_groups": true,
 }
 
 var operations = map[string][]string{

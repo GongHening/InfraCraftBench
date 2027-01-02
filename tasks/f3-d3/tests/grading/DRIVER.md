@@ -119,7 +119,8 @@ In a collected case each observation is independent. A field that could not be c
 is absent and named with its reason in `unobserved`, or in `violations` when the platform
 gave no valid answer. A check that reads the field reports that reason.
 
-The recovery trials use one W=2 job of 41 steps on the probe deployment. After step 11
+The recovery trials share one W=2 job of 41 steps on the probe deployment and the
+same 600 s plus two fault extensions as the other two-fault jobs. After step 11
 drop the TCP packets between worker-1 and the other workers for 20 s, in both directions,
 and leave the controller's path alone. Observe the cohorts launched afterwards until one
 has completed a step on every rank. Then cancel the job, flip the middle byte of
@@ -147,6 +148,8 @@ successful resume and cancel. The secondary remains CANCELLED. Sample the job st
 live ranks as soon as each command returns. ENOSPC fail separately exercises
 cancel_failed_rejected and resume_failed.
 
+Time submit from launch through command exit, independently of HTTP polling. Stop a
+valid submission that exceeds 60 s and record an agent failure for that case.
 Observe the initial HTTP state as early as possible. If the first sample is
 RUNNING, bind the submit acknowledgment and job ID to ordered submitted/running
 events, the same history after a diagnostic daemon restart, and the independent
@@ -164,9 +167,10 @@ record that a commit is public. Immediately copy every committed version into im
 evaluator storage, including versions later deleted by retention. At final quiescence
 obtain complete and paged status/logs/metrics/events and checkpoint queries. Cycle page
 limits 1,7,13. Query again after a controller daemon diagnostic restart; it must not
-create another training attempt. Observe retention after 10 s and orphan cleanup after
-60 s; record actual file validations and active restore pins, and raw overlapping attempt
-process intervals.
+create another training attempt. Check every durable publication against the removal
+times of excess valid generations, allowing 10 s for cleanup after publication or the
+last active restore pin. Match incomplete names and inodes to their removal times and
+allow 60 s after recovery. Also record a final inventory and overlapping process intervals.
 
 For each loader probe deploy a fresh, isolated five-node platform. In that
 deployment only, provide a read-only copy of the canonical workload with the
@@ -214,7 +218,9 @@ substitute arbitrary wall-clock sleeps for a missing phase probe.
 
 A held operation belongs to the FUSE view of worker-0. Its caller must be a thread of rank
 zero. A signal to that rank acts when the operation returns, so release the operation right
-behind the signal.
+behind the signal. When a different rank is killed before publication, keep the
+manifest flush held until the target's exit is observed. Check the trace for any
+publication of the old staging directory, including a transient rename.
 
 **Process kill.** Establish the original node, PID and start tick. Use the open pidfd to
 signal that process and record exit and wait evidence. A controller kill targets the
@@ -273,17 +279,25 @@ job after the first cut. Preserve already visible results, including individual 
 A missing response during the actual outage is expected. A failed or malformed page
 outside that interval needs attribution to the service or the collector.
 
-Node-local `/data` is a memory filesystem. Its files retain completed writes in this
-simulation, so this fault cannot establish the durability of unflushed local writes.
-The shared-volume trace independently establishes the ordering of publication and flushes.
+For this case only, the proxy also observes each node's separate 4 GiB `/data`
+volume. Save the contents of a regular file on each successful fsync or fdatasync
+and on synchronous writes. After all processes exit, restore each surviving inode
+to those bytes, or to zero bytes if there was no flush. Verify the result through
+the node's mount before starting any node. Record each node's checked_ns, files,
+flushed and restored in `local_volumes`, including before and after digests of
+changed files. This model retains local directory names. The shared-volume trace
+independently establishes the ordering of publication and directory flushes.
 
 Corruption: stop the cohort after the trigger step, change the first or the middle byte of
 the named file in each named checkpoint, copy before/after artifacts, kill all ranks and
 let the platform recover automatically. The driver must not issue resume.
 
-ENOSPC: fail an actual checkpoint write of the trigger step on shared storage, leave
-metadata/event writes unaffected, release space 5 s after the first failure, and observe
-the same snapshot retry. Under fail policy record FAILED/no workers within 10 s before
+ENOSPC: identify the write completing the staged extra-state JSON across sequential
+requests. Reconstruct the snapshot from the held request and already written bytes.
+Fail that write on shared storage, leave metadata and event writes unaffected and
+release space 5 s after the first failure. Measure backoff to the entry of the first
+successful write to the same staging path, including a continuation of extra.json.
+Compare the committed retry with the failed snapshot. Under fail policy record FAILED/no workers within 10 s before
 issuing the planned explicit resume after space is freed. Retain/re-hash prior committed
 files to prove failed writes did not mutate them.
 
@@ -411,21 +425,22 @@ controller address, the worker endpoint map and the captured request metadata. K
 | SIGKILL of one process | {signal:9,pid,start_time_ticks,exit_observed_ns,wait_status_signal,wait_trace_ref}. At completion only, a null signal requires the original identity, exit_observed_ns and exit_observation equal to pidfd_open or pidfd_exit. |
 | Controller during relaunch | hold records armed_ns, targets, waiting_ns and release_ns. late_request records after_attempt, after_start_ns, delivery and fresh. Bind the source port, worker, path, endpoint, byte count and SHA-256 of the retained launch to its delivery, acked_before, acked_after, sent_ns and arrived_ns. The fresh request has its own source port, header_ns and sent_ns. |
 | SIGSTOP | {signal:19,pid,start_time_ticks,stopped_ns,stopped_threads,continued_ns,ended_ns}. Each thread is [tid,start_tick]. |
-| Loss of power | {signal:9,killed,killed_by_node,shown,undone,start_ns,ready_ns}. Each killed_by_node entry records pid, start_time_ticks and the corresponding signal at_ns. The client view has {at_ns,end_ns,status,checkpoints,events,metrics,logs}. Rollback records include restored_inode and undone_ns. The last successful start return establishes ready_ns. A failed restart records deploy_error. |
+| Loss of power | {signal:9,killed,killed_by_node,shown,undone,local_volumes,start_ns,ready_ns}. Each killed_by_node entry records pid, start_time_ticks and the corresponding signal at_ns. The client view has {at_ns,end_ns,status,checkpoints,events,metrics,logs}. Rollback records include restored_inode and undone_ns. The last successful start return establishes ready_ns. A failed restart records deploy_error. |
 | corrupt_then_kill | {mutations:[{step,file,at_ns,offset,before_sha256,after_sha256,after_snapshot}],kills}; after_snapshot keeps the checkpoint with the changed byte |
 | ENOSPC | {dispatch_ns,gate,error,injection,released,preserved_commits,failed_snapshot} |
 | hold_slot | {slot,mode,running_ns,release_ns,available_slots,trace_ref}; capacity mode has four slots |
 
 Corruption cases also have all mutations in `mutations`. Disk cases add preserved_commits
 [{path,before_sha256,after_sha256}], independently hashed before/after bytes, and
-space_released_ns. Retry adds checkpoint_retries [{step,at_ns,snapshot_digest}]. Snapshot
+space_released_ns. Retry adds checkpoint_retries [{step,at_ns,snapshot_digest,trace_ref}]. Snapshot
 digests are computed from actual captured model, optimizer and combined distributed extra
 using state.snapshot_digest, not SUT claims. Normalize ENOSPC write_error to one event per
 failed checkpoint transaction, retaining raw syscall evidence. Fail cases add
 failure_snapshot {state,at_ns,live_worker_pids} before planned explicit resume.
 
-Operation: {op,job,request_ns,settled_ns,exit_code,stdout,stderr,observed_state,
-live_worker_pids}; resume additionally source_step from actual state consumption.
+Operation: {op,job,request_ns,end_ns,settled_ns,exit_code,stdout,stderr,observed_state,
+live_worker_pids}. Time cancel and resume to end_ns (command exit) independently
+of settled_ns (subsequent observation). Resume also has source_step from actual state consumption.
 cancel_pending adds queued_submit, queued_status and primary_status, the answers for both
 jobs before the cancellation. Rejected operations remain observable even when state does
 not change. All operations target the primary case except cancel_pending on the queued
@@ -439,7 +454,8 @@ it on the way. A job that did not is charged to the check of its fault.
 
 | Check | Cases it needs |
 |---|---|
-| CHECKPOINT, TRAJECTORY, METRICS, RANKS, SHARDING, CROSSRANK-CHECKPOINT, DISTRIBUTED-METRICS | The single cases and at least one job in which a cohort was replaced |
+| CHECKPOINT, TRAJECTORY, METRICS, RANKS, SHARDING, DISTRIBUTED-METRICS | The single cases and at least one job in which a cohort was replaced |
+| CROSSRANK-CHECKPOINT | The single cases and rank-kill-17-0, including the peer exit before publication |
 | LIFECYCLE | The same, operations and the failed gangs, which show CANCELLED and FAILED |
 | OBSERVABILITY | The same as CHECKPOINT, operations and enospc-fail |
 | SCHEMA, CLI, IMMUTABLE, DEPLOY | The probes. SCHEMA and CLI also need the single cases, IMMUTABLE any collected case |
@@ -451,7 +467,7 @@ it on the way. A job that did not is charged to the check of its fault.
 | ENOSPC-RETRY, ENOSPC-FAIL | Their own case |
 | OPERATIONS | operations-17 and the actions of enospc-fail-17 |
 | STALL | The complete thread stop, exit and replacement of rank zero in rank-kill-17-0 |
-| WORKER-RESTART | The SIGKILL of rank-kill-17-0 and the partition trial; no attempt of any job may have been replaced without a fault |
+| WORKER-RESTART | Both SIGKILLs of rank-kill-17-0 and the partition trial; no attempt of any job may have been replaced without a fault |
 | GANG | The single cases and the three gang cases |
 
 An attempt resumes from the newest commit at the start of its first process or at the

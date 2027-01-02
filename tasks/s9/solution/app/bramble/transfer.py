@@ -27,6 +27,54 @@ def backoff(failures):
     return min(8, .25 * 2 ** min(failures - 1, 6)) * random.uniform(.75, 1.5)
 
 
+class RetrySchedule:
+    """Per-node failure streaks, shared by transfers and durable across daemon restarts."""
+
+    def __init__(self, cache):
+        self.cache = cache
+        self.entries = cache.state.setdefault('retries', {})
+        # A kill can interrupt the request or the recording of its result. In either
+        # case wait a full backoff from recovery before trying that source again.
+        for entry in self.entries.values():
+            if entry['until'] is None:
+                entry['until'] = time.time() + backoff(entry['failures'])
+                cache.dirty = True
+        cache.flush()
+
+    def begin(self, digest, source):
+        key = digest + ':' + source
+        with self.cache.lock:
+            # Another root can request the same digest between source selection
+            # and this reservation, or finish a failed request in that interval.
+            if key in self.entries:
+                until = self.entries[key]['until']
+                if until is None or until > time.time():
+                    return False
+            count = self.entries.get(key, {}).get('failures', 0)
+            self.entries[key] = {'failures': count + 1, 'until': None}
+            self.cache.save()
+            return True
+
+    def finish(self, digest, source, failed):
+        key = digest + ':' + source
+        with self.cache.lock:
+            entry = self.entries[key]
+            if failed:
+                entry['until'] = time.time() + backoff(entry['failures'])
+            else:
+                del self.entries[key]
+            self.cache.save()
+
+    def deadline(self, digest, source):
+        with self.cache.lock:
+            entry = self.entries.get(digest + ':' + source)
+            if entry is None:
+                return 0
+            # The queue uses monotonic time. Only the persisted deadline uses wall time.
+            remaining = .1 if entry['until'] is None else entry['until'] - time.time()
+            return time.monotonic() + remaining
+
+
 class Rates:
     """How fast the peers have delivered verified chunks."""
 
@@ -76,7 +124,7 @@ class Transfer:
         self.unchecked = set()   # digests that an earlier process may have stored
         self.queue = []          # heap of (time of the next attempt, order, digest)
         self.order = itertools.count()
-        self.delays = {}         # (digest, source), or a peer that is down -> (failures in a row, end of the backoff)
+        self.delays = {}         # peer that is down -> (failures in a row, end of the backoff)
         self.failed = set()      # digests whose last request failed
         self.misses = {}         # digest -> peer that did not have it
         self.at_origin = set()   # digests that are arriving from the origin
@@ -239,9 +287,15 @@ class Transfer:
         node, kind = self.node, 'origin' if source == 'origin' else 'peer'
         if kind == 'peer' and node.quarantined(source):
             return None
+        if not node.retries.begin(digest, source):
+            return None
         started = time.monotonic()
-        answer = self.fetch(source, '/v1/chunks/' + digest, digest)
-        now = time.monotonic()
+        answer = None
+        try:
+            answer = self.fetch(source, '/v1/chunks/' + digest, digest)
+            now = time.monotonic()
+        finally:
+            node.retries.finish(digest, source, answer is None or answer[0] in (BROKEN, 429) or answer[0] >= 500)
         if answer is None:
             return None
         status, data = answer
@@ -263,7 +317,6 @@ class Transfer:
             if kind == 'peer':
                 node.quarantine(source, self.rollouts)
         self.failed.add(digest)
-        self.delay((digest, source))
         if status in NO_ANSWER and kind == 'peer':
             self.delay(source)  # there is no point in asking a dead peer for every other chunk
         return None
@@ -277,8 +330,9 @@ class Transfer:
 
     def delayed_until(self, digest, source):
         """The time before which no request for the chunk may go to this source."""
+        deadline = self.node.retries.deadline(digest, source)
         with self.gate:
-            return max(self.delays.get(key, (0, 0))[1] for key in ((digest, source), source))
+            return max(deadline, self.delays.get(source, (0, 0))[1])
 
     def fetch(self, source, path, digest=None):
         """One GET. Returns (status, body), or None when the transfer was stopped before the request."""

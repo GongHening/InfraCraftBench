@@ -47,7 +47,7 @@ LOCAL = {"S11-BLD-001", "S11-STS-001", *SDK_CHECKS}
 # evaluator's observation of its own send clock. An unusable channel leaves every other check as it is.
 CHANNELS_READ = {name: channels.split() for name, channels in {
     "operations": "",
-    "existing_api": "topology calls",
+    "existing_api": "topology calls devices",
     "output_equality": "topology calls faults",
     "boundary_text": "topology calls devices",
     "causality": "topology calls devices",
@@ -56,7 +56,7 @@ CHANNELS_READ = {name: channels.split() for name, channels in {
     "sampling_identity": "topology calls devices",
     "import_integrity": "topology calls devices",
     "export_release": "topology calls devices faults",
-    "transfer_budgets": "topology calls devices pacing",
+    "transfer_budgets": "topology calls config_ops devices pacing",
     "no_duplicate_prefill": "topology calls devices faults",
     "link_down": "topology calls config_ops devices faults",
     "decode_failure": "topology calls config_ops devices faults",

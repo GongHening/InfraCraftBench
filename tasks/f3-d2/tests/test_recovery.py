@@ -146,11 +146,22 @@ class WindowTests(Verdicts):
                         recovery(49, 82 * SECOND, attempt="d", fault=2),
                         dict(recovery(60, 101 * SECOND, attempt="e", fault=3), first_step=None)],
             checkpoint_views=[dict(at_ns=70 * SECOND, cli_steps=[39], http_steps=[39], invalid_steps=[])],
-            retention=dict(observed_ns=120 * SECOND, last_commit_ns=98 * SECOND, actual_steps=[60], listed_steps=[60],
-                           orphan_paths_after_60s=[]))
+            retention=dict(observed_ns=165 * SECOND, last_commit_ns=98 * SECOND, actual_steps=[60], listed_steps=[60],
+                           orphan_paths_after_60s=[], listings=[], quarantined=[]))
         self.case["faults"][1]["listed_ns"] = [66 * SECOND]
+        self.case["faults"][0]["phase_witness"] = dict(kind="volume-gate", op="write", when="after", step=29,
+                                                       path="/data/ckpt/one/staging/model.safetensors", offset=0,
+                                                       write_ns=29 * SECOND, at_ns=29 * SECOND, bytes=4096, raw_seq=4)
         self.interrupted = self.case["commits"][3]
         self.interrupted["durable_ns"] = 64 * SECOND           # flushed by the attempt that came next
+        self.case["retention"]["entries"] = [
+            dict(name=str(c["step"]), origin=i, start_ns=c["publish_ns"],
+                 end_ns=self.case["commits"][i+1]["durable_ns"] + 1 if c["step"] != 60 else None)
+            for i, c in enumerate(self.case["commits"])]
+
+    def test_a_commit_is_not_a_shard_write(self):
+        self.case["faults"][0]["phase_witness"] = dict(kind="commit", step=29)
+        self.missing(verify.check_kills, "missed the shard-write window")
 
     def test_a_visible_checkpoint_is_flushed_before_it_is_used(self):
         verify.check_kills(self.e)
@@ -166,6 +177,7 @@ class WindowTests(Verdicts):
     def test_a_platform_may_drop_what_was_not_flushed(self):
         self.interrupted["durable_ns"] = verify.NEVER_NS
         self.case["commits"].insert(4, commit(39, 75 * SECOND))
+        self.case["retention"]["entries"][2]["end_ns"] = 75 * SECOND + 1
         self.case["faults"][1]["listed_ns"], self.case["checkpoint_views"] = [76 * SECOND], []
         self.case["restore_reads"][1] = read(29, 3, 65, 29)
         self.case["recoveries"][1].update(source_step=29, first_step=30)
@@ -432,6 +444,7 @@ class ObserverTests(unittest.TestCase):
     def test_the_last_cancellation_finds_the_worker_waiting_for_space(self):
         fault, done = dict(kind="ENOSPC", trigger_step=29), []
         self.probe.plan.update(kind="operations", faults=[fault])
+        self.probe.query = Mock()
         self.probe.wait_state = lambda states, timeout: done.append(states)
         with patch.object(native.Case, "operate", lambda case, name, *rest, **settle: done.append(name)), \
                 patch.object(native.Case, "enospc_fault", lambda case, fault: done.append(fault["trigger_step"])):
@@ -442,6 +455,7 @@ class ObserverTests(unittest.TestCase):
             self.probe.enospc_fault(fault)
         self.assertEqual(done, ["resume_running_rejected", 29, "cancel_blocked", ("CANCELLED", "FAILED"), "resume_blocked",
                                 "resume_succeeded_rejected", 29])
+        self.probe.query.assert_called_once_with()
 
     def power_fault(self):
         """A planned loss of power, on a node that answers everything the driver asks around it."""

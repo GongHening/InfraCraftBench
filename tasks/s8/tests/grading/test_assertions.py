@@ -6,6 +6,7 @@ import importlib.util
 import io
 import json
 import os
+import random
 from pathlib import Path
 import subprocess
 import sys
@@ -144,6 +145,7 @@ class ResultHandling(unittest.TestCase):
         with mock.patch.multiple(RUN, preflight=ready, placement=lambda: ([0], []), scrub=mock.Mock(),
                                  build_image=mock.Mock(side_effect=build), collect_external=lambda *a: None,
                                  native=native or mock.Mock()), \
+                mock.patch.object(os, "sched_getaffinity", return_value={0}, create=True), \
                 mock.patch.object(os, "geteuid", return_value=0), mock.patch.dict(os.environ), \
                 mock.patch.object(sys, "argv", arguments), mock.patch.object(sys, "path", list(sys.path)), \
                 contextlib.redirect_stderr(io.StringIO()) as messages:
@@ -270,6 +272,7 @@ class ToyFs:
 
     def __init__(self, defect=None):
         self.defect, self.files, self.handles, self.count = defect, {}, {}, 0
+        self.writes = {}
 
     def call(self, op, *args, timeout=16):
         try:
@@ -299,6 +302,8 @@ class ToyFs:
         if path == "/":
             return ["2" if self.defect == "root" else "1", "d", "2", "0", "0"]
         self.check(path)
+        if path in self.files:
+            return ["9", "f", "1", str(len(self.files[path])), "0"]
         return ["9", "d", "2", "0", "0"]
 
     def do_unlink(self, path):
@@ -309,7 +314,8 @@ class ToyFs:
             self.files[path] = bytearray()
         self.count += 1
         data = self.files[path]
-        self.handles[self.count] = [path, data, data if self.defect == "early" else bytearray(data)]
+        self.handles[self.count] = [path, data, data if self.defect == "early" or mode == "r" else bytearray(data)]
+        self.writes[self.count] = []
         return [str(self.count)]
 
     def do_hexwrite(self, fd, offset, text):
@@ -317,11 +323,16 @@ class ToyFs:
         if self.defect == "retained" and path not in self.files:
             raise OSError(errno.ESTALE, path)
         data = bytes.fromhex(text)
+        if offset > len(buffer):
+            buffer.extend(bytes(offset - len(buffer)))
         buffer[offset:offset + len(data)] = data
+        self.writes[int(fd)].append((offset, data))
+        if self.defect == "spill" and len(self.writes[int(fd)]) == 32:
+            self.do_fsync(fd)
         return [str(len(data))]
 
     def do_hexread(self, fd, offset, count):
-        return [self.handles[int(fd)][2][offset:offset + count].hex()]
+        return [self.handles[int(fd)][2][offset:offset + count].hex() or "-"]
 
     def do_pread(self, fd, offset, count):
         if self.defect == "hole":
@@ -335,7 +346,14 @@ class ToyFs:
 
     def do_fsync(self, fd):
         _, data, buffer = self.handles[int(fd)]
-        data[:] = bytes(buffer)
+        if self.defect == "whole":
+            data[:] = bytes(buffer)
+        else:
+            for offset, patch in self.writes[int(fd)]:
+                if offset > len(data):
+                    data.extend(bytes(offset - len(data)))
+                data[offset:offset + len(patch)] = patch
+        self.writes[int(fd)].clear()
 
     do_close = do_fsync
 
@@ -352,6 +370,37 @@ class Assertions(unittest.TestCase):
 
     def test_unsynced_data_is_invisible(self):
         self.both("early", lambda fs: datachecks.buffered_write(fs, fs, "/f"))
+
+    def test_disjoint_writes_survive_both_sync_orders(self):
+        def check(fs):
+            datachecks.interleaved_handles(fs, fs, "/f", random.Random(1))
+
+        class FileSync(ToyFs):
+            def do_fsync(self, fd):
+                inode = self.handles[int(fd)][1]
+                for handle, (_, data, _) in self.handles.items():
+                    if data is inode:
+                        super().do_fsync(handle)
+
+        class MissedSync(FileSync):
+            calls = 0
+
+            def do_fsync(self, fd):
+                self.calls += 1
+                if self.calls % 2 == 0:
+                    super().do_fsync(fd)
+
+        for fs in (ToyFs(), FileSync()):
+            with self.subTest(policy=type(fs).__name__):
+                check(fs)
+        for failure, fs in (("before the first fsync", ToyFs("early")), ("after the first fsync", MissedSync()),
+                            ("survive both fsync", ToyFs("whole"))):
+            with self.subTest(failure=failure), self.assertRaisesRegex(Violation, failure):
+                check(fs)
+
+    def test_sparse_writes_do_not_publish_at_cache_limit(self):
+        with mock.patch.object(datachecks, "CHUNK", 1024):
+            self.both("spill", lambda fs: datachecks.sparse_draft(fs, fs, "/f", random.Random(2)))
 
     def test_retained_file_stays_writable(self):
         self.both("retained", lambda fs: datachecks.retained_write(fs, fs, "/f"))
@@ -469,8 +518,9 @@ class Assertions(unittest.TestCase):
 
         def run(argv, cwd, env, log, timeout):
             state = Path(argv[-1])
-            if argv[1] == "stop.sh":
+            if argv[0] == "./stop.sh":
                 return 0
+            self.assertEqual(argv[0:2], ["./deploy.sh", "--local"])
             state.mkdir(parents=True)
             rows = [{"id": pid, "host": "127.0.0.1", "http_port": 1} for pid in ids]
             (state / "inventory.json").write_text(json.dumps({"processes": rows}))

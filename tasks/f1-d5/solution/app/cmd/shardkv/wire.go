@@ -61,6 +61,15 @@ func (s *Service) decode(sc *proto.Schema,op int,flags uint16,b []byte)(Request,
 }
 func(s *Service) serveKVP(c net.Conn,router bool){
     sc:=s.schema;hello:=false;var granted uint64
+    read := func(dst []byte) error {
+        // A reply or a wait for queue space can outlast the idle deadline
+        // even when the next frame has already arrived in the socket.
+        if s.draining.Load() && len(dst) != 0 {
+            if err := c.SetReadDeadline(time.Now().Add(drainReadIdle)); err != nil {return err}
+        }
+        _, err := io.ReadFull(c, dst)
+        return err
+    }
     var writing sync.Mutex
     send:=func(op int,opcode byte,id uint64,r Result,fields func(*proto.Writer),t time.Time)bool{
         w:=proto.Writer{};idx:=sc.BeginFrame(&w,opcode|sc.RespBit,id);w.U16(uint16(r.Status))
@@ -74,16 +83,16 @@ func(s *Service) serveKVP(c net.Conn,router bool){
     var queue sync.Mutex;cv:=sync.NewCond(&queue);pending,held:=0,0
     for{
         var h [18]byte
-        if _,e:=io.ReadFull(c,h[:4]);e!=nil{return}
+        if read(h[:4])!=nil{return}
         size:=sc.PayloadLen(binary.BigEndian.Uint32(h[:4]));if size<14{return}
-        if _,e:=io.ReadFull(c,h[4:]);e!=nil{return}
+        if read(h[4:])!=nil{return}
         if binary.BigEndian.Uint16(h[4:])!=sc.Magic{return}
         op,opcode:=sc.OpByCode[h[7]],h[7];label:=op;if label<0{label=proto.OpUnknown}
         id,flags:=binary.BigEndian.Uint64(h[10:]),binary.BigEndian.Uint16(h[8:])
         if size>int64(sc.MaxFrame){send(label,opcode,id,Result{Status:proto.StFrameTooLarge},nil,time.Now());return}
         cost:=int(size);if op==proto.OpGet||op==proto.OpScan{cost+=sc.MaxFrame}
         queue.Lock();for held+cost>16<<20 || pending>=512 {cv.Wait()};queue.Unlock()
-        b:=make([]byte,size-14);if _,e:=io.ReadFull(c,b);e!=nil{return};start:=time.Now()
+        b:=make([]byte,size-14);if read(b)!=nil{return};start:=time.Now()
         if !hello{
             if op!=proto.OpHello||flags!=0{send(label,opcode,id,Result{Status:proto.StBadRequest},nil,start);return}
             r:=proto.Reader{B:b};minV,maxV:=r.U8(),r.U8();caps:=r.U64();name:=r.Bytes()

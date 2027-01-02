@@ -46,6 +46,21 @@ class RetryRules(unittest.TestCase):
     def test_bundled_sdk_follows_the_card(self):
         self.run_scenarios()
 
+    def test_idle_timeout_precedes_server_disconnect(self):
+        root = self.build()
+        server = sdk_checks.new_server()
+        self.addCleanup(server.close)
+        testee = sdk_checks.start(root, "python", dict(os.environ), root / "testee.log", server)
+        self.addCleanup(testee.close)
+        for delay in (200, 400):
+            sdk_checks.reconfigure(testee, server, idle_timeout_ms=delay)
+            marks = sdk_checks.idle_timeout(testee, server, f"idle-{delay}", ["ok", "x"], delay)
+            self.assertIsNotNone(marks["peer_close_ms"])
+        # Leaving the default timeout in force waits for the scripted server to close.
+        sdk_checks.reconfigure(testee, server)
+        with self.assertRaisesRegex(Violation, "after server disconnect"):
+            sdk_checks.idle_timeout(testee, server, "no-idle", ["ok", "x"], 200)
+
     def test_each_broken_rule_is_found(self):
         client = "_client.py"
         for message, change in {

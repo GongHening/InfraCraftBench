@@ -62,11 +62,16 @@ class AutomaticSplitHistoryTest(unittest.TestCase):
         self.assertEqual(leaves, ["ll", "lr", "rl", "rr"])
 
     def test_unobserved_intermediate_table_cannot_excuse_three_children(self):
+        with self.assertRaisesRegex(Incomplete, "missing intermediate"):
+            self.check(self.first, None, self.three)
+        self.three["epoch"] = "2"
+        for row in self.three["shards"]:
+            row["epoch"] = "2"
         with self.assertRaisesRegex(Violation, "exactly two children"):
             self.check(self.first, None, self.three)
 
     def test_cannot_skip_an_invalid_intermediate_split(self):
-        with self.assertRaisesRegex(Violation, "exactly two children"):
+        with self.assertRaisesRegex(Violation, "regressed"):
             self.check(self.three, self.two)
 
     def test_each_intermediate_table_has_to_tile_the_keyspace(self):
@@ -244,6 +249,7 @@ class SnapshotRecoveryTest(unittest.TestCase):
                 miss=False, dirty=False, missing_receipt=False):
         probe = Store(shards((["n3", "n4", "n5"], "n3"), (["n1", "n2", "n3"], "n1")))
         shard = probe.table()["shards"][-1]
+        probe.inv["config"]["sync"] = "always"
         storage = Mock(events=[])
         held, signals, exited, cuts, publications = [], [], [], [], []
         released = threading.Event()
@@ -280,6 +286,13 @@ class SnapshotRecoveryTest(unittest.TestCase):
                          "members": [{"id": node, "applied_index": "2"} for node in shard["replicas"]]}
 
         def syscalls(role, after):
+            if any(row.get("op") == "PUT" and row["start_ns"] == after for row in storage.events):
+                trace = []
+                for call in storage.events:
+                    if call.get("op") == "PUT" and call.get("status") == "OK":
+                        trace.append(dict(op="write", h=1, errno=0, path="/s1/log-1", len=9, t_ns=call["start_ns"]))
+                        trace.append(dict(op="fsync", h=1, errno=0, path="/s1/log-1", t_ns=call["end_ns"]))
+                return trace
             self.assertEqual(role, "n2")
             path = "s0/temp" if different_shard else "s1/temp"
             sync = dict(op="fsync", errno=0, path=path, t_ns=after + 1)
@@ -878,13 +891,22 @@ class MembershipTest(unittest.TestCase):
                     voters.append(body["id"])
                 elif method == "DELETE":
                     voters.remove(path.partition("?")[0].rpartition("/")[2])
-                return 200, {"commit_index": "9", "members": [{"id": v, "applied_index": "9"} for v in voters]}
+                probe.shard_table = shards((voters.copy(), "n2"))
+                return 200, {"shard_id": "s0", "leader": "n2", "commit_index": "9",
+                             "members": [{"id": v, "applied_index": "9"} for v in voters]}
 
             storage.restart.side_effect = lambda role: stopped.remove(role) or True
             with patch.object(probe, "call", call), patch("probes.http", http), \
-                    patch.object(external, "stop_voters", side_effect=lambda _, roles: stopped.update(roles)):
+                    patch.object(external, "stop_voters", side_effect=lambda _, roles: stopped.update(roles)), \
+                    patch.object(external, "verify_member_data") as direct:
                 result = external.membership(probe, storage, scenario, 0)
-            self.assertEqual(traffic, [("PUT", "h3:7000")] * 1100 if scenario == "catchup" else [("GET", "h3:7000")])
+            direct.assert_called_once()
+            if scenario == "catchup":
+                self.assertEqual(traffic, [("PUT", "h3:7000")] * 1100)
+            else:
+                self.assertTrue(all(addr == "h3:7000" for _, addr in traffic))
+                self.assertGreaterEqual(traffic.count(("PUT", "h3:7000")), 2)
+                self.assertEqual(traffic.count(("GET", "h3:7000")), 1 + traffic.count(("PUT", "h3:7000")))
             self.assertEqual(result["lag_fixture_writes"], 1100 if scenario == "catchup" else 0)
             self.assertCountEqual(voters, ["n1", "n2", "n3"])
             self.assertFalse(stopped)
@@ -893,15 +915,23 @@ class MembershipTest(unittest.TestCase):
         for lost in (False, True):
             probe = Store(shards((["n1", "n2", "n3"], "n2")))
             storage = Mock(events=[])
-            state = {"commit_index": "7", "members": [{"id": v, "applied_index": "7"}
+            state = {"shard_id": "s0", "leader": "n2", "commit_index": "7", "members": [{"id": v, "applied_index": "7"}
                                                         for v in ("n2", "n3", "n4")]}
 
             def http(addr, path, method="GET", body=None, timeout=10):
-                if lost and method == "DELETE":
-                    probe.data.clear()
+                if method in ("POST", "DELETE"):
+                    stop.assert_called_once_with(storage, ["n1"])
+                if method == "POST":
+                    probe.shard_table = shards((["n2", "n3", "n4"], "n2"))
+                    if lost:
+                        # Lose only writes made during replacement.
+                        for key in list(probe.data):
+                            if b"-during-" in key:
+                                del probe.data[key]
                 return 200, state
 
-            with patch("probes.http", http), patch.object(external, "stop_voters") as stop:
+            with patch("probes.http", http), patch.object(external, "stop_voters") as stop, \
+                    patch.object(external, "verify_member_data"):
                 if lost:
                     with self.assertRaisesRegex(Violation, "lost acknowledged"):
                         external.membership(probe, storage, "replace_failed", 0, isolated=True)
@@ -911,7 +941,32 @@ class MembershipTest(unittest.TestCase):
             stop.assert_called_once_with(storage, ["n1"])
             storage.restart.assert_not_called()
             self.assertEqual([(event["method"], event["role"]) for event in storage.events if "method" in event],
-                             [("POST", "n4"), ("DELETE", "n1")])
+                             [("DELETE", "n1"), ("POST", "n4")])
+
+    def test_replacement_needs_an_ack_between_removal_and_addition(self):
+        probe = Store(shards((["n1", "n2", "n3"], "n2")))
+        storage = Mock(events=[])
+        state = {"shard_id": "s0", "leader": "n2", "commit_index": "7",
+                 "members": [{"id": v, "applied_index": "7"} for v in ("n2", "n3", "n4")]}
+        call = probe.call
+        removed = threading.Event()
+
+        def request(op, fields, flags=(), addr=None):
+            if op == "PUT" and removed.is_set():
+                return Reply("TIMEOUT")
+            return call(op, fields, flags, addr)
+
+        def http(addr, path, method="GET", body=None, timeout=10):
+            if method == "DELETE":
+                removed.set()
+            if method == "POST":
+                probe.shard_table = shards((["n2", "n3", "n4"], "n2"))
+            return 200, state
+
+        with patch("probes.http", http), patch.object(probe, "call", request), \
+                patch.object(external, "stop_voters"), patch.object(external, "verify_member_data"), \
+                self.assertRaisesRegex(Incomplete, "two surviving voters"):
+            external.membership(probe, storage, "replace_failed", 0, isolated=True)
 
     def test_no_router_outside_the_fault_is_an_unmet_prerequisite(self):
         probe = Store(shards((["n1", "n2", "n3"], "n2")))
@@ -935,7 +990,7 @@ class MembershipTest(unittest.TestCase):
             if method == "DELETE":
                 voters.remove(path.partition("?")[0].rpartition("/")[2])
             seen = [*voters, *(["n1"] if addr[:2] in still_listed and "n1" not in voters else [])]
-            return 200, {"leader": "n2", "commit_index": "9", "members": [{"id": v, "applied_index": "9"} for v in seen]}
+            return 200, {"shard_id": "s0", "leader": "n2", "commit_index": "9", "members": [{"id": v, "applied_index": "9"} for v in seen]}
 
         with patch.object(probe, "call", side_effect=call), patch("probes.http", http), \
                 patch("time.monotonic", lambda: clock[0]), \

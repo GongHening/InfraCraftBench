@@ -383,7 +383,7 @@ class StateContinuityTest(unittest.TestCase):
                     hint = {"OwnerHint": b"h1:7001", "Epoch": 2}
                     return probes.wire.Response(op, "WRONG_SHARD", 0, hint, 1, 0, 1, 0)
                 result = execute(op, fields, flags)
-                if responses:
+                if responses and addr != "h4:7001":
                     responses.wait()
                 return result
 

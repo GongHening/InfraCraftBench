@@ -89,19 +89,19 @@ class CommandTests(CheckCase):
 class OperationTests(CheckCase):
     def setUp(self):
         super().setUp()
-        done = {"exit_code": 0, "stderr": "", "request_ns": 5, "settled_ns": 6, "live_worker_pids": [], "job": "j"}
+        done = {"exit_code": 0, "stderr": "", "request_ns": 5, "end_ns": 6, "settled_ns": 7, "live_worker_pids": [], "job": "j"}
         cancelled = {**done, "stdout": json.dumps({**JOB, "state": "CANCELLED"}), "observed_state": "CANCELLED"}
-        rejected = failed_command(4, "INVALID_STATE")
+        rejected = {**done, **failed_command(4, "INVALID_STATE")}
         second = {**JOB, "job_id": "k", "name": "n-queued", "state": "PENDING", "attempt_id": None}
         self.rows = [
             {"op": "cancel_pending", **cancelled, "job": "k", "stdout": json.dumps({**second, "state": "CANCELLED"}),
-             "queued_submit": {"stdout": '{"job_id": "k", "state": "PENDING"}'}, "primary_status": {"value": JOB},
+             "queued_submit": {"at_ns": 1, "end_ns": 2, "stdout": '{"job_id": "k", "state": "PENDING"}'}, "primary_status": {"value": JOB},
              "queued_status": {"value": second, "live_worker_pids": []}},
             {"op": "cancel_running", **cancelled}, {"op": "cancel_again", **cancelled},
             {"op": "resume_cancelled", **done, "stdout": json.dumps(JOB), "source_step": 9},
             {"op": "resume_running_rejected", **rejected},
-            {"op": "cancel_blocked", **cancelled, "request_ns": 25, "settled_ns": 26},
-            {"op": "resume_blocked", **done, "request_ns": 26, "stdout": json.dumps(JOB), "source_step": 19},
+            {"op": "cancel_blocked", **cancelled, "request_ns": 25, "end_ns": 26, "settled_ns": 27},
+            {"op": "resume_blocked", **done, "request_ns": 26, "end_ns": 27, "settled_ns": 28, "stdout": json.dumps(JOB), "source_step": 19},
             {"op": "resume_succeeded_rejected", **rejected}, {"op": "cancel_succeeded_rejected", **rejected}]
         commits = [{"step": step, "durable_ns": at_ns, "interrupted": False, "removed_ns": None}
                    for step, at_ns in ((9, 1), (19, 20))]
@@ -121,19 +121,26 @@ class OperationTests(CheckCase):
         resumed = json.dumps({**JOB, "state": "CANCELLED"})
         for op, changes in (("cancel_succeeded_rejected", {"exit_code": 0}), ("resume_cancelled", {"stdout": resumed}),
                             ("cancel_running", {"stdout": '{"job_id": "j", "state": "CANCELLED"}'}),
-                            ("resume_blocked", {"source_step": 9}), ("cancel_blocked", {"settled_ns": 31 * S}),
+                            ("resume_blocked", {"source_step": 9}), ("cancel_blocked", {"end_ns": 31 * S}),
+                            ("resume_blocked", {"end_ns": 31 * S}),
                             ("cancel_blocked", {"live_worker_pids": [7]})):
             with self.subTest(op=op, changes=changes):
                 self.rejects(lambda: self.check(**{op: changes}))
         with self.assertRaisesRegex(verify.MissingEvidence, "cancel_succeeded_rejected"):
             self.check(cancel_succeeded_rejected=None)
 
+    def test_command_clocks_exclude_the_status_round_trip(self):
+        queued = {**self.rows[0]["queued_submit"], "at_ns": 0, "end_ns": 60 * S}
+        self.check(cancel_pending={"queued_submit": queued},
+                   cancel_running={"end_ns": 29 * S, "settled_ns": 31 * S})
+        self.rejects(lambda: self.check(cancel_pending={"queued_submit": {**queued, "end_ns": 60 * S + 1}}))
+
     def test_the_second_job_waits_without_a_rank(self):
         row = self.rows[0]
         running = {"value": {**row["queued_status"]["value"], "state": "RUNNING"}, "live_worker_pids": []}
         started = {**row["queued_status"], "live_worker_pids": [7]}
         for changes in ({"queued_status": running}, {"queued_status": started},
-                        {"queued_submit": {"stdout": '{"job_id": "k", "state": "RUNNING"}'}}, {"exit_code": 1},
+                        {"queued_submit": {"at_ns": 1, "end_ns": 2, "stdout": '{"job_id": "k", "state": "RUNNING"}'}}, {"exit_code": 1},
                         {"primary_status": {"value": {**JOB, "state": "CANCELLED"}}}):
             with self.subTest(changes=changes):
                 self.rejects(lambda: self.check(cancel_pending=changes))

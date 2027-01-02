@@ -285,7 +285,7 @@ func TestAPreemptedJobFindsItsPromptAgain(t *testing.T) {
 			again = en
 		}
 	}
-	if again.pos != 9*16 || again.n != 160+17-9*16 {
+	if again.pos != 9*16 || again.n != 160+16-9*16 || again.flags != flagPrefill|flagNoSample {
 		t.Errorf("with its next place the job writes %+v, want what follows the 9 blocks in the cache", again)
 	}
 	if p, h := v.obs.preempted.Load(), v.obs.hits.Load(); p != 1 || h != 9*16 {

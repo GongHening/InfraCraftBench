@@ -11,7 +11,7 @@ import uuid
 from bramble_loader.manifest import DIGEST, MODEL, VERSION, valid
 from cache import Cache, size_under
 from common import HOLD_S, App, ApiError, Metrics, call, require
-from transfer import Transfer
+from transfer import RetrySchedule, Transfer
 
 QUARANTINE_S = 301   # 300 s are required after the end of the corrupt response
 REPORT_S = 1         # a report is sent at every change, and at least so often
@@ -28,6 +28,7 @@ class Node(App):
         self.sources = {peer: url.rstrip('/') for peer, url in {**config['peers'], 'origin': config['origin_url']}.items()}
         self.cache = Cache(Path(config['cache_dir']), config['capacity_bytes'])
         self.lock = self.cache.lock
+        self.retries = RetrySchedule(self.cache)
         self.transfers = {}             # root -> Transfer
         self.orders = []
         self.epoch = None               # the controller process that sent the orders
@@ -163,9 +164,10 @@ class Node(App):
             have, epoch = self.take_news(), self.epoch
             synced = epoch is not None and not self.news
             incidents = [{'id': ident, **incident} for ident, incident in state['incidents'].items()]
+            active = {model: root for model, root in state['active'].items() if self.cache.is_published(root)}
             body = {'epoch': epoch, 'synced': synced, 'have': have, 'incidents': incidents,
-                    'active': {model: root for model, root in state['active'].items() if root},
-                    'active_rollout': {model: a.get('rollout') for model, a in state['activation'].items()},
+                    'active': active,
+                    'active_rollout': {model: a.get('rollout') for model, a in state['activation'].items() if model in active},
                     'states': {root: {'state': r.state, 'bytes': r.bytes} for root, r in releases.items()},
                     'releases': [root for root, r in releases.items() if r.state == 'published'],
                     'cancelled': [order['rollout'] for order in self.orders if order['action'] == 'abort'],
@@ -306,8 +308,9 @@ class Node(App):
         for name in ('peer_blacklisted', 'release_chunks'):
             gauges.declare('bramble_daemon_' + name, 'gauge')
         gauge('cache_capacity_bytes', cache.capacity)
-        gauge('cache_bytes', size_under(cache.published), kind='published')
-        gauge('cache_bytes', size_under(cache.staging), kind='staging')
+        published = size_under(cache.published)
+        gauge('cache_bytes', published, kind='published')
+        gauge('cache_bytes', size_under(cache.dir) - published, kind='staging')
         gauge('leases', len(cache.state['leases']))
         for root in cache.releases:
             release = self.describe(root)

@@ -340,9 +340,10 @@ def _publish_fault(c, reader, publisher, victim, owner, source, stage, target, b
     ok(reader.call("publish", stage, body, token))
     expect_err(reader.call("publish", stage, body, token + "-other"), "ENOENT")
     expect_err(reader.call("stat", stage), "ENOENT")
-    return killed, {"victim": victim, "first_publish": result.outcome, "first_errno": result.errname,
-                    "first_publish_s": result.elapsed, "outage_stat_s": visible.elapsed,
-                    "visible_during_outage": visible.ok, "gc_pause_s": pause_s}
+    fault = {"victim": victim, "first_publish": result.outcome, "first_errno": result.errname,
+             "first_publish_s": result.elapsed, "outage_stat_s": visible.elapsed,
+             "visible_during_outage": visible.ok, "gc_pause_s": pause_s}
+    return killed, result.invoke, fault
 
 
 def clone_lifetime(ctx):
@@ -393,8 +394,8 @@ def clone_lifetime(ctx):
     publisher = c.testee("py", rotate=rotate)
     ok(publisher.call("hello"))
     body, token = manifest([("part", SIZE)]), f"pub-{rng.getrandbits(64):x}"
-    killed, fault = _publish_fault(c, reader, publisher, c.ids("meta")[rotate], owner_c, source,
-                                   stages["B"], target, body, token, held, ino_a, versions)
+    killed, invoked, fault = _publish_fault(c, reader, publisher, c.ids("meta")[rotate], owner_c, source,
+                                            stages["B"], target, body, token, held, ino_a, versions)
     require(ok(reader.call("readdir", root)).payload() == ((targets["B"].encode(), stage_ino, "d"),),
             "publication changed the stage identity or exposed extra names")
     require(ok(reader.call("readdir", target)).payload() == ((b"part", inodes["B"], "f"),),
@@ -402,6 +403,9 @@ def clone_lifetime(ctx):
     _identity(reader.call("fstat", held), ino_a, SIZE, 0)
     versions.read(reader, held, "A")
     versions.read_path(reader, target + "/part", "B")
+    # This includes the scheduled outage, restart and readback. It is an
+    # upper bound on time to availability, independent of the first response.
+    fault["verified_read_s"] = time.monotonic() - invoked
 
     times = {}
     index = versions.index
@@ -434,6 +438,8 @@ def clone_lifetime(ctx):
 RACE_RUN_S = 30.0
 RACE_SOURCES = ((CHUNK + 16 * BLOCK, 0.4), *[(24 * BLOCK, 0.04)] * 3)  # size and longest rest between two changes
 RACE_KEPT = 6
+MIN_CLONES = 50
+MIN_OVERLAPS = 10
 # The session of the dead owner ends 12 to 16 s after the kill, while the collector stands still.
 OWNER_STAGES_S, OWNER_KILLED_S, COLLECTOR_STOPS_S, COLLECTOR_STOPPED_S = 4.0, 6.0, 10.0, 12.0
 
@@ -501,11 +507,16 @@ class Source:
         self.timeline = Timeline()
         self.contents = {}
         self.clones = []
+        self.changing = threading.Event()
 
     def commit(self, version, t, op, *args):
         """Make a version current. Its content is on record before any client can see it."""
         self.contents[version.key()] = self.current = version
-        reply = ok(t.call(op, *args))
+        self.changing.set()
+        try:
+            reply = ok(t.call(op, *args))
+        finally:
+            self.changing.clear()
         self.timeline.enter(version.key(), reply.invoke, reply.ret)
 
     def replace(self, t):
@@ -539,6 +550,7 @@ class Cloner:
         self.tool = c.testee("c", f"race-cloner{k}", rotate=k) if k % 2 else self.reader
         self.count = 0
         self.kept = []
+        self.resample = threading.Event()
 
     def clone(self, source, path):
         """The version a new clone holds, or None when the source was absent or open for writing."""
@@ -560,9 +572,12 @@ class Cloner:
         name = f"k{self.k}-{self.count}"
         stage = ok(v2(self.tool.call("stage", self.base, name))).values[0]
         files = {}
-        for j in range(clones):
+        for j in range(clones + int(self.resample.is_set())):
             path = f"{stage}/f{j}"
-            version = self.clone(self.rng.choice(self.sources), path)
+            # During a supplemental attempt prefer a source whose writer
+            # is dispatching a change. Only recorded pipe intervals count.
+            active = [s for s in self.sources if s.changing.is_set()] if j == clones else []
+            version = self.clone(self.rng.choice(active or self.sources), path)
             if version is None:
                 continue
             roll = self.rng.random()
@@ -632,6 +647,22 @@ def _settled(c, reader, live, abandoned):
     return None, {"chunks": len(chunks), "replicas": replicas}
 
 
+def clone_samples(sources):
+    outcomes = Counter()
+    overlaps = Counter()
+    for source in sources:
+        for invoke, ret, outcome in list(source.clones):
+            key = outcome if isinstance(outcome, str) else "ok"
+            outcomes[key] += 1
+            if source.timeline.changed(invoke, ret):
+                overlaps[key] += 1
+    return outcomes, overlaps
+
+
+def sufficient_samples(outcomes, overlaps):
+    return outcomes["ok"] >= MIN_CLONES and sum(overlaps.values()) >= MIN_OVERLAPS
+
+
 def clone_races(ctx):
     c, base = ctx.cluster, f"/races-{ctx.seed}"
     setup = c.testee("py", "race-setup")
@@ -654,6 +685,9 @@ def clone_races(ctx):
     time.sleep(max(0.0, started + OWNER_KILLED_S - time.monotonic()))
     owner.tool.kill()
     time.sleep(COLLECTOR_STOPS_S - OWNER_KILLED_S)
+    if not sufficient_samples(*clone_samples(sources)):
+        for cloner in cloners:
+            cloner.resample.set()
     try:
         c.pause("gc-1")
         stopped = confirm_stopped(c, "gc-1")
@@ -665,10 +699,11 @@ def clone_races(ctx):
     for source in sources:
         fault = source.timeline.fault(source.clones)
         require(fault is None, f"clones of {source.path}: {fault}")
-    outcomes = Counter(outcome if isinstance(outcome, str) else "ok" for s in sources for *_, outcome in s.clones)
-    overlapping = sum(s.timeline.changed(invoke, ret) for s in sources for invoke, ret, _outcome in s.clones)
-    need(files and overlapping >= 10 and outcomes["ok"] >= 50,
-         f"{outcomes['ok']} clones, {overlapping} of them during a change, {len(files)} files in the stage of the dead owner")
+    outcomes, overlaps = clone_samples(sources)
+    overlapping = sum(overlaps.values())
+    need(files and sufficient_samples(outcomes, overlaps),
+         f"{outcomes['ok']} successful clones, {overlapping} overlapping attempts ({overlaps['ok']} successful), "
+         f"{len(files)} files in the stage of the dead owner")
 
     live = {source.path: source.current for source in sources}
     for cloner in cloners:
@@ -696,6 +731,7 @@ def clone_races(ctx):
     require(rc == 0 and not report["violations"], f"fsck after the clone races: {report['violations'][:3]}")
     checked = {key: report["checked"][key] for key in counted}
     require(checked == counted, f"fsck counted {checked}, the volumes hold {counted}")
-    return {"clones": dict(outcomes), "overlapping": overlapping, "states": sum(len(s.timeline.states) for s in sources),
+    return {"clones": dict(outcomes), "overlapping": overlapping, "overlapping_successes": overlaps["ok"],
+            "overlaps_by_outcome": dict(overlaps), "states": sum(len(s.timeline.states) for s in sources),
             "checkpoints": sum(x.count for x in cloners), "collector_stopped_s": paused_s, "settled_s": settled_s,
             "fsck_s": fsck_s, "live": {"files": len(live), **counted}}

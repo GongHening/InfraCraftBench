@@ -42,13 +42,13 @@ const (
 )
 
 type peer struct {
-	name, addr string
+	name, addr, group string
 	q          chan []byte
 	stopc      chan struct{}
 }
 
-func newPeer(name, addr string, hello []byte, stopc chan struct{}) *peer {
-	p := &peer{name: name, addr: addr, q: make(chan []byte, peerQueue), stopc: stopc}
+func newPeer(name, addr, group string, hello []byte, stopc chan struct{}) *peer {
+	p := &peer{name: name, addr: addr, group: group, q: make(chan []byte, peerQueue), stopc: stopc}
 	go p.run(hello)
 	return p
 }
@@ -61,12 +61,16 @@ func (p *peer) send(frame []byte) {
 	}
 }
 
-func dialPeer(addr string) (net.Conn, error) {
+func dialPeer(addr, group string) (net.Conn, error) {
 	c, err := net.DialTimeout("tcp", addr, dialTimeout)
 	if err != nil {
 		return nil, err
 	}
 	tunePeerConn(c)
+	if err := joinGroup(c, group); err != nil {
+		c.Close()
+		return nil, err
+	}
 	return c, nil
 }
 
@@ -100,7 +104,7 @@ func (p *peer) run(hello []byte) {
 	backoff := 50 * time.Millisecond
 	var retry [][]byte // frames of a batch whose write failed: sent again first
 	for !p.stopped() {
-		c, err := dialPeer(p.addr)
+		c, err := dialPeer(p.addr, p.group)
 		if err != nil {
 			select {
 			case <-time.After(backoff):

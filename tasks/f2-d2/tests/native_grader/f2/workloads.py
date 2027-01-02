@@ -366,6 +366,15 @@ def replay(ctx,name,*,rate,window,warmup=0,poisson=False,allow_errors=(),hook=No
     finally:
         executor.shutdown(wait=True,cancel_futures=True)
         pool.close()
+        if ctx.test['id']=='F2-D2-SLO-001':
+            # Check simulator timing before response assertions can turn a
+            # host scheduling problem into a submission failure.
+            device,=ctx.devices
+            timing=device.step_lateness(started,time.monotonic_ns())
+            if timing:
+                ctx.note('simulator_timing',timing)
+                if timing['wake_late_p99_ns']>1_000_000:
+                    raise InfraError(f'SimAccel wake-up P99 exceeded 1 ms: {timing}')
     measured=[]
     for result in responses:
         if result.status in allow_errors:
@@ -377,6 +386,8 @@ def replay(ctx,name,*,rate,window,warmup=0,poisson=False,allow_errors=(),hook=No
     ctx.note('workload',{'name':name,'scheduled':len(schedule),'measured':len(measured),'warmup_s':warmup,'window_s':window,
                          'start_ns':started,'last_scheduled_ns':started+int(schedule[-1][0]*1e9)})
     if ctx.test["id"] == "F2-D2-SLO-001":
+        if not timing:
+            raise InfraError("no completed Step records for the verified replay")
         if len(responses) != round(rate * (warmup + window)):
             raise InfraError("incomplete CONV schedule")
         drain = responses[-1].scheduled_ns + int(ctx.cal["slo_drain_s"] * 1e9)

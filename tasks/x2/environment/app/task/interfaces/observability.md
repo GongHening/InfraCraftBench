@@ -19,6 +19,9 @@ without a `traceparent` start their own trace.
 | `quarry.ingest.commit` | each acknowledged ingest, overwrite or delete | `quarry.collection`, `quarry.doc_id`, `quarry.doc_version` (string) |
 | `quarry.index.apply` | each application of a write to a shard replica | `quarry.shard`, `quarry.pod`, `quarry.doc_version`, and a span link to the `quarry.ingest.commit` span of the write |
 
+A cache hit still requires the HTTP span and spans for every step actually executed, including
+answer generation. Omit embedding or search spans for work entirely served from cache.
+
 Every span of a request except `quarry.index.apply` is a descendant of the request's
 `quarry.http` span. An apply span may live in its own trace and must link to the commit span.
 Span IDs are unique. Parent chains are acyclic and stay within the trace. The evaluator measures

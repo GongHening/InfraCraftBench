@@ -53,13 +53,17 @@ class PerformanceTests(unittest.TestCase):
                 self.assertEqual(run_predicate(plan, ctx, 1, "basic")[0], expected)
 
     def test_all_nodes_in_every_seed(self):
-        release = {"root": "root"}
+        release = {"root": "root", "chunks": ["d"], "model": "m", "version": "v"}
         run = {"rollout": {"t_ack": 4, "terminal": {"state": "completed", "root": "root"}, "terminal_t": 906,
-                           "response": {"canary": ["n01"]}},
-               "canary_reports": [{"node": "n01", "status": 200, "healthy": True}],
-               "completions": [{"node": n, "t_published": 893, "t_active": 905, "verified": True}
+                           "response": {"canary": list(NODES[:2]), "strategy": "canary", "soak_seconds": 30}},
+               "canary_reports": [{"node": n, "status": 200, "healthy": True, "t_sent": 110, "t_ack": 111,
+                                   "body": {"accepted": True}}
+                                  for n in NODES[:2]],
+               "origin_requests": [], "fabric_requests": [{"src": "n03", "digest": "d", "t0": 141}],
+               "completions": [{"node": n, "t_published": 5, "t_active": 100 if n in NODES[:2] else 905, "verified": True}
                                for n in NODES]}
-        self.assertEqual(run_predicate(completion_one, release, run), ("PASS", {"elapsed_s": 901}))
+        self.assertEqual(run_predicate(completion_one, release, run),
+                         ("PASS", {"elapsed_s": 901, "gate": 140, "first_bulk": 141}))
         run["completions"][0]["verified"] = False
         failure, _ = run_predicate(completion_one, release, run)
         self.assertEqual(reduce(["PASS", failure, "PASS"]), "FAIL")

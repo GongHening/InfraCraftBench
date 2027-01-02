@@ -24,8 +24,8 @@ binding values unchanged into the envelope. Stale or foreign evidence is rejecte
 
 ## Evaluation profiles
 
-The default `single-host-v8` profile runs clean, tenancy, adaptive_a and adaptive_b with seed 29.
-The full mode (`--full`) uses `single-host-v8-full`, with seeds 13, 29 and 71
+The default `single-host-v9` profile runs clean, tenancy, adaptive_a and adaptive_b with seed 29.
+The full mode (`--full`) uses `single-host-v9-full`, with seeds 13, 29 and 71
 and 12 cases. Use the exact profile matrix. The adaptive job at seed 29 always
 decides at update 6, with limits 1 in A and 0 in B. Preserve the case and seed
 identities in all evidence. A check passes only with complete evidence for each of its
@@ -59,7 +59,9 @@ including 38 gates.
   interpreter list, the evaluator script hashes and the determinism environment.
 * All evaluator services, collectors and the driver's clients use the host
   `CLOCK_MONOTONIC` (kind nodes share the host kernel); every `*_ns` field is in that
-  clock. OTLP rows also carry `received_unix_ns` (host realtime) to measure export latency.
+  clock except the paired host realtime stamps. OTLP rows carry `received_unix_ns` to
+  measure export latency. Audit rows carry `at_unix_ns` to align millisecond drop events
+  with acknowledgments and deliveries.
 * Generate a fresh inventory per case (inventory.schema.json) with random tokens and
   credentials of at least 24 characters, tenant quotas `orchid {3,4,1024,4}`,
   `basalt {2,2,512,4}`, `cobalt {1,1,64,2}` (max_active_jobs, max_rollout_workers,
@@ -88,7 +90,8 @@ including 38 gates.
   attaching evaluator services or participant workloads. The offline build stays separate.
 * The clean case records the initial 30 s readiness window and status, sends the plan's
   validation probes before submitting any job, and runs down twice. It captures
-  the durable job state before down and after up again. The status, down and up commands
+  the durable job state before down and after up again, with complete traversals
+  `dep.{before,after}.{versions,checkpoints,events}#<n>`. The status, down and up commands
   after the job have 900 s together. `down --purge` ends the case and has 300 s; record its
   exit code and what it left as `purge_run`.
 * While the clean job runs with a published version, send `job_probes.running` at once, and
@@ -131,8 +134,9 @@ including 38 gates.
   reset through the reward admin API and waits for the 503, the two audited
   acknowledgments and `commit_done` for update t−2. Measure the wait from the first 503
   to the last acknowledgment. Require both before the tenant decision. Record the HTTP exchanges
-  `adaptive.{foreign,invalid,missing,late,before,apply,after,repeat,second}`.
-  Read events immediately after acceptance, then repeat the successful PUT and
+  `adaptive.{foreign,invalid,missing,late,apply,repeat,second}`.
+  Traverse the events as `adaptive.before#<n>` just before the first valid PUT and
+  `adaptive.after#<n>` immediately after acceptance, then repeat the successful PUT and
   try a fresh key while the reward is still held. Arm a lost LATEST response before releasing
   the held reward. On its applied generation, kill the audited trainer Pod and
   participant control Pods, retaining PID exit receipts and admin action times.
@@ -147,7 +151,11 @@ including 38 gates.
 * Extend clean post-job observation while obsolete checkpoints or versions remain. The grader
   verifies deletion from the object log. Run `baseline_rollout.py` five times on an
   idle rollout node before deployment and record the positions and elapsed_ns.
-  Send the four `clean.gen.<i>` probes while training is running.
+  Send the four `clean.gen.<i>` probes while training is running. At the first running
+  poll with a publication beyond the initial version, send `clean.pair.previous`
+  and `clean.pair.latest` concurrently for the prompt and sample in `retained_probe`.
+  Request the predecessor of the observed version as an integer and `latest` respectively.
+  Match each response with its worker audit, replay bytes and publication history.
 * In `tenancy`, issue all 12 planned `ten.ratelimit#0` through `#11` requests
   against the running basalt job after its first publication. Its concurrent
   Generate quota is four. Require at least one 200 in the entire burst, including
@@ -173,7 +181,7 @@ including 38 gates.
 
 | Field | Row content |
 |---|---|
-| audit | `{at_ns,node,pod,pid,record}` accepted by the collector |
+| audit | `{at_ns,at_unix_ns,node,pod,pid,record}` accepted by the collector |
 | audit_rejections | `{at_ns,node,error}` |
 | ostore_log | the object store log rows (`seq,start_ns,end_ns,principal,peer,method,bucket,key,status,code,generation,etag,size,condition,fault,delivered`) |
 | ostore_blobs | directory of every object generation's bytes named by sha256 |

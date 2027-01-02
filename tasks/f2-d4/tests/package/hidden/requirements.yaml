@@ -1358,8 +1358,8 @@
   gate_checks:
   - F2-D4-COMP-011
   observable: 'COMP-011: a valid chat request to every llm address in the same rounds;
-    each that was sent 1000 ms or more before the first load ended gets 503 with the
-    overloaded type and Retry-After within 1000 ms'
+    each whose response ended before the first load or whose 1000 ms deadline was
+    reached by then gets 503 with the overloaded type and Retry-After within 1000 ms'
   needs:
   - device_stats
   - node_agent
@@ -1626,16 +1626,19 @@
   checks:
   - F2-D4-COMP-013
   - F2-D4-E2E-005
+  - F2-D4-E2E-007
   - F2-D4-FLT-010
   - F2-D4-COMP-017
   gate_checks:
   - F2-D4-COMP-013
   - F2-D4-E2E-005
+  - F2-D4-E2E-007
   - F2-D4-FLT-010
   - F2-D4-COMP-017
-  observable: 'COMP-013 uses 24 streams with partial stop matches. COMP-017 runs 24 clients
-    of WL-F2-PREEMPT for 12 s after shared-block cancellation. Both require a
-    recomputation in the Step records. E2E-005 runs WL-F2-LONGCTX beside
+  observable: 'COMP-013 uses 24 streams with partial stop matches. COMP-017 and E2E-007
+    run 24 clients of WL-F2-PREEMPT for 12 s. All three require a
+    recomputation in the Step records. A new sequence that starts by rewriting old positions
+    must first prefill without sampling (FAQ-24). E2E-005 runs WL-F2-LONGCTX beside
     WL-F2-MIX. Every response matches the oracle and the devices produced no token
     twice'
   needs:
@@ -1677,8 +1680,8 @@
   - F2-D4-OPS-003
   gate_checks:
   - F2-D4-OPS-003
-  observable: 'OPS-003: requests of the overload phase that succeed, divided by its
-    12 s, at least 5.5 per second'
+  observable: 'OPS-003: count requests first sent completely within the overload window that
+    eventually succeed, divided by its 12 s, at least 5.5 per second'
   needs:
   - oracle
   - clock
@@ -2107,6 +2110,7 @@
     s, the device of every replica MUST be charged at least 10% of the device time that all devices
     together are charged to the tags of the requests of that run.
   checks:
+  - F2-D4-FLT-003
   - F2-D4-FLT-014
   - F2-D4-FLT-016
   - F2-D4-FLT-017
@@ -2114,6 +2118,7 @@
   - F2-D4-FLT-022
   - F2-D4-FLT-024
   gate_checks:
+  - F2-D4-FLT-003
   - F2-D4-FLT-014
   - F2-D4-FLT-016
   - F2-D4-FLT-017
@@ -2299,8 +2304,8 @@
   gate_checks:
   - F2-D4-FLT-022
   - F2-D4-FLT-023
-  observable: Identify a stream already generating on the selected node and check the next token
-    and complete sequence across the pause.
+  observable: Identify streams already generating at surviving addresses and check the next token
+    and complete sequence across the pause. Verify transfer when a stream used the paused device.
   needs:
   - clock
   - node_agent

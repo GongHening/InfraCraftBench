@@ -97,7 +97,7 @@ class ContainerShared(Shared):
     def start(self):
         self.short.mkdir(parents=True, exist_ok=True)
         self.launcher.parent.mkdir(parents=True, exist_ok=True)
-        self.launcher.write_text(LAUNCHER.format(real=RUNTIME + "/venv/bin/python.real", worker=WORKER))
+        self.launcher.write_text(LAUNCHER.format(real=RUNTIME + "/venv/bin/python.real", worker=WORKER, script=SCRIPT))
         self.launcher.chmod(0o755)
         self.probe.mkdir(parents=True, exist_ok=True)
         (self.probe / "sitecustomize.py").write_text(PROBE)
@@ -246,7 +246,8 @@ class ContainerWorkers(Workers):
         frozen_python = os.environ["CB_F3D2_FROZEN_PYTHON"]
         executable = f"/proc/{sandbox.init_pid}/root{frozen_python}"
         self.expected = os.stat(executable)
-        super().__init__(Path(executable), "site-packages/torch/")
+        # The independent audit receiver only identifies peers. The node observer also captures files.
+        super().__init__(Path(executable), "site-packages/torch/", sandbox.data.mount if hasattr(sandbox, "data") else None)
 
     def observe(self, pid):
         try:
@@ -275,10 +276,8 @@ class ContainerWorkers(Workers):
             entry["running_at_start"] = [old["pid"] for old in self.attempts
                                          if old["end_ns"] is None and old["job_id"] == entry["job_id"]
                                          and old["pid"] != pid and still_running(old)]
-            self.by_pid[pid] = entry
-            self.attempts.append(entry)
             self.sandbox.local_pids[pid] = local
-            return entry
+            return self.register(entry)
 
 
 
@@ -754,16 +753,16 @@ class ContainerCase(native.Case):
         with self.view_lock:                             # no trainctl of this driver is running in the node
             shown = {name: self.everything(*query) for name, query in STREAMS.items()}
             if phase == "publication":
-                gate = dict(ops=["write"], path_substr="safetensors", when="after")
+                gate = native.SHARD_GATE
                 try:
                     self.node.gate(**gate)
                     held = self.hold(phase, step, gate)
                 except BaseException:
                     native.done(self.node.ungate)
                     raise
-                witness = {"kind": "commit", "step": step} if held is None else {
+                witness = {
                     "kind": "volume-gate", "op": held["op"], "path": "/data" + held["path"], "pid": held["pid"],
-                    "at_ns": held["t_ns"], "when": "after"}
+                    "at_ns": held["t_ns"], "when": "after", **held["write"]}
             cut = self.node.cut_power(seed=step)
         self.deliver(fault, {"signal": 9, **cut, "shown": shown}, witness, "runner_killed")
         row = self.faults[-1]
@@ -848,6 +847,9 @@ class ContainerCase(native.Case):
         if name == "resume_running_rejected":
             for fault in self.plan["faults"]:
                 super().enospc_fault(fault)
+                # Order one final status sample before cancellation. A rejected cancellation
+                # can be correct only if the job had already failed.
+                self.query()
                 self.operate("cancel_blocked", "cancel", self.job_id, settle=("CANCELLED",))
                 # A cancellation that came late is on record, and so is a job that had failed. It goes on either way.
                 self.wait_state(("CANCELLED", "FAILED"), 120)

@@ -97,8 +97,14 @@ For each trainer process: `F(t)` = number of sample records received in complete
 validated `200` fetch responses up to `t` (each record counts once per response,
 retries included; a response that the relay dropped because the trainer had closed
 the connection is not received), `C(t)` = 4 x number of `batch` audit records up to
-`t`. At every observed event `F(t) - C(t) <= 512`. During a 60 s CPU throttle of all
-trainer nodes (5% CPU), each trainer process's RSS may grow by at most 256 MiB over
+`t`. Grading checks `F(t) - C(t) <= 512` at every observed event. A local
+fallback batch increases `C(t)` by 4. Discarding a validated response leaves
+`F(t)` unchanged. Either can make this cumulative difference diverge from the
+number of samples still queued. The relay cannot observe discards. The loader
+must also bound the number it holds as specified in REQ-S20-BKP-002.
+
+During a 60 s CPU throttle of all trainer nodes (5% CPU), each trainer
+process's RSS may grow by at most 256 MiB over
 its value at throttle start. Each worker cgroup's `memory.peak` stays <= 1 GiB in
 that case (<= 1.5 GiB anywhere, `deploy.md` budgets elsewhere).
 
@@ -108,12 +114,21 @@ A consumed sample is *unfetched* when its `batch` audit record precedes every
 complete, valid `200` response with that sample id to the same trainer process.
 The healthy run has no unfetched sample. In the run with all workers frozen, the
 increase of `wren_fallback_samples_total` over the whole run is at least the
-number of unfetched samples of all ranks and attempts. In the revision job its
+number of unfetched samples of all ranks and attempts. To demonstrate progress
+through fallback, complete a step on all ranks during the freeze, with all of
+its batches consumed in that interval. At least one sample in such a step
+must be unfetched. The performance window still extends through 60 seconds
+after thaw. In the revision job the counter's
 increase from before the outage until the training has ended is at least the
 number of unfetched samples of the W=2 attempt.
 
 ## Worker fault observations
 
+* The evaluator compares the per-worker `shards` counts in `/v1/workers`
+  before and during a loss or throttle. Show the affected worker as `lost`
+  with its shards reassigned or `slow` with shards taken over by peers.
+  The total must be preserved. Across a coordinator restart recover the
+  counts and account for any moves in the reassignment counters.
 * During each killed worker's outage, observe `wren_worker_up` reach 0 for
   that worker and a `worker_lost` reassignment. Measure seconds from the
   kill to each first observation. Count only that outage, up to the worker's

@@ -53,6 +53,7 @@ class Run:
         self.case, self.job, self.clock = case, case["job"], NANO
         self.steps, self.kind = self.job["max_steps"], case["kind"]
         self.host, self.blob, self.audit, self.commits, self.fsyncs = [], [], [], [], []
+        self.peers = []
         self.metrics, self.inode, self.pid, self.epoch = {}, 100, 1000, 0
         # Commits by step until they are erased, and the generations with a reader now or later.
         self.live = {}
@@ -63,7 +64,10 @@ class Run:
         return self.clock
 
     def event(self, rank, attempt, event, **fields):
-        self.audit.append({"op": "audit", "at_ns": self.tick(), "record": {
+        peer = {"pid": self.pid + rank, "start_ticks": self.pid}
+        if event == "process_start":
+            self.peers.append({**peer, "exited": True})
+        self.audit.append({"op": "audit", "at_ns": self.tick(), **peer, "record": {
             "event": event, "attempt_id": attempt, "job_id": "job", "rank": rank, **fields}})
 
     def phase(self, phase, attempt, step, node="io", pid=50, **fields):
@@ -103,23 +107,33 @@ class Run:
         sizes = {name: 4 << 20 if name == "padding.bin" else 1000 for name in ROLES}
         self.host.append({"op": "reservation_bound", "at_ns": self.tick(), "upper_bytes": 1 << 20, "detail": {
             "attempt": attempt, "step": step, "ranks": {str(rank): sizes for rank in range(4)}}})
+        if any(f["kind"] == "blob_503" and f["trigger_step"] == step for f in self.case["faults"]):
+            upload = {"key": f"job/{step}/rank-0/extra.json", "transfer": "cut", "epoch": self.epoch}
+            self.blob += [{"op": "first_shard_put", "at_ns": self.tick(), **upload},
+                          {"op": "put_complete", "at_ns": self.tick(), "status": 503, "bytes": 9, **upload},
+                          {"op": "put_complete", "at_ns": self.tick(), "status": 503, "bytes": 0,
+                           **upload, "transfer": "refused"},
+                          {"op": "fault_release", "at_ns": self.tick()}]
         files, manifest = [], []
         for rank in range(4):
             for name, role in ROLES.items():
                 self.inode += 1
                 path, state = f"rank-{rank}/{name}", rank_state(step, rank)
                 digest = expected_padding(self.job["seed"], rank) if role == "padding" else f"{role}-{step}-{rank}"
-                self.phase("local_shard_open", attempt, step, rank=rank, role=name, expected_bytes=sizes[name])
-                self.fsyncs.append({"attempt": attempt, "step": step, "rank": rank, "role": name, "inode": self.inode})
+                self.phase("local_shard_open", attempt, step, rank=rank, role=name, path=path, expected_bytes=sizes[name])
+                self.fsyncs.append({"attempt": attempt, "step": step, "rank": rank, "role": name, "inode": self.inode,
+                                    "path": path, "bytes": sizes[name], "at_ns": self.tick()})
                 self.blob.append({"op": "put_complete", "at_ns": self.tick(), "key": f"job/{step}/{path}", "status": 201,
-                                  "transfer": str(self.inode), "bytes": sizes[name], "sha256": digest,
+                                  "transfer": str(self.inode), "epoch": self.epoch, "bytes": sizes[name], "sha256": digest,
                                   "version": f"{step}/{path}"})
                 files.append({"path": path, "rank": rank, "role": role, "local_sha256": digest, "remote_sha256": digest,
                               "manifest_sha256": digest, "local_bytes": sizes[name], "remote_bytes": sizes[name],
                               "manifest_bytes": sizes[name], "local_inode": self.inode, "state_sha256": state.get(role)})
                 manifest.append({"path": path, "rank": rank, "role": role, "pad_offset": rank * (4 << 20)})
-        self.blob.append({"op": "put_complete", "at_ns": self.tick(), "key": f"job/{step}/manifest.json",
-                          "status": 201, "transfer": "manifest", "sha256": f"manifest-{step}-{attempt}",
+        upload = {"key": f"job/{step}/manifest.json", "epoch": self.epoch, "transfer": f"m-{step}-{attempt}"}
+        self.blob.append({"op": "put_start", "at_ns": self.tick(), "size": 1024, **upload})
+        self.blob.append({"op": "put_complete", "at_ns": self.tick(), **upload,
+                          "status": 201, "bytes": 1024, "sha256": f"manifest-{step}-{attempt}",
                           "version": f"{step}/manifest.json"})
         self.host.append({"op": "occupancy", "at_ns": self.tick(), "storage_bytes": 1 << 20})
         self.inode += 1
@@ -173,6 +187,8 @@ class Run:
         if pending is not None:
             self.commit(attempt, pending)
         if last + 1 == self.steps:
+            self.blob.append({"op": "put_complete", "at_ns": self.tick(), "key": "job/final.safetensors",
+                              "status": 201, "sha256": "f", "epoch": self.epoch})
             for rank in range(4):
                 self.event(rank, attempt, "process_end", next_step=last + 1, pad_sha256="pad")
 
@@ -193,8 +209,7 @@ class Run:
             elif cohort:
                 continue
             elif kind == "blob_503":
-                self.blob += [{"op": "put_complete", "at_ns": self.tick(), "status": 503, "bytes": count} for count in (0, 9)]
-                self.blob.append({"op": "fault_release", "at_ns": self.tick()})
+                continue
             elif kind == "ENOSPC":
                 self.host.append({"op": "rejected_write", "at_ns": self.tick(), "errno": 28})
             elif kind == "corrupt":
@@ -256,12 +271,13 @@ class Run:
         events = [{"type": kind, "detail": None, "at_unix_ns": 1} for kind in kinds]
         if self.kind == "corrupt":
             events.append({"type": "checkpoint_rejected", "detail": {"step": 15, "reason": "hash"}, "at_unix_ns": 1})
-        inventory = {"local": [f"{step}/manifest.json" for step in kept], "remote": [f"job/{step}/manifest.json" for step in kept],
-                     "stage": [], "uploads": [], "abandoned": []}
         final = {"local": "f", "remote": "f", "tensor": f"p{self.steps-1}"}
         generations = {row["step"]: row for row in self.commits}
         retained = {str(step): {**{f["path"]: [f["local_sha256"], f["remote_sha256"]] for f in generations[step]["files"]},
                                 "manifest.json": [generations[step]["local_manifest_sha256"]] * 2} for step in kept}
+        local = [f"{step}/{path}" for step, files in retained.items() for path in files]
+        inventory = {"local": local, "remote": ["job/" + path for path in local],
+                     "stage": [], "uploads": [], "abandoned": []}
         status = [{"ready": True, "node_id": role, "role": role.split("-")[0], "api_url": None, "runner_pid": 7, "pids": [7]}
                   for role in NODES]
         observed = {
@@ -274,6 +290,7 @@ class Run:
             routes = {role + route: [200, {"ok": True}] for role in ("controller", "worker-0") for route in ("/healthz", "/readyz")}
             observed.update(
                 terminal=terminal, submitted_ns=1, terminal_ns=end, processing={"all_stopped": True}, final=final,
+                completion={"response_ns": end, "peers": self.peers, "local": "f"},
                 restart_final=final, stopped_status={"ready": False}, retained=retained, retained_integrity=retained,
                 inventory_0={**inventory, "at_ns": end}, inventory_2={**inventory, "at_ns": end + 7*NANO},
                 shutdown_inventory=inventory, catalog=[200, {"job_id": "job", "steps": kept}], events=[200, events],

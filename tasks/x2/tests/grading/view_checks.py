@@ -3,7 +3,7 @@
 from collections import Counter
 import re
 
-from common import canonical_json, need, require
+from common import NS, canonical_json, need, require
 from predicates import context, device_sequences, error_problem
 from retrieval import Analysis, answer_check, response_parts, stream_shape
 from world import workload
@@ -70,6 +70,8 @@ def verify(rt, case):
     for name, (scope, error, replay) in probes.items():
         x, op = observed[name], ops[name]
         tags.add(op.request_id)
+        if scope in cuts:
+            need(x.start < cuts[scope] + 2700 * NS, name + ": scope exceeded view lifetime")
         require(x.complete, name + ": no complete response")
         if error:
             require(not any(t.encode() in x.resp_bytes for t in tokens.values()), name + ": token in error body")

@@ -43,6 +43,73 @@ type Charge struct {
 	Completion int    `json:"completion_tokens"`
 }
 
+// restoreAdmissions recovers the current UTC minute from the same durable units used
+// for replay, including units that billing has yet to acknowledge.
+func (s *Server) restoreAdmissions() error {
+	path := filepath.Join(s.data, "legacy-admissions.json")
+	// Billing publishes this file once, after migrating the shared volume. On
+	// subsequent starts the gateway can read it even when billing is unreachable.
+	raw, err := os.ReadFile(path)
+	for until := time.Now().Add(10 * time.Second); os.IsNotExist(err) && s.cfg.Billing != "" && time.Now().Before(until); {
+		time.Sleep(25 * time.Millisecond)
+		raw, err = os.ReadFile(path)
+	}
+	var legacy []Charge
+	if err == nil {
+		if err := json.Unmarshal(raw, &legacy); err != nil {
+			return err
+		}
+	} else if !os.IsNotExist(err) || s.cfg.Billing != "" {
+		return err
+	}
+	now := time.Now()
+	minute := now.Truncate(time.Minute)
+	current := make(map[string]string)
+	for _, row := range legacy {
+		name := unitName(row.Tenant, row.Key)
+		if row.Admitted+unitPeriod.Milliseconds() > now.UnixMilli() {
+			s.legacy[name] = row.Admitted
+		}
+		if row.Admitted >= minute.UnixMilli() {
+			current[name] = row.Tenant
+		}
+	}
+	entries, err := os.ReadDir(filepath.Join(s.data, "streams"))
+	if err != nil {
+		return err
+	}
+	if len(entries) != 0 {
+		s.renewAfter = now.Add(leaseTime + stepMargin)
+	}
+	for _, entry := range entries {
+		if !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		if info.ModTime().Before(minute) {
+			continue
+		}
+		name := strings.TrimSuffix(entry.Name(), ".json")
+		var u Unit
+		if err := s.load(name, &u); err != nil {
+			return err
+		}
+		if u.Admitted >= minute.UnixMilli() {
+			current[name] = u.Tenant
+		}
+	}
+	for _, tenant := range current {
+		w := s.quota[tenant]
+		w.minute = minute.Unix() / 60
+		w.used++
+		s.quota[tenant] = w
+	}
+	return nil
+}
+
 // unitLock lets the calls of one unit take turns.
 type unitLock struct {
 	held  chan struct{}

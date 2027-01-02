@@ -1,11 +1,17 @@
 #!/usr/bin/env bash
-# Use the same load generator on both sides of the pair. Other binaries come from the task kit.
+# Only tasks opting in to the shared fault volume replace their kit's idfs.
 set -euo pipefail
 src=${1:?original tool directory required}
 dest=${2:?new tool directory required}
+paired=${CB_IDLOAD_DIR:?set CB_IDLOAD_DIR to the unpacked load generator package}
+volume=$src/idfs
+if [[ $# == 3 && $3 == --paired-idfs ]]; then
+    volume=$paired/idfs
+elif (( $# != 2 )); then
+    exit 2
+fi
+[[ -x "$src/idnode" && -x "$volume" && -x "$paired/idload" && -x "$paired/idcheck" ]]
 mkdir "$dest"
-for tool in idnode idcheck idfs; do
-    [[ -x $src/$tool ]]
-    install -m 0755 "$src/$tool" "$dest/$tool"
-done
-install -m 0755 "${CB_IDLOAD_DIR:?set CB_IDLOAD_DIR to the unpacked load generator package}/idload" "$dest/idload"
+install -m 0755 "$src/idnode" "$dest/idnode"
+install -m 0755 "$volume" "$dest/idfs"
+install -m 0755 "$paired/idload" "$paired/idcheck" "$dest/"

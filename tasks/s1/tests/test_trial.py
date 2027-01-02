@@ -155,6 +155,11 @@ class TrialTests(unittest.TestCase):
     def test_an_unanswered_poll_costs_only_the_checks_of_that_interface(self):
         self.answers(100, "d5")["/metrics"] = dict(error="timed out")
         self.assertEqual(self.failed(), {"OBS-001"})
+        self.setUp()
+        self.answers(self.trial.isolated, "c2")["/admin/v1/routes"] = dict(error="timed out")
+        self.assertEqual(self.failed(), {"ISO-001"})
+        self.assertGreaterEqual(self.result["HDG-001"]["observation"]["recovery_s"],
+                                self.trial.isolated+2.4-ONSET)
 
     def test_counts_must_describe_the_calls_and_reads_that_took_place(self):
         for series, message in (("s1_backend_reads_total", "backend reads"), ('op="write"', "reported and observed")):
@@ -182,6 +187,54 @@ class TrialTests(unittest.TestCase):
         self.assertEqual(self.failed(), set())
         self.trial.witness[-1]["ns"] = ns(agreed+1.01)
         self.assertEqual(self.failed(), {"ISO-001"})
+
+    def test_recovery_needs_agreement_then_an_affected_read(self):
+        for t in range(self.trial.isolated, FAULT_END):
+            routes = self.answers(t, "c3")["/admin/v1/routes"]
+            routes["payload"] = [dict(route, epoch="2") for route in routes["payload"]]
+        self.assertEqual(self.failed(), {"HDG-001", "ISO-001"})
+        self.assertIn("converge", self.result["HDG-001"]["error"])
+        self.setUp()
+        settled = ns(self.trial.isolated+1.4)
+        self.trial.events = copy.deepcopy(self.good.events)
+        affected = [row for row in self.trial.events if row["op"] == "get" and
+                    settled <= row["scheduled"] < ns(FAULT_END) and key_tag(row["key"]) % 16 % 5 in (0, 3, 4)]
+        for row in affected:
+            row.update(status="info", code="TIMEOUT")
+        self.assertEqual(self.failed(), {"HDG-001"})
+        self.assertIn("affected-shard", self.result["HDG-001"]["error"])
+        affected[-1].update(status="ok", code=None)
+        self.assertEqual(self.failed(), set())
+        observed = self.result["HDG-001"]["observation"]
+        self.assertEqual(observed["recovery_s"], (affected[-1]["return"]-ns(ONSET))/SECOND)
+        self.assertEqual(observed["device_amplification"], 1)
+        reads = observed["device_reads"]["incident"]
+        self.assertGreater(reads["per_successful_get"], reads["per_scheduled_get"])
+
+    def test_resolution_must_arrive_by_the_scheduled_load_end(self):
+        self.trial.witness[-1]["ns"] = ns(END)
+        self.assertEqual(self.failed(), set())
+        self.trial.witness[-1]["ns"] += 1
+        self.assertEqual(self.failed(), {"ALR-001"})
+
+    def test_device_amplification_is_relative_to_the_healthy_rate(self):
+        self.assertEqual(self.failed(), set())
+        good = self.result["HDG-001"]["observation"]
+        self.assertEqual(good["device_amplification"], 1)
+        self.assertEqual(good["device_reads"]["baseline"]["total"], 550)
+        self.assertEqual(good["device_reads"]["incident"]["total"], 750)
+        self.assertGreater(good["device_reads"]["incident"]["on_written_keys"], 0)
+        # Fewer reads in both periods can still mean a larger relative increase.
+        self.trial.device = copy.deepcopy(self.good.device)
+        for role in DATA:
+            self.trial.device[role] = [row for row in self.trial.device[role]
+                                       if row[2] != 0 or row[0] % SECOND == 0 or
+                                       (row[0] >= ns(ONSET) and role == TARGET)]
+        self.assertNotIn("HDG-001", self.failed())
+        smaller = self.result["HDG-001"]["observation"]
+        self.assertEqual(smaller["device_reads"]["baseline"]["total"], 275)
+        self.assertEqual(smaller["device_reads"]["incident"]["total"], 450)
+        self.assertAlmostEqual(smaller["device_amplification"], 1.2)
 
     def test_views_must_agree_at_the_end(self):
         answer = self.answers(FAULT_END-1, "c3")["/admin/v1/routes"]

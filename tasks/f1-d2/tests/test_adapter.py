@@ -180,6 +180,30 @@ class BuildTest(unittest.TestCase):
                 built = evaluate.SingleHostGrader.build(grader)
             return built, calls, (root / "build.log").read_text()
 
+    def test_entry_point_interpreter(self):
+        # Run the builder's actual command in a temporary app, then the native deployer.
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            grader = Scripted.__new__(Scripted)
+            grader.app = grader.out = root
+            grader.backend = "namespace"
+            script = root / "deploy.sh"
+            for source, mode in (("#!/usr/bin/env python3\nimport sys\nprint(*sys.argv[1:])", 0o755),
+                                 ("#!/usr/bin/env bash\necho \"$@\"", 0o755),
+                                 ("echo \"$@\"", 0o644)):
+                with self.subTest(source=source), patch.object(evaluate, "container") as launch:
+                    script.write_text(source + "\n")
+                    script.chmod(mode)
+                    grader._start_builder("unit")
+                    args = launch.call_args.args
+                    built = subprocess.run(args[args.index(evaluate.BUILD) + 1:], cwd=root, env=dict(os.environ, HOME=tmp),
+                                           capture_output=True)
+                    self.assertEqual((built.returncode, built.stdout), (0, b"build\n"), built.stderr)
+                    for sub in ("up", "status", "down"):
+                        run = grader.deployer([sub, "--inventory", "file name"], 10)
+                        self.assertEqual((run.returncode, run.stdout), (0, f"{sub} --inventory file name\n".encode()),
+                                         run.stderr)
+
     def test_exit_code_and_time_limit(self):
         self.assertEqual(self.build(b"0\n")[:2], (True, ["run", "wait", "rm"]))
         self.assertFalse(self.build(b"1\n")[0])

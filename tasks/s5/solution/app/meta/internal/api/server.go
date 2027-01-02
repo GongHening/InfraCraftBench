@@ -4,6 +4,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,12 +13,14 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
 
+	"tidewater/meta/internal/chunkclient"
 	"tidewater/meta/internal/cluster"
 	"tidewater/meta/internal/placement"
 	"tidewater/meta/internal/state"
@@ -70,6 +73,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.wal(w, r)
 	case path == "/internal/v1/heartbeat" && post:
 		h.heartbeat(w, r)
+	case path == "/internal/v1/chunk-stored" && post:
+		h.chunkStored(w, r)
 	case path == "/v1/uploads" && post:
 		h.beginUpload(w, r)
 	case strings.HasPrefix(path, "/v1/uploads/") && strings.HasSuffix(path, "/commit") && post:
@@ -314,6 +319,101 @@ type commitReply struct {
 	Size     uint64 `json:"size,string"`
 }
 
+// chunkStored confirms an immutable upload before its coordinator replies to
+// the client. A later commit can then survive the loss of a replica holder.
+func (h *Handler) chunkStored(w http.ResponseWriter, r *http.Request) {
+	var receipt state.ChunkStored
+	if err := decode(r, &receipt); err != nil {
+		h.fail(w, err)
+		return
+	}
+	_, err := h.core.Mutate(state.RecChunkStored, func() (any, error) {
+		up, ok := h.core.State.Upload(receipt.UploadID)
+		if !ok || up.Committed {
+			return nil, errAlreadyDone // late client retry
+		}
+		if up.ObjectID != receipt.ObjectID || up.Size != receipt.Size || int(receipt.Index) >= len(up.Plan) ||
+			!crcPattern.MatchString(receipt.CRC32C) || !slices.Equal(receipt.Nodes, up.Plan[receipt.Index].Replicas) {
+			return nil, invalid("chunk confirmation does not match upload plan")
+		}
+		if previous := up.Plan[receipt.Index].StoredCRC; previous != "" {
+			if previous != receipt.CRC32C {
+				return nil, invalid("chunk checksum changed after confirmation")
+			}
+			return nil, errAlreadyDone
+		}
+		return receipt, nil
+	})
+	if err != nil && !errors.Is(err, errAlreadyDone) {
+		h.fail(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// Verify every checksum before publishing the manifest. For an upload left
+// open by an older coordinator, check each planned replica directly.
+func (h *Handler) verifyUpload(ctx context.Context, up state.Upload, sums []state.ChunkSum) error {
+	byNode := make(map[string][]uint32)
+	for _, chunk := range up.Plan {
+		if chunk.StoredCRC != "" {
+			if chunk.StoredCRC != sums[chunk.Index].CRC32C {
+				return &cluster.APIError{Status: http.StatusConflict, Code: "UPLOAD_INCOMPLETE",
+					Message: fmt.Sprintf("chunk %d checksum mismatch", chunk.Index), Definite: true}
+			}
+			continue
+		}
+		for _, node := range chunk.Replicas {
+			byNode[node] = append(byNode[node], chunk.Index)
+		}
+	}
+	if len(byNode) == 0 {
+		return nil
+	}
+	type report struct {
+		node   string
+		copies map[uint32]chunkclient.StoredContainer
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	reports := make(chan report, len(byNode))
+	for node := range byNode {
+		go func() {
+			inventory, err := h.core.Chunks.StorageInventory(ctx, node)
+			result := report{node: node}
+			if err == nil {
+				result.copies = make(map[uint32]chunkclient.StoredContainer)
+				for _, c := range inventory.Containers {
+					if c.Kind == chunkclient.KindReplica && c.ObjectID == up.ObjectID {
+						result.copies[c.ChunkIndex] = c
+					}
+				}
+			}
+			reports <- result
+		}()
+	}
+	unreachable := false
+	for range byNode {
+		result := <-reports
+		if result.copies == nil {
+			unreachable = true
+			continue
+		}
+		for _, i := range byNode[result.node] {
+			c, found := result.copies[i]
+			if !found || c.ReplicaCycle != 0 || c.Bytes != up.Plan[i].Length || c.CRC32C != sums[i].CRC32C {
+				return &cluster.APIError{Status: http.StatusConflict, Code: "UPLOAD_INCOMPLETE",
+					Message: fmt.Sprintf("chunk %d missing or mismatched on %s", i, result.node), Definite: true}
+			}
+		}
+	}
+	if unreachable {
+		return &cluster.APIError{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE",
+			Message: "cannot verify every planned replica", Retryable: true, Definite: true}
+	}
+	return nil
+}
+
 func (h *Handler) commit(w http.ResponseWriter, r *http.Request, rawID string) {
 	uploadID, err := strconv.ParseUint(rawID, 10, 64)
 	if err != nil {
@@ -339,9 +439,12 @@ func (h *Handler) commit(w http.ResponseWriter, r *http.Request, rawID string) {
 			return nil, &cluster.APIError{Status: http.StatusConflict, Code: "UPLOAD_INCOMPLETE", Message: "commit must list every chunk", Definite: true}
 		}
 		for i, c := range req.Chunks {
-			if c.Index != up.Plan[i].Index || !crcPattern.MatchString(c.CRC32C) {
+			if c.Index != uint32(i) || c.Index != up.Plan[i].Index || !crcPattern.MatchString(c.CRC32C) {
 				return nil, &cluster.APIError{Status: http.StatusConflict, Code: "UPLOAD_INCOMPLETE", Message: fmt.Sprintf("chunk %d missing or malformed", i), Definite: true}
 			}
+		}
+		if err := h.verifyUpload(r.Context(), up, req.Chunks); err != nil {
+			return nil, err
 		}
 		version := uint64(1)
 		if entry, ok := h.core.State.Key(up.Key); ok {

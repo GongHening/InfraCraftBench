@@ -5,6 +5,7 @@ Each function receives (release, run) for one trial and returns detail on PASS.
 import statistics
 
 from common import CHUNK, check, corrupt_deliveries, need, sliding_max
+from durability import sync_progress
 from evidence import CAP, NODES, merged_bins
 
 # Egress limits budget shared network resources, independently of completion speed.
@@ -48,10 +49,11 @@ def origin_egress_scale(release, run):
 
 def herding(release, run):
     start, end = rollout_window(run)
-    served = {}
-    for r in run["fabric_requests"]:
-        if start <= r["t0"] <= end and r["status"] == 200 and r["complete"] and r["digest"]:
-            served[r["dst"]] = served.get(r["dst"], 0) + r["body_bytes"]
+    counts = run.get("peer_window")
+    need(counts and counts["start"] == start and counts["end"] == end and counts["through"] >= end,
+         "missing fabric byte counts over the rollout window")
+    served = counts["by_server"]
+    need(set(served) <= set(NODES), "unidentified peer in fabric byte counts")
     total = sum(served.values())
     need(total > 0, "no peer bytes observed")
     shares = {node: served.get(node, 0) / total for node in NODES}
@@ -79,11 +81,30 @@ def completion_one(release, run):
     need(terminal is not None and rollout.get("terminal_t") is not None, "missing terminal observation")
     check(terminal.get("root") == release["root"], "wrong terminal root")
     check(terminal.get("state") == "completed", "rollout did not complete")
-    healthy = {row["node"] for row in run["canary_reports"] if row["status"] == 200 and row["healthy"]}
-    check(set(rollout["response"]["canary"]) <= healthy, "completed without an accepted healthy report for every canary")
+    canary = list(NODES[:2])
+    policy = rollout["response"]
+    check(policy.get("strategy") == "canary" and policy.get("canary") == canary and policy.get("soak_seconds") == 30,
+          "rollout did not use the default canary policy")
+    healthy = {row["node"]: row for row in run["canary_reports"] if row["status"] == 200 and row["healthy"]
+               and isinstance(row.get("body"), dict) and row["body"].get("accepted") is True}
+    check(set(canary) <= healthy.keys(), "completed without an accepted healthy report for every canary")
     elapsed = completion_time(release, run)
     need(elapsed >= 0, "completion precedes acknowledgement")
-    return {"elapsed_s": elapsed}
+    observed = max(max(row["t_published"], row["t_active"]) for row in run["completions"] if row["node"] in canary)
+    for node in canary:
+        report = healthy[node]
+        need(report.get("t_sent") is not None and report.get("t_ack") is not None and
+             rollout["t_ack"] <= report["t_sent"] <= report["t_ack"], "missing canary report interval")
+    # The controller accepts a report between send and acknowledgement. Only the
+    # publication and activation samples have a one-second observation tolerance.
+    gate = max(observed - 1, *(healthy[node]["t_sent"] for node in canary)) + 30
+    chunks = set(release["chunks"])
+    file_url = "/v1/models/{}/versions/{}/files/".format(release["model"], release["version"])
+    bulk = [r["t0"] for r in run["origin_requests"] + run["fabric_requests"]
+            if r["src"] in NODES[2:] and r.get("method", "GET") == "GET" and
+            (r.get("digest") in chunks or r.get("path", "").startswith(file_url))]
+    check(not bulk or min(bulk) >= gate, "non-canary requested release data before the default soak ended")
+    return {"elapsed_s": elapsed, "gate": gate, "first_bulk": min(bulk, default=None)}
 
 
 def blacklist_ok(run, corrupt, digests):
@@ -199,7 +220,7 @@ def crash_recovery(release, run):
     after_power_loss(release, run)
     synced_names(release, run)
     loader_hashes(release, run)
-    return {"targets": crash["targets"]}
+    return {"targets": crash["targets"], **sync_progress(release, run, SYNC)}
 
 
 def slow_peers(release, run):
@@ -233,7 +254,7 @@ def slow_peers(release, run):
 
 PLANS_FOR = {"S9-LDR-003": ("healthy", "skew", "hostile", "crash", "origin-errors"),
              "S9-EGR-002": ("healthy", "skew", "hostile", "crash", "origin-errors"),
-             "S9-HRD-001": ("healthy", "skew"),
+             "S9-HRD-001": ("healthy", "skew", "origin-errors"),
              "S9-ROL-001": ("healthy", "skew", "hostile", "crash", "origin-errors"),
              "S9-INT-002": ("hostile",),
              "S9-CRS-001": ("crash",),

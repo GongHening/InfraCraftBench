@@ -31,8 +31,10 @@ names, templates, stop strings and adapters from `task/interfaces/release-catalo
 4. The engine refuses a release that it does not serve. Otherwise it streams one event for each token,
    and at the end the counts of the device.
 5. The router keeps one file for each unit. Before the client sees the first event of a stream, the file
-   has the digest of the body and the release of the session. Before the client sees the end of a
-   response, it has the response and its usage event.
+   has the body digest, the first admission time, the serving tuple and any session binding. A retry of
+   an interrupted stream uses that tuple even without a session. Every usage event carries the first
+   admission time. Before the client sees the end of a response, the file has the response and its
+   usage event.
 
 ## State
 
@@ -44,7 +46,7 @@ the node.
 | State | Owner | Under `$IDD_DATA_DIR` | Stored before |
 |---|---|---|---|
 | stable release, weight, release and state of each replica | router | `router/routing.json` | it takes effect |
-| billing units of the last hour: body, sessions, response, usage events without an acknowledgement | router | `router/units/` | the client sees the first event of a stream or the end of a response |
+| billing units of the last hour: body, admission, serving tuple, sessions, response, usage events without an acknowledgement | router | `router/units/` | the client sees the first event of a stream or the end of a response |
 | usage events | billing | `billing/ledger.sqlite3` | they are acknowledged |
 | rollouts, answers to commands, release that each replica should serve | controller | `controller/state.json` | a command is answered, and each step |
 | release of the replica | engine | `halyard-release` | the device changes |

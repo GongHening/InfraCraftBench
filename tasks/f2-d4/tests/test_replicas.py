@@ -60,7 +60,7 @@ def stream():
 
 
 class ContinuityTests(unittest.TestCase):
-    def test_live_device_must_be_remote_and_have_an_open_sequence(self):
+    def test_selection_prefers_a_remote_producer_with_an_open_sequence(self):
         ctx, pool = fixture(), Mock()
         nodes = {f"n{i}": SimpleNamespace(name=f"n{i}", address=f"10.0.0.{i}") for i in (1, 2, 3)}
         ctx.cluster.node = nodes.get
@@ -81,6 +81,52 @@ class ContinuityTests(unittest.TestCase):
             target, address, _ = replicas.active_streams(ctx, pool, count=1, observed=observed)
         self.assertEqual(observed, {"active"})
         self.assertEqual((target.name, address), ("n3", PEER))
+
+    def test_local_first_ingress_keeps_a_live_stream_during_peer_loss(self):
+        for count, limit in ((12, 1024), (8, 3072)):
+            ctx, pool = fixture(), Mock()
+            nodes = {f"n{i}": SimpleNamespace(name=f"n{i}", address=f"10.0.0.{i}") for i in (1, 2, 3)}
+            ctx.cluster.node = nodes.get
+            ctx.devices = [SimpleNamespace(node=name) for name in nodes]
+            ctx.params = {"device": {"kv_capacity_tokens": 21504}}
+            ctx.rng.shuffle = lambda values: None
+            requests = []
+
+            def submit(chat, body, *, address, on_event, verify):
+                requests.append(body)
+                on_event(wire.Response(tag=str(len(requests)), event_ns=[1, 2], sent_complete_ns=1, body=body))
+                return Future()
+
+            def accounting(ctx, tags):
+                return [[dict(seqs_open=int(i == 0), tokens_produced=2) for _ in tags] for i in range(3)]
+
+            pool.submit.side_effect = submit
+            with patch.object(replicas, "lasting", side_effect=lambda ctx, n, **kw: dict(messages=n, **kw)), \
+                    patch.object(replicas, "accounting", side_effect=accounting), \
+                    patch.object(replicas.time, "monotonic_ns", side_effect=[LOSS, LOSS + 2 * SECOND]), \
+                    patch.object(replicas.time, "sleep"):
+                observed = set()
+                target, address, jobs = replicas.active_streams(ctx, pool, count=count, max_tokens=limit,
+                                                               observed=observed)
+            self.assertEqual((address, len(jobs), observed), (PEER, count, set()))
+            self.assertNotEqual(target.address, PEER.split(":")[0])
+            self.assertGreater(sum(b["messages"] for b in requests), 21504)
+            blocks = sum((b["messages"] + b["max_tokens"] + 15) // 16 for b in requests)
+            self.assertLessEqual(blocks + 182, 2150)
+            self.assertEqual(max(b["max_tokens"] for b in requests), limit)
+
+    def test_no_migration_is_needed_only_if_the_lost_replica_never_produced(self):
+        ctx, r, tokens = stream()
+        produced, active = replicas.check_continuity(ctx, [r], LOSS)
+        self.assertEqual(replicas.interrupted_streams(ctx, NODE, produced, active, LOSS, set()), active)
+        for token in tokens:
+            token["node"] = "n1"
+        self.assertEqual(replicas.interrupted_streams(ctx, NODE, produced, active, LOSS, set()), {})
+        with self.assertRaises(Inconclusive):
+            replicas.interrupted_streams(ctx, NODE, produced, active, LOSS, {"active"})
+        r.event_ns[3] += 1
+        with self.assertRaisesRegex(TestFailure, "token 3"):
+            replicas.check_continuity(ctx, [r], LOSS)
 
     def test_buffered_event_and_repeated_production_are_not_next_token(self):
         ctx, r, _ = stream()

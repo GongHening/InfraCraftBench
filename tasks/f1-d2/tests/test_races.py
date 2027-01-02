@@ -99,7 +99,7 @@ class ExpiryRacesTest(unittest.TestCase):
             return self.check(*mistakes, **options)
 
     def concurrent(self, *mistakes):
-        # Keep the real eight-way race and background sweeper. Complete all five groups'
+        # Keep the real eight-way race. Complete all five groups'
         # initial reads before the first race can delay a later group's requests.
         with patch.multiple(d2_races, FIRST_S=1.8, ARMED_S=(-1.8, -1.7), BEFORE_S=(-0.95, -0.85)):
             return self.check(*mistakes)
@@ -138,10 +138,48 @@ class CapacityRacesTest(unittest.TestCase):
     def test_writes_that_were_refused(self):
         self.check(overload=10)
 
+    def test_one_order_for_space_versions_values_and_time(self):
+        start = {b"a": (1, b"123"), b"b": (3, b"")}
+        final = {b"a": None, b"b": (4, b"data")}
+        free = d2_capacity.Write(0, 3, b"a", None, "OK", 2)
+        grow = d2_capacity.Write(1, 2, b"b", b"data", "OK", 4)
+        shed = d2_capacity.Write(0, 1, b"b", b"unused", "OVERLOADED")
+        self.assertTrue(d2_capacity.serializable([grow, shed, free], start, 1, final))
+        for change in ({"start": 4, "end": 5}, {"version": 3}):
+            self.assertFalse(d2_capacity.serializable([grow, free._replace(**change)], start, 1, final))
+        self.assertFalse(d2_capacity.serializable([grow, free], start, 1, {**final, b"b": (4, b"swap")}))
+        self.assertFalse(d2_capacity.serializable([grow, free], start, 0, final))
+        refused = grow._replace(status="NO_SPACE", version=0)
+        self.assertTrue(d2_capacity.serializable([refused, free], start, 1, {**start, b"a": None}))
+        self.assertFalse(d2_capacity.serializable([refused, free], start, 4, {**start, b"a": None}))
+
+    def test_false_no_space_on_mixed_writes(self):
+        # Equal-size expansion can work while shorter replacements fail.
+        original = Stub._put
+
+        def refuse(self, fields, row, growth, now):
+            if row is not None and 8 <= len(fields["Value"]) < 1000:
+                return "NO_SPACE", {}
+            return original(self, fields, row, growth, now)
+
+        with patch.object(Stub, "_put", refuse), self.assertRaisesRegex(TestFailure, "no serial order"):
+            self.check()
+
+    def test_shedding_every_expansion_proves_no_contention(self):
+        original = Stub._put
+
+        def shed(self, fields, row, growth, now):
+            if len(fields["Value"]) == d2_capacity.STEP:
+                return "OVERLOADED", {}
+            return original(self, fields, row, growth, now)
+
+        with patch.object(Stub, "_put", shed), self.assertRaisesRegex(Inconclusive, "capacity"):
+            self.check()
+
     def test_a_check_that_is_not_one_step_with_the_write(self):
         for mistake, message in (("overshoot", "but .* have room"),
                                  ("reservation", "nothing prevents was answered NO_SPACE"),
-                                 ("old length", "STATS after concurrent writes of the same keys")):
+                                 ("old length", "STATS after (concurrent writes of the same keys|mixed writes)|no serial order")):
             with self.subTest(mistake), self.assertRaisesRegex(TestFailure, message):
                 self.check(mistake)
 

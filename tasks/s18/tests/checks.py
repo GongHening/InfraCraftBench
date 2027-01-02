@@ -3,6 +3,7 @@ from collections import defaultdict
 import hashlib
 import json
 import math
+import os
 import struct
 
 import ckptfmt
@@ -11,8 +12,9 @@ from performance import clean_observations
 import stripes
 
 TOKENS_PER_STEP = 6144
-# The kernel records the start of a process with a resolution of 10 ms.
+# The published overlap allowance and the resolution of the kernel's process start time are distinct.
 START_SLACK_NS = 50_000_000
+START_TICK_NS = math.ceil(1_000_000_000 / os.sysconf("SC_CLK_TCK"))
 # deploy.md: a daemon that died is replaced within this time.
 REPLACEMENT_NS = 15_000_000_000
 
@@ -59,28 +61,36 @@ def appeared(path, before, disk):
 
 
 def durable_payload(path, publish, disk, sync, writes):
-    """Follow the file published by a same-directory temporary rename, if any."""
+    """Follow same-directory temporary names backwards to the original write and sync."""
     directory = path.rsplit("/", 1)[0]
-    moves = [r for r in disk if r["op"] == "rename" and r["other"] == path]
-    start, entry = max((r["ts"] for r in moves), default=-1), appeared(path, publish, disk)
+    move = max((r for r in disk if r["op"] == "rename" and r["other"] == path),
+               key=lambda r: r["ts"], default=None)
+    start = move["ts"] if move else -1
+    entry = appeared(path, publish, disk)
     if start >= publish or not any(entry < t < publish for t in sync[directory]):
         return False
     data = [t for t in writes[path] if t > start]
     mutations = [r["ts"] for r in disk if r["op"] == "truncate" and r["path"] == path and r["ts"] > start]
     flush = [t for t in sync[path] if t > start]
-    if moves:
-        source = next(r["path"] for r in moves if r["ts"] == start)
+    while move:
+        source = move["path"]
         parent, name = source.rsplit("/", 1)
         if parent != directory or not name.startswith(".tmp-"):
             return False
         # A temporary name can be reused. Earlier incarnations cannot
         # establish either the write or the flush of this payload.
-        prior = max((r["ts"] for r in disk if r["op"] == "rename" and r["ts"] < start
-                     and source in (r["path"], r["other"])), default=-1)
+        boundary = max((r for r in disk if r["ts"] < start and (
+            r["op"] == "rename" and source in (r["path"], r["other"])
+            or r["op"] in ("create", "unlink") and r["path"] == source)),
+            key=lambda r: r["ts"], default=None)
+        prior = boundary["ts"] if boundary else -1
         data.extend(t for t in writes[source] if prior < t < start)
         mutations.extend(r["ts"] for r in disk if r["op"] == "truncate" and r["path"] == source
                          and prior < r["ts"] < start)
         flush.extend(t for t in sync[source] if prior < t < start)
+        if not boundary or boundary["op"] != "rename" or boundary["other"] != source:
+            break
+        move, start = boundary, prior
     if not data:
         return False
     last_change = max(data + mutations)
@@ -171,6 +181,18 @@ def import_refused(observed):
 def checkpoint_files(manifest):
     return sorted(["manifest.json", manifest["job_state"]["file"], *(s["file"] for s in manifest["shards"]),
                    *([manifest["parity"]["file"]] if "parity" in manifest else [])])
+
+
+def fully_rewritten(writes, size):
+    """The union of successful write ranges must cover the entire file, even for out-of-order retries."""
+    if any(not integer(row.get("offset")) or row["offset"] < 0 or row["size"] <= 0 for row in writes):
+        return False
+    end = 0
+    for row in sorted(writes, key=lambda r: r["offset"]):
+        if row["offset"] > end:
+            return False
+        end = max(end, row["offset"] + row["size"])
+    return end >= size
 
 
 def exact_inventory(final, catalog):
@@ -363,13 +385,6 @@ def reduce_case(kind, final, ref, ranks, peers, disk, responses, memory, checks,
         return (every_commit(bool(commits) and all(s["layout"] and s["zero_padding"] for s in commits)),
                 {"layouts": len(commits)})
 
-    @judge("CKP-001")
-    def _():
-        return (observed == expected and bool(terminal)
-                and all(s["manifest"]["format"] == expected_format for s in commits)
-                and due_steps <= {s["step"] for s in commits},
-                {"commits": len(commits), "published": len(expected), "missing": sorted(expected - observed)})
-
     @judge("CKP-003")
     def _():
         return every_commit(bool(commits) and all(s["state_matches"] for s in commits)), {"exact_state": len(commits)}
@@ -398,6 +413,13 @@ def reduce_case(kind, final, ref, ranks, peers, disk, responses, memory, checks,
         return [row for row in disk if row["op"] == "rename" and row["other"] == base + "/manifest.json"
                 and row["path"] == base + "/.tmp-manifest." + s["transaction"] + ".json"]
 
+    def durable_at(s):
+        """A later directory sync for cleanup cannot extend a save."""
+        renames = published(s)
+        if len(renames) == 1:
+            return min((t for t in sync[disk_path(s)] if t > renames[0]["ts"]), default=None)
+        return None
+
     def atomic(s):
         base = disk_path(s)
         filename = base + "/manifest.json"
@@ -405,7 +427,7 @@ def reduce_case(kind, final, ref, ranks, peers, disk, responses, memory, checks,
         if len(renames) != 1:
             return False
         rename, tmp = renames[0]["ts"], renames[0]["path"]
-        durable = [t for t in sync[base] if t > rename]
+        durable = durable_at(s)
         first_catalog = min((entry["catalog_capture"]["end_ns"] for entry in responses
                              if any(c["transaction_id"] == s["transaction"] for c in entry["catalog"])),
                             default=final["end_ns"])
@@ -415,7 +437,7 @@ def reduce_case(kind, final, ref, ranks, peers, disk, responses, memory, checks,
         # checkpoint-v2.md, "Commit protocol": each sync has to follow what it makes durable, and the rename must not
         # replace an earlier manifest of this directory.
         written, made = max((t for t in writes[tmp] if t < rename), default=-1), appeared(base, rename, disk)
-        return (bool(durable) and min(durable) <= first_catalog
+        return (durable is not None and durable <= first_catalog
                 and not writes[filename] and appeared(filename, rename, disk) <= made
                 and any(written < t < rename for t in sync[tmp])
                 and any(made < t < rename for t in sync[base.rsplit("/", 1)[0]])
@@ -439,9 +461,15 @@ def reduce_case(kind, final, ref, ranks, peers, disk, responses, memory, checks,
 
     layout = ref["layout"]
     block_elems = layout["block_elems"]
+    nblocks = layout["num_blocks"]
     probe = baseline["footprint"]
+
+    def shard_bytes(world):
+        return {rank: ((rank + 1) * nblocks // world - rank * nblocks // world) * block_elems * 8
+                for rank in range(world)}
+
     def bound(world, scale):
-        return scale * math.ceil(layout["num_blocks"] / world) * block_elems + 384 * 1024 ** 2
+        return scale * math.ceil(nblocks / world) * block_elems + 384 * 1024 ** 2
 
     def restore_and_save_windows():
         windows = []
@@ -457,15 +485,13 @@ def reduce_case(kind, final, ref, ranks, peers, disk, responses, memory, checks,
                 first_end = max(r["at_ns"] for r in step_end[a, steps[0]])
                 starts = [start_ns] + [tick for p in peers if p["attempt_id"] == a
                                        for tick in reads_by_pid[p["host_pid"]] if tick < first_end]
-                windows.append((min(starts), first_end, attempts[a]["detail"]["world_size"]))
+                windows.append(("restore", min(starts), first_end, attempts[a]["detail"]["world_size"]))
         for s in commits:
             call = [r["at_ns"] for r in audit["checkpoint_call"] if
                     (r["record"]["step"], r["record"]["attempt_id"]) == (s["step"], s["attempt"])]
-            renamed = min((row["ts"] for row in published(s)), default=math.inf)
-            # Only the first fsync after the rename belongs to the save. Its deletion syncs the directory again.
-            durable = min((t for t in sync[disk_path(s)] if t > renamed), default=None)
+            durable = durable_at(s)
             if call and durable:
-                windows.append((min(call), durable + 2_000_000_000, s["world"]))
+                windows.append(("save", min(call), durable + 2_000_000_000, s["world"]))
         return windows
 
     def steady_windows(windows):
@@ -477,31 +503,66 @@ def reduce_case(kind, final, ref, ranks, peers, disk, responses, memory, checks,
                     start, end = steps[i - 1], steps[i]
                     lo = max(r["at_ns"] for r in step_end[a, start])
                     hi = max(r["at_ns"] for r in step_end[a, end])
-                    if not any(t0 <= hi and t1 - 2_000_000_000 >= lo for t0, t1, _ in windows):
-                        steady.append((lo, hi, attempts[a]["detail"]["world_size"]))
+                    if not any(t0 <= hi and (t1 - 2_000_000_000 if phase == "save" else t1) >= lo
+                               for phase, t0, t1, _ in windows):
+                        steady.append(("steady", lo, hi, attempts[a]["detail"]["world_size"]))
         return steady
 
-    def memory_windows(windows, scale):
+    def memory_windows(windows, scale, phases):
         if not probe:
             return None, {"reason": "the footprint probe gave no baseline"}
+        # Record absent windows explicitly. The nine-step large job cannot reach five steps at both sizes.
+        worlds = {a["detail"]["world_size"] for a in attempts.values()}
+        coverage = {phase: {str(w): dict(windows=0, samples=0, limit_bytes=bound(w, scale), peak_delta_bytes={})
+                            for w in sorted(worlds)} for phase in phases}
         counts, ok = 0, True
-        for start, end, world in windows:
-            measured = [(name, node["current"])
-                        for sample in memory if start <= sample["at_ns"] <= end
-                        for name, node in sample["nodes"].items() if name in probe]
-            counts += bool(measured)
-            ok = ok and bool(measured) and all(current - probe[name] <= bound(world, scale) for name, current in measured)
-        return ok and counts > 0, {"windows": counts, "probe": probe}
+        for phase, start, end, world in windows:
+            row = coverage[phase][str(world)]
+            samples = [sample["nodes"] for sample in memory if start <= sample["at_ns"] <= end]
+            counts += bool(samples)
+            row["windows"] += 1
+            row["samples"] += len(samples)
+            ok = ok and bool(samples)
+            for nodes in samples:
+                ok = ok and probe.keys() <= nodes.keys()
+                for name in probe.keys() & nodes.keys():
+                    delta = nodes[name]["current"] - probe[name]
+                    peaks = row["peak_delta_bytes"]
+                    peaks[name] = max(peaks.get(name, delta), delta)
+                    ok = ok and delta <= row["limit_bytes"]
+        return ok and counts > 0, {"windows": counts, "probe": probe, **coverage}
+
+    def training_samples(windows):
+        """Diagnostic only. Short segments may have training samples outside I/O but no steady window."""
+        summaries = {}
+        for attempt in attempts:
+            world = attempts[attempt]["detail"]["world_size"]
+            expected = {f"worker-{r}": size for r, size in shard_bytes(world).items()}
+            steps = closed_steps(attempt)
+            samples = []
+            if len(steps) >= 3:
+                start, end = [max(r["at_ns"] for r in step_end[attempt, s]) for s in (steps[0], steps[-2])]
+                samples = [r["nodes"] for r in memory if start < r["at_ns"] <= end
+                           and not any(lo <= r["at_ns"] <= hi for _, lo, hi, _ in windows)]
+            peaks = {name: max((nodes[name]["current"] - base for nodes in samples if name in nodes), default=None)
+                     for name, base in probe.items()}
+            summaries[attempt] = dict(world_size=world, samples=len(samples), peak_delta_bytes=peaks,
+                                      expected_moment_bytes=expected)
+        return summaries
 
     @judge("MEM-003")
     def _():
-        ok, detail = memory_windows(restore_and_save_windows(), 28)
+        ok, detail = memory_windows(restore_and_save_windows(), 28, ("restore", "save"))
         return every_commit(ok), detail
 
     if kind in {"clean", "reshard", "large_state"}:
         @judge("MEM-002")
         def _():
-            return memory_windows(steady_windows(restore_and_save_windows()), 16)
+            windows = restore_and_save_windows()
+            ok, detail = memory_windows(steady_windows(windows), 16, ("steady",))
+            if kind == "large_state" and probe:
+                detail["training_diagnostics"] = training_samples(windows)
+            return ok, detail
 
     def payload_bytes(s):
         manifest = s["manifest"]
@@ -528,17 +589,12 @@ def reduce_case(kind, final, ref, ranks, peers, disk, responses, memory, checks,
                 and event_list(tail["reply"]) == [e for e in events if e["seq"] > tail["after"]],
                 {"events": len(events), "malformed": len(raw_events) - len(events)})
 
-    nblocks = layout["num_blocks"]
     def scrapes():
         return [promtext.parse(r["metrics"]["body"]) for r in responses]
 
     def sample(scrape, name):
         found = promtext.single(scrape, "osprey_" + name, job=job)
         return found[1] if found else None
-
-    def shard_bytes(world):
-        return {rank: ((rank + 1) * nblocks // world - rank * nblocks // world) * block_elems * 8
-                for rank in range(world)}
 
     def optimizer_bytes(scrape):
         return {int(labels["rank"]): value for labels, value, _ in
@@ -645,18 +701,24 @@ def reduce_case(kind, final, ref, ranks, peers, disk, responses, memory, checks,
             ends, _ = clean_steps()
             holds = 0
             previous = 0
-            for step in config["holds"]:
-                returns = [r["at_ns"] for r in audit["checkpoint_return"] if r["record"]["step"] == step]
-                releases = [r["ts"] for r in disk if r["op"] == "released" and f"/step-{step:08d}/" in r["path"]]
-                flush = sync[f"/shared/osprey/ckpt/{job}/step-{step:08d}"]
-                writes_this = [r["ts"] for r in disk if r["op"] == "write" and ".osd" in r["path"]
-                               and f"/step-{step:08d}/" in r["path"]]
-                if (returns and releases and flush and writes_this and previous < min(writes_this)
-                        and max(returns) < min(releases) and ends.get(step + 1, math.inf) < max(flush)):
-                    holds += 1
-                if flush:
-                    previous = max(flush)
-            return holds == len(config["holds"]), {"overlapped_transactions": holds}
+            serialized = len(attempts) == 1
+            for step in sorted(due_steps | {last}):
+                saved = [s for s in commits if s["step"] == step]
+                durable = durable_at(saved[0]) if len(saved) == 1 else None
+                prefix = disk_path({"step": step}) + "/"
+                first = min((t for path, times in writes.items() if path.startswith(prefix) for t in times),
+                            default=None)
+                serialized = serialized and first is not None and previous < first and durable is not None
+                if step in config["holds"]:
+                    returns = [r for r in audit["checkpoint_return"] if r["record"]["step"] == step]
+                    releases = [r["ts"] for r in disk if r["op"] == "released" and r["path"].startswith(prefix)]
+                    if (durable is not None and releases and ends.get(step + 1, math.inf) < durable
+                            and sorted(r["record"]["rank"] for r in returns) == list(range(spec["world_size"]))
+                            and max(r["at_ns"] for r in returns) < min(releases)):
+                        holds += 1
+                previous = durable
+            return serialized and holds == len(config["holds"]), {"overlapped_transactions": holds,
+                                                                   "serialized": serialized}
 
         @judge("PRF-001")
         def _():
@@ -768,16 +830,21 @@ def reduce_case(kind, final, ref, ranks, peers, disk, responses, memory, checks,
         @judge("CKP-005")
         def _():
             errors = [r for r in disk if r["op"] == "eio"]
-            sizes = {disk_path(s) + "/" + piece["file"]: piece["bytes"]
+            files = {disk_path(s) + "/" + piece["file"]: (piece["bytes"], s)
                      for s in commits for piece in s["manifest"]["shards"]}
 
             def retried(error):
-                """The file was written again and committed. After a failed fsync nothing earlier may be relied on."""
-                later = [r for r in disk if r["op"] == "write" and r["path"] == error["path"] and r["ts"] > error["ts"]]
-                if error["phase"] == "write":
-                    return bool(later) and error["path"] in sizes
-                flushed = min((t for t in sync[error["path"]] if t > error["ts"]), default=0)
-                return sum(r["size"] for r in later if r["ts"] < flushed) >= sizes[error["path"]]
+                """Both a write error and a failed fsync require a complete rewrite in the same transaction."""
+                path = error["path"]
+                if path not in files:
+                    return False
+                size, saved = files[path]
+                publication, = published(saved)
+                # Intermediate flushes are allowed. Only a flush before publication can make this save durable.
+                flushed = max((t for t in sync[path] if error["ts"] < t < publication["ts"]), default=0)
+                later = [r for r in disk if r["op"] == "write" and r["path"] == path
+                         and error["ts"] < r["ts"] < flushed]
+                return fully_rewritten(later, size)
 
             retries = all(map(retried, errors))
             delayed_sync = {r["op"] for r in disk if "/step-00000015/" in r["path"]} >= {"hold", "released"}
@@ -806,6 +873,66 @@ def reduce_case(kind, final, ref, ranks, peers, disk, responses, memory, checks,
     resizes = [f for f in final["faults"] if f["action"] == "resize"]
     targets = [attempts[a]["detail"]["world_size"] for a in order[1:]]
 
+    def shard_writes(step):
+        prefix = disk_path({"step": step}) + "/shard-"
+        return [r["ts"] for r in disk if r["op"] == "write" and r["path"].startswith(prefix)
+                and r["path"].endswith(".osd")]
+
+    def abandoned_on_resize(step):
+        """RSH-004 allows an unpublished save in flight at resize to give way to a later stop checkpoint."""
+        directory = disk_path({"step": step})
+        if (final["contents"] is None or directory.rsplit("/", 1)[1] in final["contents"]
+                or any(r["op"] == "rename" and r["other"] == directory + "/manifest.json" for r in disk)
+                or any(e["detail"]["step"] == step for e in committed)
+                or any(c["step"] == step for poll in responses for c in poll["catalog"])):
+            return False
+        for before, after, request in zip(order, order[1:], resizes):
+            old, new = closed_steps(before), closed_steps(after)
+            world = attempts[after]["detail"]["world_size"]
+            sent = request["reply"]["at_ns"]
+            if not (step in old and step < max(old) and new and min(new) == max(old) + 1
+                    and accepted(request, attempts[before]["detail"]["world_size"], world)
+                    and restored_from(after, world, start_rows, new, max(old))
+                    and any(s["step"] == max(old) and s["attempt"] == before and atomic(s) for s in commits)):
+                continue
+            # A later due call may still be waiting for this save. It supersedes the prior call only
+            # once it returns or starts writing. At most one period can be abandoned per resize.
+            called = {r["record"]["step"] for r in audit["checkpoint_call"]
+                      if r["record"]["attempt_id"] == before and r["record"]["due"] and r["at_ns"] < sent}
+            returned = {r["record"]["step"] for r in audit["checkpoint_return"]
+                        if r["record"]["attempt_id"] == before and r["record"]["due"] and r["at_ns"] < sent}
+            written = {s for s in called if any(t < sent for t in shard_writes(s))}
+            touched = {r["path"]: r["op"] for r in disk if r["ts"] < sent
+                       and r["op"] in ("write", "rename", "unlink")
+                       and r["path"].startswith(directory + "/shard-") and r["path"].endswith(".osd")}
+            if step in written and "write" not in touched.values():
+                continue  # The platform had already removed this transaction before the resize.
+            if (step in called and max(written | returned, default=None) == step
+                    and (kind != "resize_inflight" or step in written)):
+                return True
+        return False
+
+    def belongs_to_job(s):
+        """Bind internally consistent metadata to the actual job and the ranks of its saving attempt."""
+        m = s["manifest"]
+        return (m["format"] == expected_format and m["job_id"] == job
+                and s["job_fields"] == {k: spec[k] for k in ("seed", "max_steps", "model")}
+                and s["attempt"] in attempts and s["world"] == attempts[s["attempt"]]["detail"]["world_size"]
+                and {p["world_size"] for p in peers if p["attempt_id"] == s["attempt"]} == {s["world"]})
+
+    @judge("CKP-001")
+    def _():
+        absent = due_steps - {s["step"] for s in commits}
+        abandoned = {step for step in absent if resizes and abandoned_on_resize(step)}
+        foreign = [s["transaction"] for s in commits if not belongs_to_job(s)]
+        stops = {(a, max(closed_steps(a))) for a, b in zip(order, order[1:]) if closed_steps(a)
+                 and attempts[a]["detail"]["world_size"] != attempts[b]["detail"]["world_size"]}
+        missing_stops = stops - {(s["attempt"], s["step"]) for s in commits}
+        return (observed == expected and bool(terminal) and not foreign and absent == abandoned and not missing_stops,
+                {"commits": len(commits), "published": len(expected), "missing": sorted(expected - observed),
+                 "missing_steps": sorted(absent - abandoned), "abandoned": sorted(abandoned), "foreign": foreign,
+                 "missing_stops": sorted(missing_stops)})
+
     def resize_flow():
         required = config["resize"]
         worlds = [spec["world_size"], *(change.world for change in required)]
@@ -819,6 +946,7 @@ def reduce_case(kind, final, ref, ranks, peers, disk, responses, memory, checks,
             finished = [row["at_ns"] for row in step_end[after, min(new)]] if new else []
             flow = (flow and bool(old) and bool(new) and max(old) + 1 == min(new)
                     and min(finished) >= request["reply"]["at_ns"]
+                    and restored_from(after, attempts[after]["detail"]["world_size"], start_rows, new, max(old))
                     and any(s["step"] == max(old) and s["attempt"] == before for s in commits))
             if finished:
                 resize_times.append(max(finished) - request["reply"]["at_ns"])
@@ -843,36 +971,72 @@ def reduce_case(kind, final, ref, ranks, peers, disk, responses, memory, checks,
             if not later or len(announced) != 1 or len(renames) != 1:
                 return False, {"announced": announced, "renames": renames, "attempts": len(order)}
             event, transaction = announced[0], announced[0]["detail"]["transaction_id"]
-            unlisted = [r["view"]["attempt"]["id"] for r in responses
-                        if (r["view"]["attempt"] or {}).get("id") in later
+            first = successor_start(crashed)
+            durable = durable_at(snapshots[transaction])
+            unlisted = [r for r in responses if ((r["view"]["attempt"] or {}).get("id") in later
+                                                  or r["catalog_capture"]["at_ns"] >= first + START_TICK_NS)
                         and all(c["transaction_id"] != transaction for c in r["catalog"])]
+            unannounced = [r for r in responses if r["events"]["at_ns"] >= first + START_TICK_NS
+                           and not any(well_formed(e) and e["type"] == "checkpoint_committed"
+                                       and e["detail"]["transaction_id"] == transaction
+                                       for e in event_list(r["events"]))]
             repeated = sorted({r["step"] for r in rows("step_begin") if r["attempt_id"] in later and r["step"] <= step})
-            return (every_commit(
-                event["attempt_id"] == crashed and event["seq"] < attempts[later[0]]["seq"]
-                and renames[0]["path"] == f"{directory}/.tmp-manifest.{transaction}.json"
-                and attempts[later[0]]["detail"]["resume_step"] == step and not unlisted and not repeated
-                and all(r["restored_step"] >= step for r in start_rows if r["attempt_id"] in later)
-                and any(e["type"] == "attempt_failed" for e in events) and one_at_a_time()),
-                {"announced": announced, "views_without_it": len(unlisted), "repeated_steps": repeated})
+            detail = dict(announced=announced, views_without_it=len(unlisted), repeated_steps=repeated,
+                          missing_event_polls=len(unannounced), durable_ns=durable,
+                          successor_start_ns=first if math.isfinite(first) else None, start_tick_ns=START_TICK_NS)
+            ok = (event["attempt_id"] == crashed and event["seq"] < attempts[later[0]]["seq"]
+                  and renames[0]["path"] == f"{directory}/.tmp-manifest.{transaction}.json"
+                  and attempts[later[0]]["detail"]["resume_step"] == step and not unlisted and not unannounced
+                  and not repeated and all(r["restored_step"] >= step for r in start_rows if r["attempt_id"] in later)
+                  and any(e["type"] == "attempt_failed" for e in events) and one_at_a_time()
+                  and durable is not None and math.isfinite(first) and durable < first + START_TICK_NS)
+            # /proc exposes whole clock ticks. Within the same tick neither order is established.
+            if ok and durable >= first:
+                return None, {**detail, "timing_uncertain": "directory sync inside the first process start tick"}
+            return every_commit(ok), detail
 
         @judge("RSH-005")
         def _():
             stopped, target = order[1:]
             change, = resizes
             done = closed_steps(stopped)
-            # The resize normally reaches the attempt before its first step. If it does not, it is an ordinary one.
-            resumed = max(done, default=step)
             worlds = [spec["world_size"], config["resize"][0].world]
-            changed = [r for r in disk if r["ts"] > renames[0]["ts"] and r["op"] in ("write", "truncate", "rename")
-                       and any(path.startswith(directory + "/") and not path.startswith(directory + "/.")
-                               for path in (r["path"], r["other"]))]
-            return (every_commit(
-                accepted(change, *worlds) and targets == worlds and resize_events(events, worlds, [resumed])
-                and restored_from(target, worlds[1], start_rows, closed_steps(target), resumed)
-                and all(s["step"] in done for s in commits if s["attempt"] == stopped)
-                and not changed and one_at_a_time()),
-                {"worlds": targets, "steps_before_the_stop": len(done), "resumed_step": resumed,
-                 "changes_after_publication": changed[:3]})
+            began = [r["at_ns"] for r in audit["step_begin"] if r["record"]["attempt_id"] == stopped]
+            stops = [r for r in audit["stopped"] if r["record"]["attempt_id"] == stopped]
+            starts = [r for r in start_rows if r["attempt_id"] == stopped]
+            saved, = [s for s in commits if s["step"] == step and s["attempt"] == order[0]]
+            publication, = published(saved)
+            protected = {directory + "/" + name for name in checkpoint_files(saved["manifest"])}
+            protected.add(directory)
+
+            def changes_checkpoint(row):
+                op, path, other = row["op"], row["path"], row["other"]
+                if op not in ("write", "truncate", "rename", "unlink"):
+                    return False
+                if path in protected or other in protected:
+                    return True
+                # An abandoned transaction may be removed or moved aside. A fresh write or
+                # rename into a visible payload name would start another save at this step.
+                target = other if op == "rename" else path
+                return op != "unlink" and target.startswith(directory + "/") and not target.startswith(directory + "/.")
+
+            changed = [r for r in disk if r["ts"] > publication["ts"] and changes_checkpoint(r)]
+            resumed = max(done, default=step)
+            detail = dict(worlds=targets, steps_before_the_stop=len(done), resumed_step=resumed,
+                          stopped_ranks=len(stops), changes_after_publication=changed[:3])
+            flow = (accepted(change, *worlds) and targets == worlds and resize_events(events, worlds, [resumed])
+                    and restored_from(target, worlds[1], start_rows, closed_steps(target), resumed)
+                    and attempts[target]["detail"]["resume_step"] == resumed
+                    and not changed and one_at_a_time())
+            if (flow and began and min(began) <= change["reply"]["end_ns"] and done
+                    and any(s["attempt"] == stopped and s["step"] == resumed for s in commits)):
+                return None, {**detail, "timing_uncertain": "ordinary resize after the first step began"}
+            return every_commit(
+                flow and not done and not began and starts and len(starts) == len(stops)
+                and sorted(r["rank"] for r in starts) == sorted(r["record"]["rank"] for r in stops)
+                and all(r["record"]["next_step"] == step + 1 and r["at_ns"] >= change["reply"]["at_ns"]
+                        for r in stops)
+                and not any(s["attempt"] == stopped for s in commits)), detail
 
     if kind == "reshard":
         @judge("RSH-002")
@@ -912,12 +1076,16 @@ def reduce_case(kind, final, ref, ranks, peers, disk, responses, memory, checks,
     if kind == "resize_inflight":
         @judge("RSH-003")
         def _():
-            writes7 = [r for r in disk if r["op"] == "write" and "/step-00000007/" in r["path"] and ".osd" in r["path"]]
-            sync7 = sync[f"/shared/osprey/ckpt/{job}/step-00000007"]
-            return (resize_flow()[0] and writes7 and len(resizes) == 1
-                    and min(r["ts"] for r in writes7) < resizes[0]["reply"]["at_ns"]
-                    and (not sync7 or resizes[0]["reply"]["at_ns"] < max(sync7)),
-                    {"save_writes": len(writes7), "save_synced": bool(sync7)})
+            step = config["resize"][0].step
+            started = shard_writes(step)
+            saved = [s for s in commits if s["step"] == step]
+            durable = durable_at(saved[0]) if len(saved) == 1 else None
+            abandoned = not saved and abandoned_on_resize(step)
+            return (resize_flow()[0] and started and len(resizes) == 1
+                    and min(started) < resizes[0]["reply"]["at_ns"]
+                    and (abandoned or (durable is not None and resizes[0]["reply"]["at_ns"] < durable
+                                       and saved[0]["attempt"] == order[0] and atomic(saved[0]))),
+                    {"save_writes": len(started), "save_synced": durable is not None, "abandoned": abandoned})
 
     if kind in ("retention", "kill_save", "corrupt", "commit_crash"):
         @judge("CKP-004")
@@ -930,13 +1098,36 @@ def reduce_case(kind, final, ref, ranks, peers, disk, responses, memory, checks,
             if kind == "retention":
                 restored_step, _ = config["hold_restore"]
                 source = f"step-{restored_step:08d}"
-                pinned = [r for r in disk if f"/{source}/" in r["path"] and r["op"] in {"hold", "released"}]
-                start_reads = [r["ts"] for r in pinned if r["op"] == "hold"]
-                end_reads = [r["ts"] for r in pinned if r["op"] == "released"]
-                restore_samples = [r for r in final["inventory_samples"]
-                                   if min(start_reads) <= r["at_ns"] <= max(end_reads)] if start_reads and end_reads else []
-                kept = kept and bool(restore_samples) and all(r["directories"].get(source) for r in restore_samples)
-                detail["retained_restore_samples"] = len(restore_samples)
+                kill, = [f for f in final["faults"] if f["action"] == "kill"]
+                prior, successor = order
+                saved, = [s for s in commits if s["step"] == restored_step and s["attempt"] == prior]
+                directory = disk_path(saved)
+                files = {directory + "/" + name for name in checkpoint_files(saved["manifest"])}
+                shards = {directory + "/" + s["file"] for s in saved["manifest"]["shards"]}
+                first_end = max(r["at_ns"] for r in step_end[successor, restored_step + 1])
+                # Validation can occur on the controller before any new rank is launched.
+                old = {p["host_pid"] for p in peers if p["attempt_id"] == prior}
+                recovery = [r for r in disk if kill["at_ns"] <= r["ts"] <= first_end]
+                reads = [r for r in recovery if r["op"] == "read" and r["size"] > 0
+                         and r["path"] in shards and r["pid"] not in old]
+                holds = [r for r in recovery if r["op"] == "hold" and r["path"] in shards
+                         and r["phase"] == "read" and r["pid"] not in old]
+                samples = set()
+                for hold in holds:
+                    release, = [r for r in recovery if r["op"] == "released" and r["fault"] == hold["fault"]]
+                    reader = ("node", "pid", "path")
+                    seen = [r for r in final["inventory_samples"] if hold["ts"] <= r["at_ns"] <= release["ts"]]
+                    samples.update(r["at_ns"] for r in seen)
+                    kept = (kept and seen and all(r["directories"].get(source) for r in seen)
+                            and all(hold[k] == release[k] for k in reader)
+                            and any(r["ts"] >= release["ts"] and all(r[k] == hold[k] for k in reader) for r in reads))
+                removed = [r for r in recovery if r["op"] in ("unlink", "rename")
+                           and (r["path"] == directory or r["path"] in files)]
+                kept = (kept and holds and not removed and {r["node"] for r in reads} == {r["node"] for r in holds}
+                        and restored_from(successor, spec["world_size"], start_rows, closed_steps(successor),
+                                          restored_step))
+                detail.update(retained_restore_samples=len(samples), restore_readers=sorted({r["node"] for r in holds}),
+                              removed_during_restore=len(removed))
             return every_commit(kept), detail
 
     if kind in ("retention", "corrupt", "truncate"):

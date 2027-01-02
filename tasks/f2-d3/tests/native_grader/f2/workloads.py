@@ -9,6 +9,7 @@ import csv
 import datetime
 from decimal import Decimal, InvalidOperation
 import hashlib
+import itertools
 import json
 import math
 import os
@@ -21,6 +22,16 @@ import yaml
 
 from native_grader.context import InfraError, TestFailure
 from native_grader.f2.wire import ConnectionPool, error_response
+
+
+# Synthetic code for a trace that supplies request lengths and times only.
+CODE_SNIPPETS = (
+    'def {name}(rows):\n    # Ignore the header and limit the result size.\n    return rows[1:{n}]\n',
+    'func {name}(x int) int {{\n    // Round up to a whole page.\n    return (x + {n} - 1) / {n}\n}}\n',
+    'const {name} = (items) => {{\n  // Keep the most recent changes.\n  return items.slice(-{n});\n}};\n',
+    'bool {name}(int value) {{\n    // Check the upper bound before allocation.\n    return value < {n};\n}}\n',
+    'SELECT {name} FROM jobs\n-- List the oldest entries first.\nORDER BY created_at LIMIT {n};\n',
+)
 
 
 def trace_timestamp(value):
@@ -88,7 +99,8 @@ class Workloads:
             else:
                 m = max(5,int(row['ContextTokens']))
                 n = max(1,min(int(row['GeneratedTokens']),1024 if name=='CONV' else 4096))
-                messages = ctx.prompt(m,prefix=self.text(index) if m>=64 else '')
+                messages = (self.code_prompt(index, m) if name == 'CODE'
+                            else ctx.prompt(m, prefix=self.text(index) if m >= 64 else ''))
         elif name == 'LONGMIX':
             body,tenant,headers = self.sample('CONV',index,row)
             if rng.random() < ctx.cal.get('longmix_long_pct',5)/100:
@@ -216,6 +228,34 @@ class Workloads:
     def text(self,index):
         return f'{self.ctx.seed:x} {index:x} hello bonjour Welt мир 世界 日本 🌍 '
 
+    def code_prompt(self, index, tokens):
+        """Fill a user message with seeded code and cut its last snippet at the trace length."""
+        rng = random.Random(f'CODE:{self.ctx.seed}:{index}')
+        oracle = self.ctx.oracle.get(self.ctx.params['model']['id'])
+
+        def size(text):
+            return len(oracle.encode_chat([{'role': 'user', 'content': text}])) - 4
+
+        # Each snippet starts with a letter and ends in LF, a simtok pre-token boundary.
+        parts, remaining = [], tokens - 4
+        while remaining:
+            name = rng.choice(('batch', 'queue', 'window', 'limit', 'offset', 'count', 'size', 'buffer'))
+            snippet = rng.choice(CODE_SNIPPETS).format(name=name, n=rng.randint(2, 1024))
+            length = size(snippet)
+            if length > remaining:
+                lo, hi = 0, len(snippet)
+                while hi - lo > 1:
+                    mid = (lo + hi) // 2
+                    if size(snippet[:mid]) <= remaining:
+                        lo = mid
+                    else:
+                        hi = mid
+                parts.append(snippet[:lo])
+                break
+            parts.append(snippet)
+            remaining -= length
+        return self.ctx.prompt(tokens, prefix=''.join(parts))
+
     def trace(self,name):
         name = 'PREFIX' if name=='TRACE' else name
         filename = self.cards[name]['source']['file']
@@ -314,12 +354,15 @@ class Workloads:
                         at+=self.rng.expovariate(r)
             return sorted(schedule,key=lambda x:x[0])
         rows = None
-        if name in ('CONV','CODE','PREFIX','MULTI','LONGMIX') and not poisson:
+        if name in ('CONV','CODE','PREFIX','MULTI','LONGMIX') and (not poisson or name == 'CODE'):
             source = self.trace('CONV' if name=='LONGMIX' else name)
             if count>len(source):
                 raise InfraError(f'{name}: insufficient unique trace entries')
             start = self.rng.randrange(len(source)-count+1)
             rows = source[start:start+count]
+            if poisson:
+                offsets = list(itertools.accumulate(self.rng.expovariate(rate) for _ in rows))
+                return [(at, *self.sample(name, i, rows[i])) for i, at in enumerate(offsets)]
             times = []
             if name in ('PREFIX','MULTI'):
                 j = 0

@@ -64,14 +64,26 @@ func (s *Server) serveChat(w http.ResponseWriter, r *http.Request, c *call) stri
 	executed := false
 	defer func() { s.units.end(u, executed) }()
 
-	admission, err := s.pool.Admit(r.Context(), c.chat.req.Model, c.session)
+	// A new attempt of a stream that already began resumes its original admission.
+	// A session may have expired, changed or never existed.
+	var original string
+	if u.Serving != nil {
+		original = u.Serving.Release
+	}
+	admission, err := s.pool.Admit(r.Context(), c.chat.req.Model, c.session, original)
 	if errors.Is(err, route.ErrUnknownModel) {
+		if original != "" && c.chat.req.Model != original {
+			return newError(http.StatusConflict, "release_unavailable", "the original release is unavailable").send(w)
+		}
 		return newError(http.StatusNotFound, "model_not_found", "unknown model "+c.chat.req.Model).send(w)
 	}
 	if err != nil {
 		return "cancelled"
 	}
 	defer admission.End()
+	if u.Serving != nil && u.Serving.Adapter != nil {
+		admission.Adapter = *u.Serving.Adapter
+	}
 	job, refused := s.prepare(c, admission)
 	if refused != nil {
 		return refused.send(w)
@@ -192,11 +204,11 @@ func (s *Server) relay(w http.ResponseWriter, r *http.Request, c *call, admissio
 	usage := billing.Usage{Schema: "usage-event/2", EventID: fmt.Sprintf("%s/%d/%d", u.name, c.started.UnixNano(), attempt),
 		Tenant: c.tenant.ID, UnitKey: c.key, RequestID: c.tag, Attempt: attempt, Outcome: "interrupted",
 		Release: c.tuple.Release, Adapter: c.tuple.Adapter, Template: c.tuple.Template,
-		PromptTokens: stream.start.PromptTokens, AdmittedMS: c.started.UnixMilli()}
+		PromptTokens: stream.start.PromptTokens, AdmittedMS: u.Admitted.UnixMilli()}
 	streaming := c.chat.req.Stream
 	connected := true
 	if streaming {
-		if err := s.units.announce(u, admission.Binding()); err != nil {
+		if err := s.units.announce(u, c.tuple, admission.Binding()); err != nil {
 			log.Printf("unit %s: the start of the response is not stored: %v", u.name, err)
 			return newError(http.StatusInternalServerError, "internal", "the request could not be stored").send(w)
 		}

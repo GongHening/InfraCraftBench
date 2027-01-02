@@ -202,12 +202,12 @@ def hashes(directory, manifest):
     return {name: src.sha256(name) for name in names}
 
 
-def prepare_import(dump, init, directory, unusable):
+def prepare_import(dump, init, directory, unusable, import_state):
     """Write a repairable import to directory and one with a double erasure to unusable.
 
     New finite optimizer values and independent slot streams prevent a canonical-prefix replay.
     """
-    state = json.loads((dump / "state.json").read_text())
+    state = dict(import_state)
     seed, k, world = state["seed"], state["rows"], 4
     owned = L.ownership(L.layout(k).num_blocks, world)
     sections = {name: bytearray((dump / (name + ".f32")).read_bytes()) for name in L.SECTIONS}

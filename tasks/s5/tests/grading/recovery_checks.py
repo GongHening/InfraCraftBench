@@ -5,11 +5,14 @@ suspended with SIGSTOP and resumed with SIGCONT, killed with SIGKILL, and restar
 """
 from __future__ import annotations
 
+import os
+import stat
 import threading
 import time
 
 import client
-from common import CHUNK, Missing, RACK_OF, SEEDS, Violation, require, u64
+import codec
+from common import CHUNK, Missing, SEEDS, Violation, require, u64
 import local_checks as local
 from local_checks import MiB, WITNESS
 
@@ -578,26 +581,70 @@ def read_current(cluster, object_id, offset, length, down):
                 raise
 
 
+def restore_writes(dep, object_id, stripe, size):
+    """Find actual restore targets from published v2 replica headers, including unlisted work."""
+    targets = {}
+    for node in dep.endpoints["chunk"]:
+        for path in local.container_paths(dep.data_dir(node) / "tdc"):
+            try:
+                if not stat.S_ISREG(path.lstat().st_mode):
+                    continue
+                with path.open("rb") as stream:
+                    header = codec.parse_header(stream.read(codec.HEADER))
+                    if codec.header_problem(header, os.fstat(stream.fileno()).st_size):
+                        continue
+            except (FileNotFoundError, ValueError):
+                continue
+            if (header["object_id"] == int(object_id) and header["object_size"] == size and header["kind"] == 1
+                    and header["version"] == 2 and header["replica_cycle"] == int(stripe["generation"])):
+                targets[node] = header["chunk_index"]
+                break
+    return targets
+
+
+def interrupt_restore(ctx, object_id, stripe, data, leader, started):
+    """Keep three live racks and six readable fragments when interrupting three actual holders."""
+    dep = ctx.dep
+    offset = ctx.rng.randrange(0, len(data) - 65536)
+    require(read_current(ctx.cluster, object_id, offset, 65536, ()) == data[offset:offset + 65536],
+            "a read during the rollback returned wrong bytes")
+    while True:
+        targets = restore_writes(dep, object_id, stripe, len(data))
+        current = ctx.cluster.object_view(object_id, admin=True).json()
+        if current.get("state") != "REHYDRATING":
+            raise Missing("did not observe an active rollback before interrupting replica writes")
+        require(time.monotonic() - started < 180, "the rollback did not complete within 180 s")
+        if len(targets) >= 3:
+            break
+        time.sleep(.01)
+    failed = sorted(ctx.rng.sample(sorted(targets), 3))
+    dep.kill(*failed, pause=0)
+    current = ctx.cluster.object_view(object_id, admin=True).json()
+    if current.get("state") != "REHYDRATING":
+        raise Missing("the rollback was no longer active when the primary was to fail")
+    dep.kill(dep.meta_id(leader))
+    return {node: targets[node] for node in failed}
+
+
 def rollback_failed_targets(ctx):
     dep = ctx.dep
     view, data = local.ec_object(ctx, "object", 6 * CHUNK)
     object_id = view["object_id"]
     stripe = local.check_stripe_layout(view)[0]
-    rack = ctx.rng.choice(sorted(set(RACK_OF.values())))
-    failed = sorted(f["node"] for f in stripe["fragments"] if RACK_OF[f["node"]] == rack)
+    local.wait_no_containers(dep, int(object_id), "r", 60)
     leader = ctx.cluster.primary()
     standby = other_member(dep, leader)
     epoch = local.wait_in_sync(dep, leader)
 
-    # Nobody has noticed the failure yet, so the rollback begins with restore targets on failed nodes.
-    dep.kill(*failed)
+    accepted = ctx.cluster.rollback(object_id).json()
     started = time.monotonic()
-    ctx.cluster.rollback(object_id)
-    time.sleep(1)
-    dep.kill(dep.meta_id(leader))
+    require(accepted.get("state") == "REHYDRATING" and accepted.get("object_id") == str(object_id),
+            "rollback of a reclaimed object must acknowledge REHYDRATING for that object")
+    written = interrupt_restore(ctx, object_id, stripe, data, leader, started)
+    failed = sorted(written)
     new_epoch(dep, standby, epoch)
     here = client_of(dep, standby)
-    reads = 0
+    reads = 1
     while (final := here.object_view(object_id, admin=True).json()).get("state") != "REPLICATED":
         require(final.get("state") == "REHYDRATING", f"the accepted rollback led to {final.get('state')}")
         require(time.monotonic() - started < 180, "the rollback did not complete within 180 s")
@@ -607,6 +654,7 @@ def rollback_failed_targets(ctx):
         reads += 1
         time.sleep(1)
     elapsed = time.monotonic() - started
+    require(elapsed <= 180, "the rollback did not complete within 180 s")
     local.check_replica_placement(final)
     listed = {replica["node"] for chunk in final["chunks"] for replica in chunk["replicas"]}
     require(not listed & set(failed), f"replicas are listed on failed nodes: {sorted(listed & set(failed))}")
@@ -615,7 +663,8 @@ def rollback_failed_targets(ctx):
     local.verify_replicas_on_disk(dep, final, data)
     for node in (*failed, dep.meta_id(leader)):
         dep.restart(node)
-    return {"failed": failed, "seconds": elapsed, "reads": reads, "cleanup_s": drain(dep, here, CLEANUP_S)}
+    return {"failed": failed, "written_chunks": written, "replica_cycle": final["replica_cycle"],
+            "seconds": elapsed, "reads": reads, "cleanup_s": drain(dep, here, CLEANUP_S)}
 
 
 CHECKS = {"S5-MDS-004": successive_takeovers, "S5-MDS-005": unconfirmed_changes, "S5-SPC-003": stray_containers,

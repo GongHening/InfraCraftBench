@@ -449,10 +449,9 @@ def objectives(ctx):
     rate, allowance, count = ctx.cal[rate], ctx.cal[allowance], ctx.cal["slo_requests"]
     poisson = key == "SLO-002"
     scale = clock_scale(ctx)
-    schedule = Workloads(ctx).schedule(name, rate, 0, (600 if poisson else count) / rate, poisson=poisson)[:count]
+    schedule = Workloads(ctx).schedule(name, rate, 0, count / rate, poisson=poisson)[:count]
     if len(schedule) < count:
         raise InfraError(f"only {len(schedule)} arrivals in the plan")
-    origin = schedule[0][0]
     start = time.monotonic_ns()
 
     def send(offset, body, tenant, headers):
@@ -463,7 +462,7 @@ def objectives(ctx):
     jobs = []
     with ThreadPoolExecutor(max_workers=24) as pool:
         for at, body, tenant, headers in schedule:
-            offset = (at - origin) * scale     # one factor for all gaps keeps the order and the shape of the bursts
+            offset = at * scale     # Poisson arrivals include the first inter-arrival time.
             time.sleep(max(0, start / 1e9 + offset - time.monotonic()))
             body = {**body, "max_tokens": min(body["max_tokens"], ctx.cal["slo_max_tokens"])}
             jobs.append(pool.submit(send, offset, body, tenant, headers))
@@ -474,7 +473,7 @@ def objectives(ctx):
               "a response took more than 60 s of wall time")
     if key == "SLO-001":
         event_lag(ctx, records)
-    ctx.note("compressed_arrivals", {"trace": name, "poisson": poisson, "duration": (schedule[-1][0] - origin) * scale,
+    ctx.note("compressed_arrivals", {"trace": name, "poisson": poisson, "duration": schedule[-1][0] * scale,
                                      "clock_scale": scale, "rate": rate, "max_workers": 24,
                                      "max_completion_tokens": ctx.cal["slo_max_tokens"], "requests": len(records)})
     # The budgets are device time. The measured latencies are wall time.
@@ -525,11 +524,23 @@ def sustained(ctx):
                      allow_errors=(503,), phases=phases, response_wait=ctx.cal["over_complete_ms"] / 1000)
     ctx.empty(idle=1, flush=False)
     judge_admission(ctx, records)
-    end = records[0].scheduled_ns + phases[0][1] * SECOND     # the first request is scheduled at the start of the run
-    statuses = [[r.status for r in records if (r.scheduled_ns < end) == overload] for overload in (True, False)]
+    start = records[0].scheduled_ns     # the first request is scheduled at the start of the run
+    end = start + phases[0][1] * SECOND
+    stop = end + phases[1][1] * SECOND
+    intervals = ((start, end), (end, stop))
+    statuses = [[r.status for r in records if lo <= r.body_sent_ns < hi] for lo, hi in intervals]
     served = [phase.count(200) for phase in statuses]
     goodput = served[0] / phases[0][1]
     ctx.note("overload_goodput", {"requests_per_s": goodput, "requests": list(map(len, statuses)), "served": served})
+    # PRE-002 counts eventual successes by send time. Report completion and drain separately.
+    last = max(r.ended_ns for r in records)
+    ctx.note("overload_progress", {
+        "completed": [sum(lo <= r.ended_ns < hi and r.status == 200 for r in records) for lo, hi in intervals],
+        "outstanding": [sum(r.body_sent_ns < hi <= r.ended_ns for r in records) for _, hi in intervals],
+        "sent_after_phases": sum(r.body_sent_ns >= stop for r in records),
+        "last_response_ns": last,
+        "drain_ms": max(0, last - stop) / 1e6,
+    })
     ctx.check(goodput >= ctx.cal["over_goodput"], f"{goodput:.2f} requests per second of the overload phase succeeded")
     ctx.check(served[1], "no request of the second phase succeeded")
 

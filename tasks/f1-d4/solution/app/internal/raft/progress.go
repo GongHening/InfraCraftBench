@@ -12,21 +12,21 @@ const (
 
 // progress is the leader's view of one other node.
 type progress struct {
-	voter       bool
-	match       uint64 // durable on the node and matching the leader's log
-	next        uint64 // next entry to send
-	state       progressState
-	probeSent   bool     // probe: a MsgApp is outstanding (cleared by a reply or a heartbeat reply)
-	fetching    bool     // a Fetch is outstanding (entries come from the durable log)
-	fetchAge    int      // ticks since the Fetch was requested
-	fetchLo     uint64   // the first entry of the outstanding Fetch
-	inflight    []uint64 // replicate: last index of each MsgApp in flight
-	snapIndex   uint64   // snapshot: index of the snapshot being sent
-	heard       uint64   // the leader's tick when it last heard from the node
-	full        bool     // the node reported that it cannot persist new entries
-	readRound   uint64   // highest ReadIndex round it acknowledged
-	leaving     int      // ticks left to keep a removed member informed (non-voters only)
-	thinksVoter bool     // a non-voter that still believes it is a voter
+	voter        bool
+	match        uint64 // durable on the node and matching the leader's log
+	next         uint64 // next entry to send
+	state        progressState
+	probeSent    bool     // probe: a MsgApp is outstanding (cleared by a reply or a heartbeat reply)
+	fetching     bool     // a Fetch is outstanding (entries come from the durable log)
+	fetchAge     int      // ticks since the Fetch was requested
+	fetchLo      uint64   // the first entry of the outstanding Fetch
+	inflight     []uint64 // replicate: last index of each MsgApp in flight
+	snapIndex    uint64   // snapshot: index of the snapshot being sent
+	heard        uint64   // the leader's tick when it last heard from the node
+	full         bool     // the node reported that it cannot persist new entries
+	readRound    uint64   // highest ReadIndex round it acknowledged
+	thinksVoter  bool     // a non-voter that still believes it is a voter
+	retireCommit uint64   // last commit to advertise when a voter becomes a spare
 }
 
 func (p *progress) paused(maxInflight int) bool {

@@ -44,12 +44,14 @@ type Window struct {
 	used   int
 }
 type Server struct {
-	cfg      Config
-	data     string // directory of the unit files and the outbox
-	http     *http.Client
-	requests atomic.Uint64
-	progress sync.Map      // receipt capability of a running dispatch -> number of tokens received
-	due      chan struct{} // wakes the delivery of the outbox
+	cfg        Config
+	data       string // directory of the unit files and the outbox
+	http       *http.Client
+	requests   atomic.Uint64
+	progress   sync.Map         // receipt capability of a running dispatch -> number of tokens received
+	due        chan struct{}    // wakes the delivery of the outbox
+	legacy     map[string]int64 // first admissions of legacy units, immutable after startup
+	renewAfter time.Time        // a previous gateway's leases must expire before this process renews them
 
 	mu       sync.Mutex // guards the maps and the states of the replicas
 	quota    map[string]Window
@@ -88,9 +90,13 @@ func (s *Server) authenticate(r *http.Request) (Tenant, bool) {
 
 // quotaOK admits a new unit if the tenant has quota left in the current minute.
 func (s *Server) quotaOK(t Tenant) bool {
+	return s.quotaAt(t, time.Now())
+}
+
+func (s *Server) quotaAt(t Tenant, admitted time.Time) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	now := time.Now().Unix() / 60
+	now := admitted.Unix() / 60
 	v := s.quota[t.ID]
 	if v.minute != now {
 		v = Window{minute: now}
@@ -115,12 +121,13 @@ func (s *Server) returnQuota(t Tenant, admitted time.Time) {
 
 func newServer(cfg Config, data string) (*Server, error) {
 	s := &Server{
-		cfg:   cfg,
-		data:  data,
-		http:  &http.Client{Transport: &http.Transport{MaxIdleConnsPerHost: 128}},
-		due:   make(chan struct{}, 1),
-		quota: make(map[string]Window),
-		units: make(map[string]*unitLock),
+		cfg:    cfg,
+		data:   data,
+		http:   &http.Client{Transport: &http.Transport{MaxIdleConnsPerHost: 128}},
+		due:    make(chan struct{}, 1),
+		quota:  make(map[string]Window),
+		legacy: make(map[string]int64),
+		units:  make(map[string]*unitLock),
 	}
 	for _, name := range []string{"streams", "outbox"} {
 		directory := filepath.Join(data, name)
@@ -132,6 +139,9 @@ func newServer(cfg Config, data string) (*Server, error) {
 		for _, path := range unfinished {
 			_ = os.Remove(path)
 		}
+	}
+	if err := s.restoreAdmissions(); err != nil {
+		return nil, err
 	}
 	for _, r := range cfg.Replicas {
 		address, err := url.Parse(r.URL)
@@ -180,8 +190,8 @@ func main() {
 	}
 	go s.deliver()
 	go s.expireUnits()
-	// An engine can still be busy with calls of the gateway process before this one. Wait until each
-	// engine has answered or its lease must have run out.
+	// Renewing immediately could keep an old, still sampling dispatch alive after a gateway crash.
+	time.Sleep(time.Until(s.renewAfter))
 	var known sync.WaitGroup
 	for _, r := range s.replicas {
 		known.Add(1)

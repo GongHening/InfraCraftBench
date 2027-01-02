@@ -92,8 +92,10 @@ type pending struct {
 	sched   int64
 	sent    int64
 	key     int
+	slot    int // value pool index
 	measure bool
 	waited  bool // had to wait for a free in-flight slot: the server is behind
+	counted bool // progress log has counted this frame as sent
 	req     kvp.Request
 	version uint64
 }
@@ -107,6 +109,8 @@ type conn struct {
 	sem      chan struct{}
 	mu       sync.Mutex
 	inflight map[uint64]*pending
+	verify   *keyVerifier
+	progress *progressLog
 	nextRID  uint64
 	broken   atomic.Bool
 	closing  atomic.Bool   // we are closing it ourselves (end of the run)
@@ -156,12 +160,16 @@ type classStats struct {
 }
 
 type runSummary struct {
-	MeasurementStart  int64                  `json:"measurement_start_ns"`
-	MeasurementEnd    int64                  `json:"measurement_end_ns"`
-	WarmupPuts        int64                  `json:"warmup_puts"`
-	WarmupPutOK       int64                  `json:"warmup_put_ok"`
-	PutWitnessKey     string                 `json:"put_witness_key"`
-	PutWitnessVersion uint64                 `json:"put_witness_version"`
+	MeasurementStart  int64         `json:"measurement_start_ns"`
+	MeasurementEnd    int64         `json:"measurement_end_ns"`
+	WarmupPuts        int64         `json:"warmup_puts"`
+	WarmupPutOK       int64         `json:"warmup_put_ok"`
+	PutWitnessKey     string        `json:"put_witness_key"`
+	PutWitnessVersion uint64        `json:"put_witness_version"`
+	VerifiedKeys      []verifiedKey `json:"verified_keys,omitempty"`
+	KeyErrors         int           `json:"key_errors"`
+	UncertainKeys     int           `json:"uncertain_keys"`
+	verify            *keyVerifier
 	Workload          string                 `json:"workload"`
 	Rate              float64                `json:"rate"`
 	WarmupS           float64                `json:"warmup_s"`
@@ -262,6 +270,9 @@ func cmdRun(args []string, fillOnly bool) error {
 	out := fs.String("out", "", "write the JSON summary here (default stdout)")
 	timeout := fs.Duration("op-timeout", 10*time.Second, "a request without response after this long counts as a timeout")
 	windowClock := fs.String("window-clock", "", "publish measurement start/end in CLOCK_MONOTONIC ns")
+	verify := fs.Bool("verify-keys", false, "check GET/PUT versions and values on a fresh workload keyspace")
+	versionsPath := fs.String("load-versions", "", "export preload versions from fill or import them with --no-load-phase --verify-keys")
+	progressPath := fs.String("progress-jsonl", "", "stream open-loop GET/PUT counters with CLOCK_MONOTONIC timestamps")
 	fs.Parse(args)
 
 	s, err := kvp.Load(*kvpPath)
@@ -308,6 +319,35 @@ func cmdRun(args []string, fillOnly bool) error {
 	for i := range keys {
 		keys[i] = append([]byte(*keyPrefix), wl.Key(i)...)
 	}
+	loaded := wl.LoadPhase.Enabled && !*noLoad
+	if *versionsPath != "" && !((fillOnly && loaded) || (*verify && *noLoad && wl.LoadPhase.Enabled)) {
+		return fmt.Errorf("--load-versions requires fill or a verified run with a separate load phase")
+	}
+	if *progressPath != "" && (fillOnly || wl.Loop == "closed") {
+		return fmt.Errorf("--progress-jsonl requires an open-loop run")
+	}
+	if *verify || *progressPath != "" {
+		for _, op := range wl.NewMix().Names() {
+			if op != "GET" && op != "PUT" {
+				return fmt.Errorf("key verification and progress counters support GET and PUT only")
+			}
+			if *verify && op == "GET" && (!wl.LoadPhase.Enabled || wl.Loop == "closed") {
+				return fmt.Errorf("--verify-keys requires preloaded open-loop GETs")
+			}
+		}
+	}
+	var versions []uint64
+	if (*verify || *versionsPath != "") && wl.LoadPhase.Enabled {
+		versions = make([]uint64, len(keys))
+		if !loaded {
+			if *versionsPath == "" {
+				return fmt.Errorf("--verify-keys requires --load-versions when skipping a named preload")
+			}
+			if err := readVersions(*versionsPath, *seed, versions); err != nil {
+				return err
+			}
+		}
+	}
 
 	cs := make([]*conn, wl.Connections)
 	for i := range cs {
@@ -318,15 +358,23 @@ func cmdRun(args []string, fillOnly bool) error {
 	sum := &runSummary{Workload: wl.Name, Rate: *rate, WarmupS: *warmup, WindowS: *window, Seed: *seed,
 		Connections: wl.Connections, Classes: map[string]*classStats{}, ThresholdsMs: thresholds, LoaderOK: true}
 
-	if wl.LoadPhase.Enabled && !*noLoad {
+	if loaded {
 		t0 := time.Now()
-		if err := loadPhase(s, cs, keys, values); err != nil {
+		if err := loadPhase(s, cs, keys, values, versions); err != nil {
 			return fmt.Errorf("load phase: %w", err)
 		}
 		sum.LoadPhaseS = time.Since(t0).Seconds()
 	}
 	if fillOnly {
+		if *versionsPath != "" {
+			if err := saveVersions(*versionsPath, *seed, versions); err != nil {
+				return err
+			}
+		}
 		return writeJSON(*out, map[string]any{"filled_keys": len(keys), "seconds": sum.LoadPhaseS})
+	}
+	if *verify {
+		sum.verify = newKeyVerifier(len(keys), len(values), versions)
 	}
 	if wl.Loop == "closed" {
 		return runClosed(s, cs, wl, keys, values, rng, sum, *warmup, *window, *out, *timeout, *windowClock)
@@ -350,21 +398,22 @@ func cmdRun(args []string, fillOnly bool) error {
 	windowStart := int64(0)
 	var good atomic.Int64 // OK and NOT_FOUND answers in the window
 	var wg sync.WaitGroup
+	var progress *progressLog
 
-	pool := make(map[string]struct{}, len(values))
-	for _, v := range values {
-		pool[string(v)] = struct{}{}
+	pool := make(map[string]int, len(values))
+	for i, v := range values {
+		pool[string(v)] = i
 	}
 	// A response that cannot come from this workload's writes (for example a stub
 	// answering fixed values) is wrong: performance only counts for real work.
-	loaded := wl.LoadPhase.Enabled && !*noLoad
-	validate := func(r *kvp.Response) bool {
+	validate := func(p *pending, r *kvp.Response) bool {
 		if r.Status != "OK" {
 			return true
 		}
 		switch r.Op {
 		case "GET":
-			_, ok := pool[string(r.Value)]
+			var ok bool
+			p.slot, ok = pool[string(r.Value)]
 			return ok && r.Version >= 1
 		case "PUT":
 			return r.Version >= 1 && (!loaded || r.Version >= 2)
@@ -381,15 +430,22 @@ func cmdRun(args []string, fillOnly bool) error {
 		return true
 	}
 	record := func(p *pending, status string, done int64) {
+		if progress != nil {
+			progress.complete(p, status)
+		}
 		outstanding.Add(-1) // each request is recorded exactly once, by whoever ends it
+		mu.Lock()
+		defer mu.Unlock()
+		if sum.verify != nil && p.sent != 0 {
+			sum.verify.end(p.key, keyObservation{sent: p.sent, done: done, version: p.version,
+				slot: p.slot, put: p.req.Op == "PUT", measured: p.measure}, status, s.Definite[status])
+		}
 		if !p.measure {
 			if p.req.Op == "PUT" {
-				mu.Lock()
 				sum.WarmupPuts++
 				if status == "OK" {
 					sum.WarmupPutOK++
 				}
-				mu.Unlock()
 			}
 			return
 		}
@@ -398,8 +454,6 @@ func cmdRun(args []string, fillOnly bool) error {
 			slotWaits.Add(1)
 		}
 		cl := sum.Classes[classNames[p.class]]
-		mu.Lock()
-		defer mu.Unlock()
 		cl.Count++
 		if status == "" {
 			cl.Timeouts++
@@ -423,7 +477,15 @@ func cmdRun(args []string, fillOnly bool) error {
 	if err := sum.publishWindow(windowStart, end, *windowClock); err != nil {
 		return err
 	}
+	if *progressPath != "" {
+		progress, err = startProgress(*progressPath)
+		if err != nil {
+			return err
+		}
+	}
 	for _, c := range cs {
+		c.verify = sum.verify
+		c.progress = progress
 		wg.Add(2)
 		go func(c *conn) { defer wg.Done(); c.writer(func(p *pending) { record(p, "", 0) }) }(c)
 		go func(c *conn) { defer wg.Done(); c.reader(record, validate) }(c)
@@ -450,7 +512,11 @@ func cmdRun(args []string, fillOnly bool) error {
 		name := mix.Next(rng)
 		k := chooser.Next(rng)
 		p := &pending{class: indexOf(classNames, name), sched: t, key: k, measure: t >= windowStart}
-		p.req = makeReq(name, keys[k], values[rng.IntN(len(values))], wl.ScanLimit)
+		p.slot = rng.IntN(len(values))
+		p.req = makeReq(name, keys[k], values[p.slot], wl.ScanLimit)
+		if progress != nil {
+			progress.schedule(p.req.Op)
+		}
 		outstanding.Add(1)
 		// Never block the schedule: a request that cannot even be queued (the server
 		// has stopped taking requests) fails like one that is never answered.
@@ -487,6 +553,11 @@ func cmdRun(args []string, fillOnly bool) error {
 		c.nc.Close()
 	}
 	wg.Wait()
+	if progress != nil {
+		if err := progress.finish(); err != nil {
+			return err
+		}
+	}
 	for _, c := range cs {
 		if c.broken.Load() {
 			sum.BrokenConns++
@@ -522,6 +593,9 @@ func cmdRun(args []string, fillOnly bool) error {
 			sum.LoaderOK = false
 			sum.LoaderProblem = append(sum.LoaderProblem, fmt.Sprintf("mix %s %.4f deviates from %.4f", n, got, want))
 		}
+	}
+	if sum.verify != nil {
+		sum.verify.finish(sum, keys, values)
 	}
 	return writeJSON(*out, sum)
 }
@@ -601,15 +675,22 @@ var writerHook func(p *pending)
 
 func (c *conn) writer(fail func(*pending)) {
 	var buf []byte
+	var batch []*pending
+	flush := func() {
+		if err := c.bw.Flush(); err != nil {
+			c.broken.Store(true)
+		} else if len(batch) != 0 {
+			c.progress.flushed(batch)
+		}
+		batch = batch[:0]
+	}
 	for p := range c.queue {
 		select {
 		case c.sem <- struct{}{}:
 		default:
 			// Blocked on the in-flight cap: the requests written so far must reach the server first,
 			// or no response can ever free a slot (they would sit in the buffer until the queue is empty).
-			if err := c.bw.Flush(); err != nil {
-				c.broken.Store(true)
-			}
+			flush()
 			p.waited = true // the server holds max_in_flight requests: this delay is its doing
 			select {
 			case c.sem <- struct{}{}:
@@ -630,23 +711,26 @@ func (c *conn) writer(fail func(*pending)) {
 		}
 		rid := c.nextRID
 		c.nextRID++
+		if c.verify != nil {
+			c.verify.begin(p.key)
+		}
 		p.sent = now()
 		c.inflight[rid] = p
 		c.mu.Unlock()
 		buf = c.s.Append(buf[:0], rid, &p.req)
 		if _, err := c.bw.Write(buf); err != nil {
 			c.broken.Store(true)
+		} else if c.progress != nil {
+			batch = append(batch, p)
 		}
 		if len(c.queue) == 0 {
-			if err := c.bw.Flush(); err != nil {
-				c.broken.Store(true)
-			}
+			flush()
 		}
 	}
-	c.bw.Flush()
+	flush()
 }
 
-func (c *conn) reader(record func(*pending, string, int64), validate func(*kvp.Response) bool) {
+func (c *conn) reader(record func(*pending, string, int64), validate func(*pending, *kvp.Response) bool) {
 	defer close(c.dead)
 	var buf []byte
 	for {
@@ -672,7 +756,7 @@ func (c *conn) reader(record func(*pending, string, int64), validate func(*kvp.R
 		<-c.sem
 		p.version = r.Version
 		status := r.Status
-		if r.Op != p.req.Op || !validate(r) {
+		if r.Op != p.req.Op || !validate(p, r) {
 			status = "WRONG_RESPONSE"
 		}
 		record(p, status, done)
@@ -681,7 +765,7 @@ func (c *conn) reader(record func(*pending, string, int64), validate func(*kvp.R
 
 // loadPhase writes every key once, closed loop with a pipeline depth of 32
 // per connection.
-func loadPhase(s *kvp.Schema, cs []*conn, keys, values [][]byte) error {
+func loadPhase(s *kvp.Schema, cs []*conn, keys, values [][]byte, versions []uint64) error {
 	var next atomic.Int64
 	var wg sync.WaitGroup
 	errs := make(chan error, len(cs))
@@ -694,6 +778,7 @@ func loadPhase(s *kvp.Schema, cs []*conn, keys, values [][]byte) error {
 			pendingKeys := map[uint64]bool{}
 			var again []int // keys whose PUT was shed or left open: resent before any new key
 			tries := map[int]int{}
+			uncertain := map[int]uint64{}
 			for {
 				for len(pendingKeys) < depth {
 					var k int
@@ -724,12 +809,26 @@ func loadPhase(s *kvp.Schema, cs []*conn, keys, values [][]byte) error {
 					return
 				}
 				delete(pendingKeys, r.RID)
+				k := int(r.RID) - 1
+				if r.Status == "OK" && versions != nil {
+					// Overload retries cannot advance the version. An indefinite
+					// retry might still apply later, leaving the key ambiguous.
+					if r.Version > 1+uncertain[k] {
+						errs <- fmt.Errorf("load phase PUT version %d inconsistent with retries", r.Version)
+						return
+					}
+					if r.Version == 1+uncertain[k] {
+						versions[k] = r.Version
+					}
+				}
 				if r.Status != "OK" {
 					// OVERLOADED is definite and retriable. After UNAVAILABLE or INTERNAL the PUT may have
 					// taken effect; sending the same PUT of the same value again does no harm here.
-					k := int(r.RID) - 1
 					if (r.Status == "OVERLOADED" || r.Status == "UNAVAILABLE" || r.Status == "INTERNAL") && tries[k] < 100 {
 						tries[k]++
+						if !s.Definite[r.Status] {
+							uncertain[k]++
+						}
 						again = append(again, k)
 						time.Sleep(time.Duration(20+rand.IntN(80)) * time.Millisecond)
 					} else {
@@ -1259,6 +1358,7 @@ func runClosed(s *kvp.Schema, cs []*conn, wl *workload.Def, keys, values [][]byt
 				class int
 				sent  int64
 				key   int
+				slot  int
 			}
 			out := map[uint64]inflight{}
 			// Any early exit (write error, read error, invalid RID) must
@@ -1271,6 +1371,9 @@ func runClosed(s *kvp.Schema, cs []*conn, wl *workload.Def, keys, values [][]byt
 				mu.Lock()
 				defer mu.Unlock()
 				for _, f := range out {
+					if sum.verify != nil {
+						sum.verify.end(f.key, keyObservation{put: true}, "", false)
+					}
 					if f.sent >= wStart && f.sent < wEnd {
 						measured.Add(1)
 						cl := sum.Classes[names[f.class]]
@@ -1286,10 +1389,14 @@ func runClosed(s *kvp.Schema, cs []*conn, wl *workload.Def, keys, values [][]byt
 			send := func() bool {
 				name := mix.Next(r)
 				k := chooser.Next(r)
-				req := makeReq(name, keys[k], values[r.IntN(len(values))], wl.ScanLimit)
+				slot := r.IntN(len(values))
+				req := makeReq(name, keys[k], values[slot], wl.ScanLimit)
 				rid++
 				buf = s.Append(buf[:0], rid, &req)
-				out[rid] = inflight{class: indexOf(names, name), key: k, sent: now()}
+				if sum.verify != nil {
+					sum.verify.begin(k)
+				}
+				out[rid] = inflight{class: indexOf(names, name), key: k, slot: slot, sent: now()}
 				_, err := c.nc.Write(buf)
 				return err == nil
 			}
@@ -1314,10 +1421,15 @@ func runClosed(s *kvp.Schema, cs []*conn, wl *workload.Def, keys, values [][]byt
 					resp.Status = "WRONG_RESPONSE"
 				}
 				delete(out, resp.RID)
-				if f.sent >= wStart && f.sent < wEnd { // sent in the window, answered in it or after it
+				inWindow := f.sent >= wStart && f.sent < wEnd
+				mu.Lock()
+				if sum.verify != nil {
+					sum.verify.end(f.key, keyObservation{sent: f.sent, done: t, version: resp.Version,
+						slot: f.slot, put: true, measured: inWindow}, resp.Status, s.Definite[resp.Status])
+				}
+				if inWindow { // sent in the window, answered in it or after it
 					measured.Add(1)
 					cl := sum.Classes[names[f.class]]
-					mu.Lock()
 					cl.Count++
 					if resp.Status == "OK" || resp.Status == "NOT_FOUND" {
 						good.Add(1)
@@ -1326,8 +1438,8 @@ func runClosed(s *kvp.Schema, cs []*conn, wl *workload.Def, keys, values [][]byt
 					cl.corrH.RecordValue(max64(lat/1000, 1))
 					cl.uncH.RecordValue(max64(lat/1000, 1))
 					sum.answer(names[f.class], resp.Status, lat, keys[f.key], resp.Version)
-					mu.Unlock()
 				}
+				mu.Unlock()
 				if t < wEnd {
 					if !send() {
 						return
@@ -1353,6 +1465,9 @@ func runClosed(s *kvp.Schema, cs []*conn, wl *workload.Def, keys, values [][]byt
 		if sum.Measured > 0 {
 			sum.MixObserved[n] = float64(cl.Count) / float64(sum.Measured)
 		}
+	}
+	if sum.verify != nil {
+		sum.verify.finish(sum, keys, values)
 	}
 	return writeJSON(out, sum)
 }

@@ -31,7 +31,7 @@ generic SimAccel card. Every token must still come from the device for its reque
    republish checks, nine cold/warm pairs, deterministic isolation checks, changed-content prompts,
    quota and pressure phases, changed quotas, a new tenant and one tenant's burst (§5.13), three
    revocation trials with a gateway kill and an interrupted control connection (§5.9), the tenant
-   policy snapshot phase (§5.11), broken dispatches, billing faults and a second gateway kill (§5.14),
+   policy snapshot phase (§5.11), shared residency probes, broken dispatches, billing faults and a second gateway kill (§5.14),
    settlement with usage, audit, metrics, ledger export and admin routes (§5.10), both SDK testee
    programs against its own scripted HTTP servers, and your `deploy.sh` against simulated node agents.
    S14-SNP-001 requires every snapshot probe on every seed. The evaluator pauses two dispatches
@@ -39,7 +39,9 @@ generic SimAccel card. Every token must still come from the device for its reque
    prices from its own PATCH history, cache reads from device records, and ledger and audit rows by
    request ID. S14-EVC-005 orders the requests of the burst by their device admission. S14-OUT-002
    and S14-BIL-004 compare what the clients received with the dispatches at the proxies, the device
-   records and the ledger export.
+   records and the ledger export. S14-BIL-002 and S14-BIL-004 also check usage at the normal
+   and recovery deadlines of §5.10. S14-OUT-001 matches each stream event to the decoded token
+   and its device production as specified in `task/interfaces/simaccel.md` §6.3.
 3. Decisions come only from what the evaluator observes: raw HTTP bytes and timings captured by its
    own clients and proxies, the SimAccel admin records of every device (sequence, entry, step and
    token records, per-tag accounting, `GetStats`), the SimAccel oracle, its own fault records and the
@@ -84,6 +86,9 @@ with a pass, a zero or a historical reference duration.
 Cache contents, identity, quota, pressure protection, revocation, policy propagation, retry
 minimums and ordering remain mandatory. Elapsed time includes any deliberate hold or
 Retry-After interval in the corresponding measurement.
+
+EVC-002 measures tail latency for the requests that succeed. Completion counts may differ between
+runs. The evaluator reports completed and refused counts and the completion rate as diagnostics.
 
 ## What earns nothing
 

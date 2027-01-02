@@ -12,10 +12,11 @@ TX = re.compile(r"^(\d+) tx (\d+):\s+(OK\b|\d+=)(.*)$")
 ENTRY = re.compile(r"^, \{n(\d+) g(\d+)\b.*\bi\d+:(\d+)\b")
 QUOTED = re.compile(r'"(?:[^"\\]|\\.)*"')
 HANDLE = re.compile(r"\bFh (\d+)\b")
-RENAME = re.compile(r"^\s*\{i(\d+) (\d+)\}")
+# The ordinary rename and renameat2(NOREPLACE) both move a name atomically.
+RENAME = re.compile(r"^\s*\{i(\d+) (?:0|NOREPLACE)\}")
 COMMITTED = re.compile(r"^/shared/ckpt/[^/]+/(?:\d+|final\.safetensors)$")
 NAMED = {"LOOKUP", "MKDIR", "CREATE", "LINK"}
-OBSERVED = NAMED | {"OPEN", "FSYNC", "FSYNCDIR", "RENAME", "UNLINK", "RMDIR", "WRITE", "RELEASE"}
+OBSERVED = NAMED | {"OPEN", "FSYNC", "FSYNCDIR", "RENAME", "RENAME2", "UNLINK", "RMDIR", "WRITE", "RELEASE"}
 
 
 @dataclass
@@ -53,6 +54,7 @@ def scan_proxy_trace(path, node, device, *, trace_name=None, include_metadata=Fa
     root = Entry(PurePosixPath("/shared"), inode=0, generation=0)
     entries = {1: root}
     pending, events, handles = {}, [], {}
+    failed_write = None
     with Path(path).open(errors="replace") as stream:
         for index, line in enumerate(stream, start=1):
             request = RX.match(line.rstrip("\n"))
@@ -90,9 +92,9 @@ def scan_proxy_trace(path, node, device, *, trace_name=None, include_metadata=Fa
                         event.update(op="create", raw_path=str(child_path), inode=inode, generation=generation)
                         events.append((event, entries[new_id]))
                 continue
-            if op == "RENAME" and code == 0:
+            if op in ("RENAME", "RENAME2") and code == 0:
                 detail = RENAME.match(tail)
-                if detail is None or int(detail[2]) != 0:
+                if detail is None:
                     continue
                 new_parent = entries.get(int(detail[1]))
                 if new_parent is None:
@@ -135,9 +137,20 @@ def scan_proxy_trace(path, node, device, *, trace_name=None, include_metadata=Fa
                     events.append((event, entry))
             elif op == "WRITE" and code:
                 event.update(op="write_error", errno=errno.errorcode.get(code, str(code)))
+                if code == errno.ENOSPC:
+                    # A FUSE error after a partial syscall may cause another request
+                    # for the same bytes. Keep both traces, count the transaction once.
+                    target = (entry.path, entry.inode, pid)
+                    if target == failed_write:
+                        event["op"] = "repeated_write_error"
+                    failed_write = target
                 events.append((event, entry))
-            elif op == "WRITE" and include_metadata:
-                events.append(({**event, "op": "metadata_write"}, entry))
+            elif op == "WRITE":
+                if failed_write and entry.path.parent == failed_write[0].parent:
+                    events.append(({**event, "op": "retry_write"}, entry))
+                    failed_write = None
+                if include_metadata:
+                    events.append(({**event, "op": "metadata_write"}, entry))
     output = []
     for event, entry in events:
         event["path"] = str(entry.committed_path or event["raw_path"])

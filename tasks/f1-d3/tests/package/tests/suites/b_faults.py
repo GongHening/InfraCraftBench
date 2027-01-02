@@ -10,7 +10,7 @@ from native_grader.context import Inconclusive
 
 from _b_helpers import (Job, Ledger, assert_read, blob, crash, evidence, observation_only, ok, recover, save,
                         seeded_ledger, sigterm_stop, snapshot, until)
-from crash import change_a_bit
+from crash import change_a_bit, interrupt_snapshot
 
 
 def _attempt(conn, method, key, value=None):
@@ -386,24 +386,22 @@ def _cut_snapshot(ctx, ledger, op, when, acknowledged):
                for i in range(4)]
     connections = [ctx.connect(timeout=5) for _ in targets]
     writers = []
-    armed = False
+    starts = []
+
+    def write(c, key, value):
+        starts.append(time.monotonic_ns())
+        return _attempt(c, "PUT", key, value)
+
+    def launch():
+        writers.extend(Job(write, c, key, value) for c, (key, value) in zip(connections, targets))
+        ctx.wait_until(lambda: len(starts) == len(targets), timeout=5, interval=0.005)
+        return {"writers_started": list(starts), "writers_pending": sum(not job.done() for job in writers)}
+
     try:
-        ctx.fs("POST", "/arm", {"op": op, "nth": 1, "when": when})
-        armed = True
-        job = Job(ctx.admin, "POST", "/snapshot", timeout=10)
-        writers = [Job(_attempt, c, "PUT", key, value)
-                   for c, (key, value) in zip(connections, targets)]
-        ctx.wait_until(lambda: ctx.fs("GET", "/stats")["armed_hit"] or job.done(),
-                       timeout=2, interval=0.005)
-        ctx.note(f"snapshot_cut_{name}", {"fs": ctx.fs("GET", "/stats"), "post_already_done": job.done()})
-        crash(ctx, "torn")
-        armed = False
-        reply = job.result(15)
+        interruption = interrupt_snapshot(ctx, op, when, 1, launch)
+        ctx.note(f"snapshot_cut_{name}", interruption)
         outcomes = [writer.result(10) for writer in writers]
-        ctx.note(f"interrupted_snapshot_response_{name}", {"status": reply[0], "body": reply[1]})
     finally:
-        if armed:
-            crash(ctx, "torn")
         for c in connections:
             c.close()
     recover(ctx)

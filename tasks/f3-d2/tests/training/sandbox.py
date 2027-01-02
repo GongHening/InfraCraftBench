@@ -36,16 +36,16 @@ SYSTEM_BINDS = ("/usr", "/etc", "/proc", "/sys", "/dev")
 MERGED = {"bin": "usr/bin", "sbin": "usr/sbin", "lib": "usr/lib", "lib64": "usr/lib64"}
 
 LAUNCHER = """#!/bin/bash
-# Evaluator launcher of the frozen interpreter. The process keeps its pid and the contract's
-# argv[0]; its output is copied to the evaluator before it reaches the platform.
-real={real}
-if [ -d /run/idd/capture ] && [ -w /run/idd/capture ]; then
+# A supervisor can use the same interpreter and wait for all its children. Only the
+# training script may acquire capture pipes, their tee processes and the read probe.
+real="{real}"
+if [ "$1" = "{script}" ] && [ -d /run/idd/capture ] && [ -w /run/idd/capture ]; then
   export PYTHONPATH="/run/idd/probe${{PYTHONPATH:+:$PYTHONPATH}}" CB_F3_PROBE_OUT="/run/idd/probe-out/$$.jsonl"
-  exec -a {worker} "$real" "$@" \\
+  exec -a "{worker}" "$real" "$@" \\
     > >(exec tee -p -a "/run/idd/capture/$$.stdout") \\
     2> >(exec tee -p -a "/run/idd/capture/$$.stderr" >&2)
 fi
-exec -a {worker} "$real" "$@"
+exec -a "{worker}" "$real" "$@"
 """
 
 PROBE = '''"""Evaluator probe: records every safetensors deserialization of this process."""
@@ -245,7 +245,7 @@ class Shared:
     def start(self) -> None:
         self.short.mkdir(parents=True, exist_ok=True)
         self.launcher.parent.mkdir(parents=True, exist_ok=True)
-        self.launcher.write_text(LAUNCHER.format(real=self.assets.interpreter, worker=WORKER))
+        self.launcher.write_text(LAUNCHER.format(real=self.assets.interpreter, worker=WORKER, script=SCRIPT))
         self.launcher.chmod(0o755)
         self.probe.mkdir(parents=True, exist_ok=True)
         (self.probe / "sitecustomize.py").write_text(PROBE)

@@ -20,6 +20,8 @@ CASES = ("normal", "retry", "retry-after", "deadline", "ambiguous", "reset", "ti
 # A busy host must still answer an ordinary call within the short timeout. The server stalls well beyond it.
 SHORT_MS, STALL_S = 500, 1.5
 RETRIED = ("retry", "retry-after", "definite-409", "definite-429", "definite-500")
+JITTER_CASES = ("retry", "retry-after")
+DRAWS = 3
 
 
 def depends(identifier, case):
@@ -90,7 +92,10 @@ class Mock(BaseHTTPRequestHandler):
         status, definite, retry_after = 200, False, None
         if mode == "budget" or mode in ("retry", "retry-after", "deadline") and nth == 0:
             status, definite = 503, True
-            retry_after = 1 if mode == "retry-after" else 2 if mode == "deadline" else None
+            if mode == "deadline":
+                retry_after = 2
+            elif mode == "retry-after" and request_id == "op-0":
+                retry_after = 1
         elif mode == "ambiguous":
             status = 503
         elif mode.startswith("status-"):
@@ -209,18 +214,22 @@ def run(source, out, env, seed):
                 timeout = SHORT_MS if case in ("timeout", "partial", "deadline") else 10000 if case == "normal" else 4000
                 config = dict(base_url=url, billing_url=url, api_key="sdk-key", max_retries=7, timeout_ms=timeout,
                               backoff_base_ms=0 if case == "budget" else 800, backoff_max_ms=0 if case == "budget" else 1600, jitter_seed=seed)
+                if case == "retry-after":
+                    # The first hint dominates. Further draws on this client exercise the smaller cap.
+                    config.update(backoff_base_ms=600, backoff_max_ms=300)
                 if case == "normal":
                     del config["timeout_ms"]
                 assert driver.call(dict(cmd="connect", config=config)).get("result") == "ok"
                 args = dict(model="sim-7b-v1", messages=[dict(role="user", content="sample")], seed="9223372036854775807", max_tokens=1)
+                count = 100 if case == "budget" else DRAWS if case in JITTER_CASES else 1
                 if case != "budget":
-                    for i in range(9):
+                    for i in range(9 * count):
                         start = time.monotonic()*1000
                         value = driver.call(dict(cmd="op", id=i, op="chat", args=dict(args, request_id=f"prime-{i}")))
                         operations.append(dict(id=f"prime-{i}", started_ms=start, result=value))
                         check("S2-SDK-005", value.get("result") == "ok" and value.get("attempts") == 1, [lang, case, "prime", i])
                 outputs = []
-                count = 100 if case == "budget" else 1
+                state = seed
                 for i in range(count):
                     identity = f"op-{i}"
                     call_args = dict(args, request_id=identity)
@@ -236,6 +245,17 @@ def run(source, out, env, seed):
                     outputs.append(value)
                     operations.append(dict(id=identity, started_ms=start, epoch_ms=epoch, result=value))
                     sends = [e for e in server.observed if e["request_id"] == identity]
+                    if case in JITTER_CASES:
+                        state = xorshift(state)
+                        width = min(config["backoff_base_ms"], config["backoff_max_ms"])
+                        hint = 1000 if case == "retry-after" and i == 0 else 0
+                        expected = max(hint, width * state / 2**32)
+                        actual = sends[1]["started_ms"]-sends[0]["replied_ms"] if len(sends) == 2 and sends[0]["replied_ms"] is not None else -1
+                        check("S2-SDK-001", actual >= max(0, expected-5), [lang, case, "wait", i, expected, actual])
+                        if actual >= 0:
+                            waits.append(actual)
+                        check("S2-SDK-005", value.get("result") == "ok" and len(sends) == 2 and value.get("value", {}).get("text") == "雪",
+                              [lang, case, "success", i, value])
                     check("S2-SDK-005", value.get("attempts") == len(sends) and 1 <= len(sends) <= 2, [lang, case, "actual-attempts", i, len(sends)])
                     keys = [e["headers"].get("idempotency-key", "") for e in sends]
                     try:
@@ -258,17 +278,11 @@ def run(source, out, env, seed):
                                  "status-400":"invalid_request", "status-401":"authentication", "status-403":"permission", "status-404":"not_found", "status-409":"conflict", "status-413":"payload_too_large", "status-429":"rate_limited", "status-500":"internal"}.get(case)
                 if expected_code:
                     check("S2-SDK-005", value.get("result") == "error" and value.get("code") == expected_code and len(sends) == 1 and value.get("retryable") == (case == "deadline"), [lang, case, "terminal", value])
-                elif case != "budget":
+                elif case != "budget" and case not in JITTER_CASES:
                     expected_attempts = 2 if case in RETRIED else 1
                     check("S2-SDK-005", value.get("result") == "ok" and len(sends) == expected_attempts and value.get("value", {}).get("text") == "雪", [lang, case, "success", value])
                     if case == "large":
                         check("S2-SDK-005", value.get("value", {}).get("usage", {}).get("prompt_tokens") == "9007199254740993", [lang, case, "int64"])
-                if case in ("retry", "retry-after"):
-                    expected_wait = max(1000 if case == "retry-after" else 0, 800*xorshift(seed)/2**32)
-                    actual = sends[1]["started_ms"]-sends[0]["replied_ms"] if len(sends) == 2 and sends[0]["replied_ms"] is not None else -1
-                    check("S2-SDK-001", actual >= max(0, expected_wait-5), [lang, case, "wait", expected_wait, actual])
-                    if actual >= 0:
-                        waits.append(actual)
                 if case == "deadline":
                     # Retry-After is 2 s here. An SDK that waits before it gives up exceeds this limit.
                     check("S2-SDK-001", len(sends) == 1 and elapsed <= timeout+1000, [lang, case, "total-deadline", elapsed])
@@ -311,7 +325,7 @@ def run(source, out, env, seed):
         languages[lang] = summaries
     if result["S2-SDK-004"]["status"] == "PASS":
         check("S2-SDK-004", len(languages["python"]) == len(CASES) and languages["python"] == languages["typescript"], ["cross-language-results", languages])
-    if len(waits) == 4 and len(deadline_replies) == 2:
+    if len(waits) == 2 * len(JITTER_CASES) * DRAWS and len(deadline_replies) == 2:
         result["S2-SDK-001"]["metrics"] = dict(sdk_wait_ms=sum(waits)/len(waits),
                                                sdk_deadline_reply_ms=max(deadline_replies))
     (out / "observations.json").write_text(json.dumps(observed, indent=2, allow_nan=False)+"\n")

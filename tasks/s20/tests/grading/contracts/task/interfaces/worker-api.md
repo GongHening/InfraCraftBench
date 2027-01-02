@@ -68,7 +68,14 @@ node, the worker and the exact request path with its query: resending the
 identical request to the same worker meets the same fault until the fault window
 ends. Retries must therefore move on to another worker or to a different request
 (for example another grouping of the sids). `/healthz` and `/metrics` are not
-affected.
+affected. The evaluator matches retries of real sample requests to subsequent
+consumption by the same trainer process. A request for an unknown sample
+cannot demonstrate recovery from a fault.
+
+In two separate loader probes the relay changes a token in one full-length
+response per probe. In one probe only the affected record CRC is wrong. In
+the other only the final CRC is wrong. Reject the damaged response in full
+and retry. These probes run separately from the training fault window.
 
 On a slow path the relay holds every fetch response of one worker for 1.5 s, for
 all trainer nodes alike. The worker cannot notice this: its CPU share, its

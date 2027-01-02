@@ -184,6 +184,15 @@ type State struct {
 	migration  string
 	migrated   uint64
 	access     AccessBatch
+	risk       RiskEpisode
+}
+
+func (s *State) Risk() RiskEpisode {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	risk := s.risk
+	risk.Nodes = slices.Clone(risk.Nodes)
+	return risk
 }
 
 // New returns an empty state.
@@ -216,6 +225,7 @@ func (s *State) Reset(log *wal.Log) error {
 	s.epoch, s.holder, s.applied = next.epoch, next.holder, next.applied
 	s.nextObject, s.nextUpload = next.nextObject, next.nextUpload
 	s.migration, s.migrated, s.access = next.migration, next.migrated, next.access
+	s.risk = next.risk
 	return nil
 }
 
@@ -294,6 +304,21 @@ func (s *State) Apply(rec wal.Record) error {
 		var b UploadExpire
 		if err = json.Unmarshal(rec.Body, &b); err == nil {
 			s.applyUploadExpire(b.UploadID)
+		}
+	case RecRiskEpisode:
+		var b RiskEpisode
+		if err = json.Unmarshal(rec.Body, &b); err == nil {
+			s.risk = b
+		}
+	case RecChunkStored:
+		var b ChunkStored
+		if err = json.Unmarshal(rec.Body, &b); err == nil {
+			up := s.uploads[b.UploadID]
+			if up == nil || up.Committed || up.ObjectID != b.ObjectID || int(b.Index) >= len(up.Plan) {
+				err = fmt.Errorf("invalid stored chunk for upload %d", b.UploadID)
+			} else {
+				up.Plan[b.Index].StoredCRC = b.CRC32C
+			}
 		}
 	default:
 		err = errors.New("unknown record type")

@@ -18,6 +18,7 @@ from unittest.mock import Mock, patch
 TASK = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(TASK / path) for path in ("tests/grading", "tests/driver", "solution/app/codebase/platform",
                                               "solution/app/codebase")]
+import checks_adaptive
 import checks_platform
 import checks_rl
 import checks_tenancy
@@ -26,7 +27,7 @@ from coordinator import Coordinator
 from evidence import Case
 from model import Incomplete, Violation
 import plan
-from probes import Probes
+from probes import Probes, traverse
 import sdk_matrix
 import server
 from smoke import Recorder, final_reads
@@ -193,6 +194,85 @@ class CleanJob(unittest.TestCase):
         self.case._cache["http"] = [row for row in self.case.http_records() if not row["id"].startswith("clean.page.")]
         with self.assertRaises(Incomplete):
             check[0](*check[1:])
+
+
+class DecisionPages(unittest.TestCase):
+    def test_short_event_pages_around_the_first_put(self):
+        original = server.Handler.pages
+        for bound in (0, 1):
+            for limit in (5, 100):
+                with self.subTest(bound=bound, limit=limit):
+                    platform = Platform(self.addCleanup, "adaptive_a")
+                    spec = plan.jobs("adaptive_a", 29)[0]["spec"]
+                    http = platform.http
+                    _, job = http.request("new", "POST", "/v1/jobs", "orchid", spec, "new")
+                    name, initial = job["job_id"], spec["initial_version"]
+                    for n in range(6):
+                        platform.publish(name, initial + n)
+                    model = platform.model
+
+                    def prefetch():
+                        model.save(dict(model.get(name), updates_applied=5))
+                        for pos in (24, 25):
+                            model.db.execute("INSERT INTO groups_ VALUES (?,?,?,?,?)", (name, pos, initial + 5, "x", "y"))
+
+                    model.call(prefetch)
+
+                    def pages(handler, kind, tenant, j, query):
+                        return original(handler, kind, tenant, j, dict(query, limit=[str(limit)]))
+
+                    with patch.object(server.Handler, "pages", pages):
+                        for tag in ("before", "after"):
+                            traverse(http, "adaptive." + tag, f"/v1/jobs/{name}/events?limit=100", "orchid",
+                                     "after_seq", "next_after_seq")
+                            action = "apply" if tag == "before" else "repeat"
+                            status, _ = http.request("adaptive." + action, "PUT", f"/v1/jobs/{name}/staleness",
+                                                     "orchid", {"versions": bound, "effective_update": 6}, "decision")
+                            self.assertEqual(status, 200)
+                    _, case = platform.case([job])
+                    before, after = [checks_adaptive._events_at(case, tag) for tag in ("before", "after")]
+                    self.assertEqual(len(before), 8)
+                    self.assertEqual(before, after[:len(before)])
+                    self.assertEqual([(e["position"], e["reason"]) for e in after[len(before):]],
+                                     [] if bound else [(24, "stale"), (25, "stale")])
+                    if limit == 5:
+                        answer(case, "adaptive.after#1", items=case.http("adaptive.after#1").json()["items"][1:])
+                        with self.assertRaisesRegex(Violation, "gap-free"):
+                            checks_adaptive._events_at(case, "after")
+
+
+class ResumeQuota(unittest.TestCase):
+    def test_resume_needs_an_active_slot(self):
+        for state in ("CANCELLED", "FAILED"):
+            with self.subTest(state=state):
+                platform = Platform(self.addCleanup, "tenancy")
+                specs = plan.tenancy_specs(29)
+
+                def submit(symbol):
+                    status, response = platform.http.request(symbol, "POST", "/v1/jobs", "cobalt", specs[symbol], symbol)
+                    self.assertEqual(status, 201)
+                    return response["job_id"]
+
+                first = submit("CO1")
+                platform.end(first, state, {"code": "REWARD_FAILED"} if state == "FAILED" else None)
+                # With the worker fleet occupied a PENDING job must also count against max_active_jobs.
+                if state == "FAILED":
+                    _, busy = platform.model.call(platform.model.submit, "orchid", "busy", plan.jobs("clean", 29)[0]["spec"])
+                second = submit("CO2")
+                self.assertEqual(platform.model.get(second)["state"], "PENDING" if state == "FAILED" else "RUNNING")
+                path = f"/v1/jobs/{first}/resume"
+                before = platform.model.get(first)
+                status, body = platform.http.request("full", "POST", path, "cobalt", {})
+                self.assertEqual(status, 429)
+                self.assertEqual((body["error"]["code"], body["error"]["retryable"]), ("QUOTA_EXCEEDED", False))
+                platform.restart()
+                self.assertEqual(platform.model.get(first), before)
+                platform.model.call(platform.model.cancel, "cobalt", second)
+                if state == "FAILED":
+                    platform.end(busy["job_id"])
+                status, body = platform.http.request("free", "POST", path, "cobalt", {})
+                self.assertEqual((status, body["job_id"]), (200, first))
+                self.assertEqual(platform.model.get(first)["state"], "RUNNING")
 
 
 class Tenancy(unittest.TestCase):

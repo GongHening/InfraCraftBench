@@ -1,6 +1,6 @@
 {
   "task": "F1-D2",
-  "profile": "single-host-v3-paired-compact2",
+  "profile": "single-host-v4-paired",
   "roles": [
     "n1",
     "deployer",
@@ -397,6 +397,8 @@
     "infrastructure/go.sum",
     "infrastructure/internal/kvp",
     "infrastructure/internal/workload",
+    "infrastructure/fault-injection/idfs",
+    "infrastructure/loadgen/idcheck",
     "infrastructure/loadgen/idload",
     "infrastructure/loadgen/Dockerfile",
     "infrastructure/loadgen/Dockerfile.dockerignore",

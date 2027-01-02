@@ -8,10 +8,10 @@ package main
 // next node when the hint is empty); TIMEOUT, UNAVAILABLE, a broken connection or an attempt
 // timeout leave the outcome open, so reads are resent and writes are resent as the same session
 // write (same ClientId and Seq) until a definite answer arrives or --op-deadline passes. The
-// history records each logical operation once: its invocation at the first send and its
-// completion at the definite answer, or as :info when none came. A retried session write is
-// therefore one operation however often it was sent, which is what the kv-session model checks
-// (idcheck --model kv-session). Completions also record which node answered.
+// history records each logical operation once. An operation with a possible unresolved
+// effect is :info. A failed connection setup or definite rejection alone has no effect.
+// A retried session write is one operation however often it was sent, which is what the
+// kv-session model checks (idcheck --model kv-session). Completions record the answering node.
 
 import (
 	"bufio"
@@ -33,21 +33,21 @@ import (
 )
 
 type clusterClient struct {
-	s           *kvp.Schema
-	addrs       []string
-	target      int // index into addrs
-	nc          net.Conn
-	br          *bufio.Reader
-	rid         uint64
-	clientID    uint64
-	seq         uint64
-	rng         *rand.Rand
-	attemptTO   time.Duration
-	lastVer     map[int]uint64
-	redirects   int64
-	reconnects  int64
-	unexpected  map[string]int64
-	connectTO   time.Duration
+	s          *kvp.Schema
+	addrs      []string
+	target     int // index into addrs
+	nc         net.Conn
+	br         *bufio.Reader
+	rid        uint64
+	clientID   uint64
+	seq        uint64
+	rng        *rand.Rand
+	attemptTO  time.Duration
+	lastVer    map[int]uint64
+	redirects  int64
+	reconnects int64
+	unexpected map[string]int64
+	connectTO  time.Duration
 }
 
 func (c *clusterClient) close() {
@@ -128,6 +128,7 @@ func cmdClusterHistory(args []string) error {
 	nkeys := fs.Int("keys", 100, "number of keys")
 	nclients := fs.Int("clients", 32, "concurrent clients (one connection and one ClientId each)")
 	dur := fs.Duration("duration", 60*time.Second, "how long to issue operations")
+	stdinStop := fs.Bool("stop-on-stdin", false, "end scheduling at stdin EOF, drain pending operations, then do final reads")
 	seed := fs.Uint64("seed", 1, "seed")
 	mixFlag := fs.String("mix", "get=0.5,put=0.3,cas=0.1,del=0.05,cdel=0.05", "operation mix")
 	valBytes := fs.Int("value-bytes", 64, "value size (>= 8; the first 8 bytes carry a unique id)")
@@ -135,7 +136,7 @@ func cmdClusterHistory(args []string) error {
 	zipf := fs.Float64("zipf", 0.9, "zipfian exponent over keys (0 = uniform)")
 	outPath := fs.String("out", "history.jsonl", "output JSONL")
 	rate := fs.Float64("rate", 1000, "total operations per second across all clients")
-	opDeadline := fs.Duration("op-deadline", 15*time.Second, "give up on an operation (record :info) after this long")
+	opDeadline := fs.Duration("op-deadline", 15*time.Second, "stop retrying an operation after this long")
 	attemptTO := fs.Duration("attempt-timeout", 1*time.Second, "per-attempt response timeout")
 	finalRead := fs.Bool("final-read", false, "after the run, read every key once (recorded in the same history)")
 	sessions := fs.Bool("sessions", true, "send writes as session writes (SESSION flag)")
@@ -183,7 +184,12 @@ func cmdClusterHistory(args []string) error {
 		return err
 	}
 	salt := binary.BigEndian.Uint64(saltb[:])
-	stop := now() + int64(*dur)
+	st := newStopper()
+	timer := time.AfterFunc(*dur, func() { st.stop("max-duration") })
+	defer timer.Stop()
+	if *stdinStop {
+		go st.stopOnEOF(os.Stdin)
+	}
 	perClient := *rate / float64(*nclients)
 	var wg sync.WaitGroup
 	for ci := 0; ci < *nclients; ci++ {
@@ -199,10 +205,14 @@ func cmdClusterHistory(args []string) error {
 			counts := map[string]int64{}
 			proc := int64(nextProc.Add(1))
 			nextAt := now()
-			for now() < stop {
+			for !st.stopped() {
 				nextAt += int64(rng.ExpFloat64() / perClient * 1e9)
 				if d := nextAt - now(); d > 0 {
-					time.Sleep(time.Duration(d))
+					select {
+					case <-time.After(time.Duration(d)):
+					case <-st.ch:
+						continue
+					}
 				}
 				op := h.newOp(proc)
 				if *sessions && op.f != "get" {
@@ -245,7 +255,7 @@ func cmdClusterHistory(args []string) error {
 	hw.w.Flush()
 	hw.mu.Unlock()
 	return writeJSON("", map[string]any{"history": *outPath, "events": hw.idx, "counts": stats.byType,
-		"base_monotonic_ns": baseMono, "clients": *nclients, "nodes": addrs})
+		"base_monotonic_ns": baseMono, "clients": *nclients, "nodes": addrs, "stopped_by": st.why()})
 }
 
 // run executes one logical operation to a definite outcome or the deadline, recording it once;
@@ -278,10 +288,14 @@ func (c *clusterClient) run(op *histOp, sessions bool, keys []string, h *histCon
 	end := time.Now().Add(deadline)
 	attempts := 0
 	why := "deadline"
+	uncertain := false
 	for time.Now().Before(end) {
 		attempts++
+		before := c.rid
 		r, err := c.attempt(&req)
 		if err != nil {
+			// A failed dial or HELLO never sent the operation.
+			uncertain = uncertain || c.rid != before
 			why = "no answer: " + err.Error()
 			c.next()
 			time.Sleep(time.Duration(20+c.rng.IntN(80)) * time.Millisecond)
@@ -289,17 +303,20 @@ func (c *clusterClient) run(op *histOp, sessions bool, keys []string, h *histCon
 		}
 		switch r.Status {
 		case "NOT_LEADER":
+			why = r.Status
 			c.redirect(r.LeaderHint)
 			if r.LeaderHint == "" {
 				time.Sleep(time.Duration(20+c.rng.IntN(80)) * time.Millisecond)
 			}
 			continue
 		case "TIMEOUT", "UNAVAILABLE":
+			uncertain = true
 			why = r.Status
 			c.next() // this node may be cut off from the others: ask the next one (FAQ-16)
 			time.Sleep(time.Duration(20+c.rng.IntN(80)) * time.Millisecond)
 			continue
 		case "OVERLOADED":
+			why = r.Status
 			time.Sleep(time.Duration(50+c.rng.IntN(150)) * time.Millisecond)
 			continue
 		}
@@ -324,8 +341,13 @@ func (c *clusterClient) run(op *histOp, sessions bool, keys []string, h *histCon
 		case "NO_SPACE":
 			ev.Type = "fail"
 			ev.Error = r.Status
-		default: // SESSION_EXPIRED, INTERNAL and anything else: the outcome stays open
+		default:
+			// A definite rejection cannot explain a later write. An earlier
+			// attempt whose outcome is still unknown could have had an effect.
 			ev.Type = "info"
+			if c.s.Definite[r.Status] && !uncertain {
+				ev.Type = "fail"
+			}
 			ev.Error = r.Status
 			c.unexpected[r.Status]++
 		}
@@ -335,8 +357,12 @@ func (c *clusterClient) run(op *histOp, sessions bool, keys []string, h *histCon
 		hw.emit(ev)
 		return ev.Type
 	}
-	hw.emit(hevent{Time: now(), Process: op.process, Type: "info", F: op.f, Key: keys[op.key], Error: why,
+	typ := "fail"
+	if uncertain {
+		typ = "info"
+	}
+	hw.emit(hevent{Time: now(), Process: op.process, Type: typ, F: op.f, Key: keys[op.key], Error: why,
 		Value: map[string]any{"attempts": attempts}})
-	counts["info"]++
-	return "info"
+	counts[typ]++
+	return typ
 }

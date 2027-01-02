@@ -13,6 +13,25 @@ TERMINAL = {'SUCCEEDED', 'FAILED', 'CANCELLED'}
 JOB = re.compile(r'\{job:([^}]+)}')
 
 
+def probe_retained(http, endpoint, tenant, sample, initial, latest):
+    """Once clean training advances, exercise two retained policies with the same prompt and sample index."""
+    if type(latest) is not int or latest <= initial:
+        return False
+    barrier = Barrier(2, timeout=30)
+
+    def send(name, version):
+        barrier.wait()
+        http.request('clean.pair.' + name, 'POST', endpoint + '/generate', tenant, dict(sample, version=version))
+
+    # The clean job publishes every version. The preceding one is still inside the retention window.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        previous = pool.submit(send, 'previous', latest - 1)
+        current = pool.submit(send, 'latest', 'latest')
+        previous.result()
+        current.result()
+    return True
+
+
 def traverse(http, identifier, target, credential, cursor, next_field):
     for index in range(1000):
         status, response = http.request(f'{identifier}#{index}', 'GET', target, credential)

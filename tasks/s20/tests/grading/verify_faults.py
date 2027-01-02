@@ -8,6 +8,7 @@ import measure
 from common import Failure, Missing, needed, require
 from plan import DATA_NODES
 from prometheus import Exposition
+from verify_data import crc_probes, requested_samples, valid_response
 from verify_train import TRAINING_300, Run
 
 NS = measure.NS
@@ -57,18 +58,81 @@ def _worker_states(run: Run, start: int, end: int) -> list[tuple[int, dict[str, 
     return result
 
 
-def samples_without_fetch(run: Run, attempts=None) -> int:
-    """Count the samples that these attempts, by default all, consumed although no earlier worker response to the same
-    trainer process contained them."""
+def _ownership(case, start, end):
+    """Complete per-worker counts. The API exposes neither shard IDs nor a required event history."""
+    for row in sorted(case.stream("scrapes"), key=lambda r: r["at_ns"]):
+        if (row["target"] != "coord" or row["path"] != "/v1/workers" or row["status"] != 200
+                or not start <= row["at_ns"] < end):
+            continue
+        try:
+            workers = json.loads(row["body"])["workers"]
+            counts = {entry["id"]: entry["shards"] for entry in workers}
+            states = {entry["id"]: entry["state"] for entry in workers}
+        except (ValueError, LookupError, TypeError) as error:
+            raise Failure(f"{case.id}: invalid /v1/workers inventory: {error}") from error
+        require(len(counts) == len(workers) and all(type(n) is int and n >= 0 for n in counts.values()),
+                f"{case.id}: invalid shard counts in {workers}")
+        if set(counts) == set(DATA_NODES):
+            yield row["at_ns"], counts, states
+
+
+def _check_transfer(run, worker, start, stop, state):
+    """A global reason counter alone cannot attribute a move to the affected worker."""
+    snapshots = list(_ownership(run.case, 0, start))
+    needed(snapshots, f"{run.case.id}: no complete inventory before {worker} became {state}")
+    _, before, _ = snapshots[-1]
+    needed(before[worker], f"{run.case.id}: {worker} owned no observed shards before the fault")
+    during = list(_ownership(run.case, start, stop))
+    needed(during, f"{run.case.id}: no complete inventory during {worker} outage")
+    for _, counts, states in during:
+        if states[worker] != state or sum(counts.values()) != sum(before.values()):
+            continue
+        if counts[worker] < before[worker] and (state != "lost" or counts[worker] == 0):
+            return f"{worker} {state}, shard counts {before} -> {counts}"
+    raise Failure(f"{run.case.id}: no transfer of {worker}'s shards while {state}, before {before}, "
+                  f"last counts {during[-1][1]}")
+
+
+def _check_recovered_ownership(run, scrapes, kills, starts, plans):
+    """A restart can be followed by balancing. The counters must account for any change in ownership."""
+    for index, (kill, start) in enumerate(zip(kills, starts, strict=True)):
+        earliest = starts[index - 1]["at_ns"] if index else 0
+        latest = kills[index + 1]["at_ns"] if index + 1 < len(kills) else float("inf")
+        ready = min(row["at_ns"] for row in plans if start["at_ns"] < row["at_ns"] < latest)
+        before = list(_ownership(run.case, earliest, kill["at_ns"]))
+        after = list(_ownership(run.case, ready, latest))
+        needed(before and after, f"{run.case.id}: missing worker inventory across restart {index + 1}")
+        t0, old, _ = before[-1]
+        t1, new, _ = after[0]
+        needed(sum(old.values()), f"{run.case.id}: no shard ownership observed before restart {index + 1}")
+        require(sum(new.values()) == sum(old.values()),
+                f"{run.case.id}: ownership total changed across restart {index + 1}: {old} -> {new}")
+        moved = sum(max(count - new[node], 0) for node, count in old.items())
+        if moved:
+            earlier = [e for t, e in scrapes if earliest <= t <= t0]
+            later = [e for t, e in scrapes if t1 <= t < latest]
+            needed(earlier and later, f"{run.case.id}: no counters bracketing the changed inventory")
+            counter = "wren_shard_reassignments_total"
+            delta = _counter(later[0], counter) - _counter(earlier[-1], counter)
+            require(delta >= moved, f"{run.case.id}: {moved} changed owners across restart {index + 1}, "
+                    f"only {delta} reassignments")
+
+
+def _unfetched(run: Run, batches) -> int:
+    """Count consumed samples with no earlier valid worker response to the same trainer process."""
     never, sent = float("inf"), {}
     for row in run.case.stream("proxy"):
         if row["status"] == 200 and row["complete"] and row["records"] == len(row["sids"]):
             for sid in row["sids"]:
                 key = row["trainer_node"], row["pid"], sid
                 sent[key] = min(sent.get(key, never), row["send_ns"])
-    attempts = run.attempts.values() if attempts is None else attempts
     return sum(sent.get((record["node"], record["pid"], sid), never) > record["at_ns"]
-               for attempt in attempts for record in attempt.batches.values() for sid in record["sids"])
+               for record in batches for sid in record["sids"])
+
+
+def samples_without_fetch(run: Run, attempts=None) -> int:
+    attempts = run.attempts.values() if attempts is None else attempts
+    return _unfetched(run, (record for attempt in attempts for record in attempt.batches.values()))
 
 
 def fallbacks_counted(run: Run, before: Exposition, after: Exposition, attempts=None) -> None:
@@ -100,12 +164,16 @@ def _reassignment(scrapes, start, stop, reason):
     return (min(increases) - start) / NS
 
 
-def _worker_loss(case, scrapes, kill):
-    """Tie each observation to its own outage, even if another worker is killed later."""
+def _outage_end(case, kill):
     node, at = kill["nodes"][0], kill["at_ns"]
-    stop = min((row["at_ns"] for row in case.stream("lifecycle") if row["at_ns"] > at and
+    return min((row["at_ns"] for row in case.stream("lifecycle") if row["at_ns"] > at and
                 (row["kind"] == "kill_worker" or (row["kind"] == "start_workers" and node in row["nodes"]))),
                default=float("inf"))
+
+
+def _worker_loss(case, scrapes, kill):
+    """Tie each observation to its own outage, even if another worker is killed later."""
+    node, at, stop = kill["nodes"][0], kill["at_ns"], _outage_end(case, kill)
     reassigned = _reassignment(scrapes, at, stop, "worker_lost")
     down = [t for t, e in scrapes if at <= t < stop and e.value("wren_worker_up", worker=node) == 0]
     require(down, f"wren_worker_up{{worker={node}}} did not reach 0 during outage")
@@ -121,6 +189,7 @@ def worker_kill(ctx, seed):
     for kill in kills:
         node, at = kill["nodes"][0], kill["at_ns"]
         down, reassigned = _worker_loss(run.case, scrapes, kill)
+        details.append(_check_transfer(run, node, at, _outage_end(run.case, kill), "lost"))
         ctx.record_metric("worker_loss_detection_s", seed, down)
         ctx.record_metric("worker_loss_reassignment_s", seed, reassigned)
         details.append(_window(run, at, at + 120 * NS, f"kill of {node}",
@@ -135,6 +204,7 @@ def worker_slow(ctx, seed):
     end = _faults(run, "unthrottle")[0]
     scrapes = _metrics(run)
     reassigned = _reassignment(scrapes, start["at_ns"], end["at_ns"], "worker_slow")
+    transfer = _check_transfer(run, start["nodes"][0], start["at_ns"], end["at_ns"], "slow")
     ctx.record_metric("slow_worker_reassignment_s", seed, reassigned)
     clean = Run(ctx, "clean", seed)
     clean_scrapes = _metrics(clean)
@@ -144,7 +214,7 @@ def worker_slow(ctx, seed):
             "false slow-worker detection in the healthy run")
     detail = _window(run, start["at_ns"], end["at_ns"], "throttle", "slow_worker_max_wait_s", "slow_worker_overhead")
     run.check_exact()
-    return detail + "; stealing observed; trajectory exact"
+    return f"{detail}; {transfer}; trajectory exact"
 
 
 def slow_path(ctx, seed):
@@ -194,11 +264,34 @@ def slow_path(ctx, seed):
             f"{reassigned:.1f} s, then {records[worker]} of {total} samples, recovered; trajectory exact")
 
 
+def _frozen_progress(run: Run, freeze, thaw):
+    # The fault event precedes the individual signals. Start only after the final worker was stopped.
+    start, end = freeze["detail"].get("frozen_ns"), thaw["at_ns"]
+    needed(start is not None and freeze["at_ns"] <= start < end and
+           set(freeze["nodes"]) == set(thaw["nodes"]) == set(DATA_NODES),
+           f"{run.case.id}: missing all-worker freeze interval")
+    completed, batches = 0, []
+    for attempt in run.attempts.values():
+        for step in attempt.complete_steps():
+            if not all(start <= attempt.ends[step, rank]["at_ns"] < end for rank in range(attempt.world_size)):
+                continue
+            consumed = [attempt.batches[step, r, a] for r in range(attempt.world_size)
+                        for a in range(8 // attempt.world_size)]
+            if all(start <= batch["at_ns"] <= attempt.ends[step, batch["rank"]]["at_ns"] for batch in consumed):
+                completed += 1
+                batches.extend(consumed)
+    require(completed, f"{run.case.id}: no step consumed and completed by every rank while all workers were frozen")
+    unfetched = _unfetched(run, batches)
+    require(unfetched, f"{run.case.id}: all {completed} steps during the freeze used previously fetched samples")
+    return f"{completed} complete steps during the freeze, {unfetched} unfetched samples"
+
+
 def fallback(ctx, seed):
     run = Run(ctx, "fallback", seed)
     freeze, thaw = _faults(run, "freeze")[0], _faults(run, "thaw")[0]
     detail = _window(run, freeze["at_ns"], thaw["at_ns"] + 60 * NS, "freeze", "freeze_max_wait_s")
     run.check_exact()
+    progress = _frozen_progress(run, freeze, thaw)
     scrapes = _metrics(run)
     needed(len(scrapes) >= 2, "fallback case metrics missing")
     require(_counter(scrapes[-1][1], "wren_fallback_samples_total") > _counter(scrapes[0][1], "wren_fallback_samples_total"),
@@ -207,7 +300,7 @@ def fallback(ctx, seed):
                and row["complete"] and row["records"] > 0 and thaw["at_ns"] < row["start_ns"] <= row["end_ns"]]
     require(resumed, "trainers did not fetch from workers again after thaw")
     ctx.record_metric("thaw_fetch_s", seed, (min(resumed) - thaw["at_ns"]) / NS)
-    return detail + "; fallback samples bit-exact; worker fetches resumed"
+    return f"{detail}; {progress}; fallback samples bit-exact; worker fetches resumed"
 
 
 def coordinator_restart(ctx, seed):
@@ -234,6 +327,7 @@ def coordinator_restart(ctx, seed):
         needed(any(starts[0]["at_ns"] < t < kills[1]["at_ns"] for t in stamps),
                f"no {path} scrape between restarts")
         needed(any(t > starts[1]["at_ns"] for t in stamps), f"no {path} scrape after the second restart")
+    _check_recovered_ownership(run, scrapes, kills, starts, plans)
     previous = {}
     for _, exposition in scrapes:
         for name, labels, value in exposition.samples:
@@ -246,7 +340,7 @@ def coordinator_restart(ctx, seed):
                        "coordinator_max_wait_s")
                for n, (kill, start) in enumerate(zip(kills, starts))]
     run.check_exact()
-    return "; ".join(details) + "; plan and counters durable; trajectory exact"
+    return "; ".join(details) + "; plan, shard counts and counters reconciled; trajectory exact"
 
 
 def coordinator_plan_restart(ctx, seed):
@@ -278,27 +372,70 @@ def coordinator_plan_restart(ctx, seed):
     return f"plan identical after a kill that followed PLAN_BUILDING; {run.max_steps}-step job exact"
 
 
+def _transport_evidence(run, plan, on, off):
+    """Match faults to retries by trainer process and SID, even if a retry groups samples differently."""
+    consumed, received, failed = defaultdict(list), defaultdict(list), defaultdict(list)
+    faults = []
+    for attempt in run.attempts.values():
+        for batch in attempt.batches.values():
+            for sid in batch["sids"]:
+                consumed[batch["node"], batch["pid"], sid].append(batch["at_ns"])
+    for row in run.case.stream("proxy"):
+        ids = requested_samples(row, plan)
+        if not ids:
+            continue
+        peer = row["trainer_node"], row["pid"]
+        valid = valid_response(row, plan)
+        for sid in set(ids):
+            if valid:
+                received[peer + (sid,)].append((row["start_ns"], row["send_ns"]))
+            else:
+                failed[peer + (sid,)].append(row["start_ns"])
+        if not on["at_ns"] <= row["start_ns"] < off["at_ns"]:
+            continue
+        effect, at = row["impairment"], row.get("fault_ns")
+        if at is None or not row["start_ns"] <= at <= row["end_ns"]:
+            continue
+        if effect == "reset":
+            applied = not (row["status"] or row["complete"] or row["bytes"])
+        elif effect == "truncate":
+            applied = row["status"] == 200 and row["bytes"] > 0 and not row["complete"]
+        elif effect == "delay":
+            applied = row["status"] == 200 and row.get("held_ns", 0) >= on["detail"]["delay_s"] * NS
+        else:
+            continue
+        if applied:
+            faults.append((effect, peer, row["start_ns"], at, ids))
+    matched = dict.fromkeys(("reset", "truncate", "delay"), 0)
+    for effect, peer, original, at, ids in faults:
+        recovered = False
+        for sid in set(ids):
+            key = peer + (sid,)
+            use = min((t for t in consumed[key] if t >= original), default=None)
+            if use is None:
+                continue  # An unused speculative request cannot demonstrate a retry.
+            if any(start > original and start >= at and sent <= use for start, sent in received[key]):
+                recovered = True
+            elif not any(sent <= use for _, sent in received[key]):
+                # No cached or hedged response. Fallback can follow failed retries when no worker serves.
+                previous = max((t for t in consumed[key] if t < original), default=0)
+                require(any(start != original and previous < start <= use for start in failed[key]),
+                        f"{peer}: sid {sid} consumed without a retry after {effect}")
+        if recovered:
+            matched[effect] += 1
+    needed(all(matched.values()),
+           f"{run.case.id}: missing applied faults with a valid retry before consumption {matched}")
+    return matched
+
+
 def transport_retries(ctx, seed):
     run = Run(ctx, "transport", seed)
     on, off = _faults(run, "transport_on")[0], _faults(run, "transport_off")[0]
-    impaired = defaultdict(int)
-    for row in run.case.stream("proxy"):
-        if (not on["at_ns"] <= row["start_ns"] < off["at_ns"] or
-                row["path"].partition("?")[0] != "/v1/fetch" or not row["sids"]):
-            continue
-        # A selected truncation with no upstream frame (e.g. timeout or
-        # connection refusal) cannot exercise the client's short-body handling.
-        effect = row["impairment"]
-        if effect == "reset" and (row["status"] or row["complete"] or row["bytes"]):
-            continue
-        if effect == "truncate" and (row["status"] != 200 or row["complete"] or not row["bytes"]):
-            continue
-        if effect:
-            impaired[effect] += 1
-    needed(impaired.get("reset") and impaired.get("truncate"), f"{run.case.id}: impairments not applied {dict(impaired)}")
+    matched = _transport_evidence(run, ctx.need_plan(), on, off)
     detail = _window(run, on["at_ns"], off["at_ns"], "transport faults", "transport_max_wait_s")
     run.check_exact()
-    return f"{dict(impaired)} impaired fetches; " + detail + "; trajectory exact"
+    crc_probes(ctx, seed)
+    return f"{matched} faults with retries; both CRC probes recovered; {detail}; trajectory exact"
 
 
 def _clean_overhead(ctx, seed, *, report: bool) -> str:
@@ -332,7 +469,7 @@ def data_wait_clean_strict(ctx, seed):
 
 
 def _prefetch_depth(run: Run, training_pids=None) -> int:
-    """Max over processes and events of fetched-and-validated minus consumed samples."""
+    """Peak F(t) - C(t) from measurements.md. It includes delivered retries and subtracts fallback batches."""
     events = defaultdict(list)
     for row in run.case.stream("proxy"):
         if training_pids is not None and (row["trainer_node"], row["pid"]) not in training_pids:
@@ -356,7 +493,7 @@ def backpressure(ctx, seed):
     for kind in TRAINING_300:
         run = Run(ctx, kind, seed)
         depth = _prefetch_depth(run)
-        require(depth <= 512, f"{run.case.id}: a trainer held {depth} fetched-but-unconsumed samples (limit 512)")
+        require(depth <= 512, f"{run.case.id}: a trainer reached F(t) - C(t) = {depth} (limit 512)")
         depths[kind] = depth
     run = Run(ctx, "starvation", seed)
     start, end = _faults(run, "throttle")[0], _faults(run, "unthrottle")[0]
@@ -376,4 +513,4 @@ def backpressure(ctx, seed):
     needed(worker_peaks, "worker memory not sampled during starvation")
     require(max(worker_peaks) <= 1 << 30, f"worker memory.peak {max(worker_peaks)} > 1 GiB during starvation")
     run.check_exact()
-    return f"max prefetch depth {max(depths.values())}; RSS growth {growth >> 20} MiB; trajectory exact"
+    return f"peak F(t) - C(t) {max(depths.values())}; RSS growth {growth >> 20} MiB; trajectory exact"

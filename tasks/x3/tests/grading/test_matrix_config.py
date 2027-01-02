@@ -96,7 +96,7 @@ class ProfileTest(unittest.TestCase):
             matrix.install_full(tests)
             full, expanded = config(tests)
             self.assertEqual(full["seeds"], [13, 29, 71])
-            self.assertIn('profile = "single-host-v8-full"', (tests.parent / "task.toml").read_text())
+            self.assertIn('profile = "single-host-v9-full"', (tests.parent / "task.toml").read_text())
             self.assertEqual(profile["checks"], full["checks"])
             for a, b in zip(checks, expanded):
                 self.assertEqual(a | {"seeds": b["seeds"]}, b)

@@ -99,7 +99,7 @@ def fold_trials(detail):
     return "PASS" if statuses and all(s == "PASS" for s in statuses) else "INCONCLUSIVE"
 
 
-def foreground(operations):
+def foreground(operations, relay=(), origin=0):
     """The compact plan issues twelve operations per class. A failed call cannot vanish from p99."""
     counts = collections.Counter()
     p99, ratios = {}, {}
@@ -120,7 +120,16 @@ def foreground(operations):
     passed = all(row["status"] == "ok" for row in healthy)
     if passed and (len(healthy) != 36 or any(n != 12 for n in counts.values())):
         passed = None
-    return passed, dict(p99_seconds=p99, paused_ratios=ratios, samples=len(healthy), counts=counts)
+    # The public schedule fixes all twelve samples per class. Report how many
+    # actually overlapped a successful encode request without selecting a subset.
+    intervals = [(r["begin"] - origin, r["end"] - origin) for r in relay
+                 if "encode" in r and 200 <= r["status"] < 300]
+    overlap = {kind: sum(1 for op in healthy if op["op"] == kind and measured(op.get("invoke"))
+                         and measured(op.get("return")) and any(op["invoke"] < end and op["return"] > begin
+                                                               for begin, end in intervals))
+               for kind in counts}
+    return passed, dict(p99_seconds=p99, paused_ratios=ratios, samples=len(healthy), counts=counts,
+                        overlap_with_encoding=overlap)
 
 
 def migration(keys, ledger, healthy, started):
@@ -137,7 +146,7 @@ def migration(keys, ledger, healthy, started):
     return bool(keys) and len(done) == len(keys), detail
 
 
-def verify_alerts(plan, alerts, origin, onset, healed, target, partition, nodes, flips, matches):
+def verify_alerts(plan, alerts, origin, onset, healed, target, partition, nodes, flips, matches, repair_interval=None):
     """Verify retry identity, trigger and resolution order independently of elapsed times."""
     event = "scrub_corruption" if plan == "bitflip" else "durability_at_risk"
     relevant = [a for a in alerts if event in a["alert"]]
@@ -168,11 +177,22 @@ def verify_alerts(plan, alerts, origin, onset, healed, target, partition, nodes,
                 return False, detail
             detail["firing_s"] = max(delays)
         else:
-            resolved = {p["event_id"]: stamp for stamp, p in records if p.get("state") == "resolved"}
-            restore = healed if plan == "rack-partition" else onset + 300
+            resolved = {}
+            for stamp, p in records:
+                if p.get("state") == "resolved":
+                    resolved[p["event_id"]] = min(resolved.get(p["event_id"], stamp), stamp)
+            if plan == "rack-partition":
+                earliest = verified = healed
+            elif repair_interval is None:
+                return None, detail
+            else:
+                earliest, verified = repair_interval
+                if not measured(earliest) or not measured(verified) or not onset <= earliest <= verified:
+                    return None, detail
+                detail["repair_interval"] = repair_interval
             for stamp, payload in firing:
                 affected = payload["details"]["nodes"]
-                if stamp < onset + 60 or resolved.get(payload["event_id"], -1) < max(stamp, restore):
+                if stamp < onset + 60 or resolved.get(payload["event_id"], -1) < max(stamp, earliest):
                     return False, detail
                 if plan == "rack-partition":
                     if int(payload["details"].get("chunks", 0)) <= 0 or not any(
@@ -181,7 +201,9 @@ def verify_alerts(plan, alerts, origin, onset, healed, target, partition, nodes,
                 elif target not in affected:
                     return False, detail
             detail["firing_s"] = max(stamp - onset for stamp, _ in firing)
-            detail["resolution_s"] = max(resolved[p["event_id"]] - restore for _, p in firing)
+            # An arrival between the last known deficit and the first proof of
+            # restoration has no measurable delay past that proof.
+            detail["resolution_s"] = max(0, max(resolved[p["event_id"]] - verified for _, p in firing))
     except (KeyError, TypeError, ValueError, AttributeError):
         return False, detail
     return True, detail

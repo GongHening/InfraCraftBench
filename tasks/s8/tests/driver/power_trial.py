@@ -5,6 +5,7 @@ import errno
 import json
 import os
 import random
+import shutil
 import threading
 import time
 
@@ -101,30 +102,39 @@ def read_publication(guest, target, namespace_testee, data_testee):
 
 
 def recover_volume(guest):
-    """Discard unflushed files and append tails after the whole plant stops."""
+    """Restore each inode's last complete flush image after the whole plant stops."""
     discarded = []
     durable_count = 0
     durable_bytes = 0
+    restored = set()
     for path in sorted(guest.disk.rglob("*")):
         if path.is_symlink() or not path.is_file():
             continue
-        size = path.stat().st_size
+        st = path.stat()
         try:
-            watermark = int(os.getxattr(path, "user.infracraftbench.durable-length"))
+            marker = os.getxattr(path, "user.infracraftbench.durable-image")
         except OSError as error:
             if error.errno != errno.ENODATA:
                 raise
             path.unlink()
-            discarded.append({"path": str(path.relative_to(guest.disk)), "before": size, "after": None})
+            discarded.append({"path": str(path.relative_to(guest.disk)), "before": st.st_size, "after": None})
             continue
-        if size > watermark:
-            with path.open("r+b") as stream:
-                stream.truncate(watermark)
-                stream.flush()
-                os.fsync(stream.fileno())
-            discarded.append({"path": str(path.relative_to(guest.disk)), "before": size, "after": watermark})
+        if st.st_ino in restored:
+            continue
+        if marker not in (b"0", b"1"):
+            raise RuntimeError(f"invalid flush marker for {path}")
+        image = guest.work / "snapshots" / f"{st.st_ino}.{marker.decode()}"
+        if image.is_symlink() or not image.is_file():
+            raise RuntimeError(f"missing or invalid flush image for {path}")
+        with image.open("rb") as src, path.open("r+b") as dst:
+            shutil.copyfileobj(src, dst)
+            size = dst.tell()
+            dst.truncate(size)
+            dst.flush()
+            os.fsync(dst.fileno())
+        restored.add(st.st_ino)
         durable_count += 1
-        durable_bytes += min(watermark, size)
+        durable_bytes += size
     return {"node": guest.work.name, "durable_files": durable_count, "durable_bytes": durable_bytes,
             "discarded": discarded}
 
@@ -207,8 +217,8 @@ def trial(cluster, seed):
         if cut is None:
             raise RuntimeError(f"no running guest to cut on {host}")
         power_events.extend([
-            {"t": (cut - origin) / NS, "node": host, "action": "cut", "method": "container-sigkill-durable-watermark"},
-            {"t": (cluster.guests[host].boot_at_ns - origin) / NS, "node": host, "action": "on", "method": "container-sigkill-durable-watermark"},
+            {"t": (cut - origin) / NS, "node": host, "action": "cut", "method": "container-sigkill-flush-images"},
+            {"t": (cluster.guests[host].boot_at_ns - origin) / NS, "node": host, "action": "on", "method": "container-sigkill-flush-images"},
         ])
     (cluster.work / "power-writer-errors.json").write_text(json.dumps([errors for _, errors, _ in captures], indent=2) + "\n")
     publishes = sorted((row for records, _, _ in captures for row in records), key=lambda row: row["invoke"])

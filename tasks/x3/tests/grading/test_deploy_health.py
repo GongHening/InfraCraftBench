@@ -128,7 +128,8 @@ class ProofTest(unittest.TestCase):
         self.checks = json.loads((TESTS / 'grading/checks.json').read_bytes())
         sha = 'a' * 64
         lock = save(self.out, 'runtime-lock.json', {})
-        plan = save(self.out, 'native/plan.json', {'cases': [{'family': f, 'seed': 29} for f in FAMILIES]})
+        seeds = json.loads((TESTS / 'profile.json').read_bytes())['seeds']
+        plan = save(self.out, 'native/plan.json', {'cases': [{'family': f, 'seed': s} for f in FAMILIES for s in seeds]})
         self.binding = dict(nonce=sha, submission_sha256=sha, evaluator_materials_sha256=sha, plan_sha256=plan['sha256'])
         save(self.out, 'native/driver-request.json', self.binding)
         env = dict(runtime_lock_sha256=lock['sha256'], dataset_manifest_sha256=sha, clock='host CLOCK_MONOTONIC',

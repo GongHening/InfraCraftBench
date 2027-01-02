@@ -20,6 +20,7 @@ DRIVER = runpy.run_path(str(HERE/"driver.py"))
 RUN = DRIVER["run_trials"].__globals__
 PROFILE, behavior, relay, scenario = (DRIVER[name] for name in ("PROFILE", "behavior", "relay", "scenario"))
 import runtime  # noqa: E402  (driver.py puts evaluator/ on the path)
+import preload  # noqa: E402
 
 
 def tree(folder):
@@ -219,28 +220,52 @@ class ObservationTests(unittest.TestCase):
         with self.assertRaises(ConnectionError):
             runtime.address("http://:8080")
 
-    def durability(self, lose=(), forget=(), late=()):
-        """600 acknowledged new keys, the last 80 of them during the incident."""
+    def durability(self, lose=(), forget=(), late=(), lose_receipts=(), healthy=520):
+        """600 acknowledged new keys, with 60 scheduled during mixed warm-up."""
         puts = [dict(op="put", status="ok", key=f"kv/{i:04x}", id=i, version="1", write_hash=str(i),
-                     scheduled=0 if i < 520 else 2) for i in range(600)]
+                     session=f"s{i}", sequence="1", scheduled=(12+i/10 if i < healthy else 73+(i-healthy)/10)*1e9)
+                for i in range(600)]
+        # A preloaded key is overwritten during the incident. A separate race
+        # has an acknowledged write outside the scheduled ledger.
+        puts += [dict(puts[-1], id=600, key="kv/0258", session="overwrite", version="2", write_hash="600"),
+                 dict(op="put", status="ok", key="kv/0259", id=1_000_001, version="1", write_hash="601",
+                      session="race", sequence="1")]
+        initial = {e["key"]:{} for e in puts}
+        initial["kv/0258"] = {"version":"1"}
         def ledger(*args, **_):
             role = args[-1]
-            rows = [dict(key=e["key"], status="ok", version="1", value_hash=e["write_hash"]) for e in puts
-                    if role in ("d1", "d2", "d3") and not (e["id"] in lose and role != "d1")]
+            rows = []
+            wanted = json.loads((Path(folder)/"ledger-keys.json").read_text())
+            for event in puts:
+                key = event["key"]
+                nodes = sorted(preload.placement(key.encode()))
+                if role not in nodes:
+                    continue
+                token = f"session/{event['session']}/1"
+                self.assertEqual(wanted[key], [token])
+                if event["id"] in lose and role != nodes[0]:
+                    rows.append(dict(key=key, status="not-found"))
+                    continue
+                receipt = dict(digest=event["session"], response=relay.ok(event["version"]))
+                missing = event["id"] in lose_receipts and role != nodes[0]
+                rows.append(dict(key=key, status="ok", version=event["version"], value_hash=event["write_hash"], session_key=token,
+                                 receipts={token:None if missing else receipt}, **receipt))
             return Mock(stdout=json.dumps(rows))
         pending = set(late)
         def invoke(gateway, plan, index, request):
             number = int(base64.b64decode(request["key"]).hex(), 16)
-            row = dict(op="get", key=f"kv/{number:04x}", status="ok", code=None, version="1", value_hash=str(number))
+            row = dict(op="get", key=f"kv/{number:04x}", status="ok", code=None, version=puts[number]["version"],
+                       value_hash=str(number))
             if number in pending:
                 pending.discard(number)
                 row.update(status="info", code="TIMEOUT")
             return dict(row, status="error", code="NOT_FOUND") if number in forget else row
         with tempfile.TemporaryDirectory() as folder:
             cluster = Mock(info={role:dict(pid=0, exit=137) for role in (*runtime.DATA, *runtime.CONTROLS, "g1")},
-                           events=[], onset_ns=1, root=Path(folder), raw=Path(folder), path=Path(folder), endpoints={}, utility=ledger)
+                           events=[], onset_ns=scenario.ONSET*10**9, root=Path(folder), raw=Path(folder), path=Path(folder),
+                           endpoints={}, utility=ledger)
             with patch.object(scenario, "invoke", invoke):
-                return scenario.durability(cluster, "sustained", 7, list(puts), {e["key"]:{} for e in puts})
+                return scenario.durability(cluster, "sustained", 7, list(puts), initial)
 
     def test_writes_acknowledged_during_the_incident_survive_the_crash(self):
         self.assertEqual(self.durability(), 520)
@@ -251,6 +276,58 @@ class ObservationTests(unittest.TestCase):
                     self.durability(lose=[number])
                 with self.assertRaises(AssertionError):
                     self.durability(forget=[number])
+        for number in (5, 590, 600, 1_000_001):
+            with self.subTest(write=number), self.assertRaisesRegex(AssertionError, "record and receipt"):
+                self.durability(lose_receipts=[number])
+
+    def test_ledger_minimum_includes_warm_up_but_excludes_incident_writes(self):
+        self.assertEqual(self.durability(healthy=512), 512)
+        with self.assertRaisesRegex(AssertionError, "only 511"):
+            self.durability(healthy=511)
+
+    def test_load_overwrites_need_historical_receipts_and_the_latest_record_on_two_volumes(self):
+        key = "kv/6b"
+        nodes = sorted(preload.placement(key.encode()))
+        old, new = "session/a/1", "session/b/1"
+        writes = {old:dict(version="2", write_hash=scenario.sha256(b"a")),
+                  new:dict(version="3", write_hash=scenario.sha256(b"b"))}
+        receipts = {old:dict(digest="first", response=relay.ok(2)), new:dict(digest="last", response=relay.ok(3))}
+        def volume(current, missing=()):
+            value = dict(key=key, value=scenario.binary(b"a" if current == old else b"b"), session_key=current,
+                         deleted=False, version=int(writes[current]["version"]), **receipts[current])
+            data = {k.encode():json.dumps(v).encode() for k, v in {key:value, **receipts}.items() if k not in missing}
+            with patch.object(preload, "Rocks") as db:
+                db.return_value.__enter__.return_value.read.side_effect = data.get
+                return list(preload.snapshot(None, [key], include_missing=True, receipts={key:[old, new]}))
+        def verify(*volumes, pending=None):
+            scenario.verify_ledger(dict(zip(nodes, volumes)), {key:writes}, pending or {}, {key:{"version":"1"}})
+        full, stale = volume(new), volume(old, [new])
+        verify(full, full, stale)
+        for token in (old, new):
+            with self.subTest(missing=token), self.assertRaises(AssertionError):
+                verify(full, volume(new, [token]), volume(new, [token]))
+        with self.assertRaises(AssertionError):
+            verify(full, stale, stale)
+        # Two copies of the newest value and two receipts, only one co-located.
+        with self.assertRaises(AssertionError):
+            verify(full, volume(new, [new]), volume(old))
+        for token, change in ((old, {"response":relay.ok(1)}), (old, {"digest":"other"}),
+                              (new, {"response":dict(relay.ok(3), definite=1)})):
+            bad = volume(new)
+            bad[0]["receipts"][token].update(change)
+            with self.subTest(receipt=token, change=change), self.assertRaises(AssertionError):
+                verify(full, bad, stale)
+        # A later write with an unknown outcome can supersede a durable value.
+        ahead = volume(new)
+        ahead[0].update(session_key="session/c/1", version="4", response=relay.ok(4), digest="pending",
+                        value_hash=scenario.sha256(b"c"))
+        with self.assertRaises(AssertionError):
+            verify(full, ahead, stale)
+        pending = {key:{"session/c/1":dict(write_hash=scenario.sha256(b"c"))}}
+        verify(full, ahead, stale, pending=pending)
+        ahead[0].update(version="5", response=relay.ok(5))
+        with self.assertRaises(AssertionError):
+            verify(full, ahead, stale, pending=pending)
 
     def test_nodes_stop_in_order_after_sigterm(self):
         def regression(code):

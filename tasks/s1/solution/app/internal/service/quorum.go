@@ -162,13 +162,15 @@ func (g *gateway) adopt(ctx context.Context, key, path string, known Header) (Re
 	switch order := newest.compare(known); {
 	case order < 0:
 		return Record{}, errors.New("the replicas have lost a record")
-	case order == 0:
-		return newest, nil // nothing was ever written, or the index is right
+	case order == 0 && (newest.Version != 0 || newest.Fence == g.lineage.Fence || len(found) == 3):
+		return newest, nil
 	case len(found) == 3 && copies >= 2:
 		g.remember(newest)
 		return newest, nil
 	}
-	newest.Fence = g.lineage.Fence
+	// Two empty replies can hide a first write on the absent replica. Fence
+	// the absence on a quorum before answering, without consuming version 1.
+	newest.Key, newest.Fence = key, g.lineage.Fence
 	return newest, g.commit(newest)
 }
 

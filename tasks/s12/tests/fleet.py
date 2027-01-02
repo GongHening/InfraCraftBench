@@ -154,6 +154,7 @@ class BlobHandler(http.server.BaseHTTPRequestHandler):
         if mode == "refused":
             code = 503
         transferred = 0
+        first_body_ns = None
         with self.server.connection_limit:
             try:
                 self.send_response(code)
@@ -180,6 +181,8 @@ class BlobHandler(http.server.BaseHTTPRequestHandler):
                             local_due = started / 1e9 + (transferred + len(block)) / 100_000_000
                             time.sleep(max(0, max(deadline, local_due) - time.monotonic()))
                             self.wfile.write(block)
+                            if first_body_ns is None:
+                                first_body_ns = time.monotonic_ns()
                             transferred += len(block)
                         if mode == "altered" and transferred == size and transferred > ALTERED_BYTE:
                             self.server.record_disturbance(name, mode, started)
@@ -189,7 +192,7 @@ class BlobHandler(http.server.BaseHTTPRequestHandler):
                 self.server.observations.append({
                     "path": name, "status": code, "bytes": transferred, "disturbance": mode,
                     "peer": self.client_address[0], "started_ns": started,
-                    "ended_ns": time.monotonic_ns(),
+                    "first_body_ns": first_body_ns, "ended_ns": time.monotonic_ns(),
                 })
 
 
@@ -223,7 +226,7 @@ class Engine:
 
 
 class Fleet:
-    def __init__(self, root, runtime, built, plan, run_id, image):
+    def __init__(self, root, runtime, built, plan, run_id, image, pair_seed=None):
         self.root = root
         self.root.mkdir(mode=0o700)
         self.runtime = runtime
@@ -235,7 +238,8 @@ class Fleet:
         self.namespace = "s12-" + uuid.uuid4().hex[:12]
         self.stack = contextlib.ExitStack()
         self.devices = {node: Engine(node, root) for node in DEVICES}
-        self.salt = secrets.token_bytes(16)
+        self.salt = (hashlib.sha256(f"S12/simaccel/{plan['seed']}/{pair_seed}".encode()).digest()[:16]
+                     if pair_seed else secrets.token_bytes(16))
         (self.device_cpus, self.participant_cpus, self.dispatch_cpus,
          self.collector_cpus, self.snapshot_cpus) = cpu_partition()
         self.blob_token = secrets.token_urlsafe(24)
@@ -549,7 +553,8 @@ def _content_event(data):
         return False
 
 
-def request(address, method, path, headers=None, value=None, timeout=20, chunks=False, abandon=None, first_content=None):
+def request(address, method, path, headers=None, value=None, timeout=20, chunks=False, abandon=None, first_content=None,
+            total_timeout=None):
     connection = http.client.HTTPConnection(*address, timeout=timeout)
     payload = (json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode()
                if value is not None and not isinstance(value, bytes) else None)
@@ -558,54 +563,59 @@ def request(address, method, path, headers=None, value=None, timeout=20, chunks=
     row = dict(status=0, response_headers={}, response=b"", chunks=[], headers_ns=None,
                sent_ns=None, ended_ns=None, client_closed=False, error=None)
     parts = bytearray()
-    cutoff = time.monotonic() + max(timeout, REQUEST_LIMIT_S)
     try:
         # Measure the wire send after socket setup so connect scheduling is not mistaken for admission.
         connection.connect()
         sock = connection.sock
         row["sent_ns"] = time.monotonic_ns()
+        cutoff = row["sent_ns"] / 1e9 + (total_timeout if total_timeout is not None else max(timeout, REQUEST_LIMIT_S))
         try:
             connection.request(method, path, body=payload, headers=headers or {})
         except (BrokenPipeError, ConnectionResetError):
             pass  # A server may refuse a body early. Its answer is then waiting to be read.
+        if total_timeout is not None:
+            sock.settimeout(max(0.001, min(timeout, cutoff - time.monotonic())))
         response = connection.getresponse()
         row["headers_ns"] = time.monotonic_ns()
         row["status"] = response.status
         row["response_headers"] = headers_lower(response.getheaders())
         lines = event_start = 0
-        while part := (response.readline() if abandon else response.read1(65536)):
+        while not response.isclosed():
+            remaining = cutoff - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("the answer did not end in time")
+            sock.settimeout(min(timeout, remaining))
+            part = response.readline() if abandon else response.read1(65536)
+            if not part:
+                break
             parts.extend(part)
             if chunks:
                 row["chunks"].append([time.monotonic_ns(), len(parts)])
-            if first_content is not None:
+            if first_content is not None or abandon:
                 # Release the barrier only after the complete frame delimiter is
                 # in the wire capture. Headers, a role and a partial line do not count.
-                while (end := parts.find(b"\n\n", event_start)) >= 0:
-                    block = parts[event_start:end]
-                    event_start = end + 2
-                    data = b"\n".join(line[5:].lstrip(b" ") for line in block.split(b"\n")
-                                       if line.startswith(b"data:"))
-                    if _content_event(data):
+                from evidence import stream_events
+                for data, event_start in stream_events(parts, event_start):
+                    if not _content_event(data):
+                        continue
+                    if first_content is not None:
                         first_content.set()
                         first_content = None
+                    lines += 1
+                    if lines == abandon:
+                        row["client_closed"] = True
                         break
-            if abandon and part.startswith(b"data: ") and _content_event(part[6:].strip()):
-                lines += 1
-                if lines == abandon:
-                    row["client_closed"] = True
+                if row["client_closed"]:
                     break
-            if response.isclosed():
-                break
-            if time.monotonic() >= cutoff:
-                raise TimeoutError("the answer did not end in time")
-            sock.settimeout(max(0.001, min(timeout, cutoff - time.monotonic())))
+        if total_timeout is not None and time.monotonic() > cutoff:
+            raise TimeoutError("the answer did not end in time")
     except (OSError, http.client.HTTPException) as error:
         if row["sent_ns"] is None:
             row["sent_ns"] = time.monotonic_ns()
         row["error"] = str(error)
         row["watchdog"] = isinstance(error, TimeoutError)
     finally:
-        connection.close()
         row["ended_ns"] = time.monotonic_ns()
+        connection.close()
         row["response"] = bytes(parts)
     return row

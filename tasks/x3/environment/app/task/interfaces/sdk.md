@@ -35,7 +35,8 @@ Config keys: `base_url`, `token` (strings, required), `timeout_ms` (default 5000
 
 Inside `args` every integer is a decimal string (including nested job specs and quota
 vectors); booleans stay booleans. On HTTP the SDK sends JSON integer literals with all
-64 bits. A result frame is `{"id":N,"result":"ok","value":V,"attempts":A,"http_status":S}`
+64 bits. This includes `max_staleness.prefetch_groups` when submitting an adaptive job.
+A result frame is `{"id":N,"result":"ok","value":V,"attempts":A,"http_status":S}`
 where `V` is the response body with every JSON integer replaced by its exact decimal
 string. An error frame is `{"id":N,"result":"error","code":C,"retryable":B,"attempts":A,"http_status":S}`.
 

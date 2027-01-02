@@ -1,14 +1,13 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
-# WL-F2-OVER: WL-F2-CODE requests offered in two phases, the first of which offers more requests per
-# second than the devices of the deployment together complete. It is used by REQ-F2-PRE-002. Field meanings: README.md.
+# WL-F2-OVER: WL-F2-CODE requests offered in two phases for REQ-F2-PRE-002. Field meanings: README.md.
 name: WL-F2-OVER
 since: 3
 description: >-
   The request shapes of WL-F2-CODE, offered open-loop in two phases:
   an overload phase at 21.5 requests per second for 12 s, then, once every request of that phase has
-  ended, a phase at 5.5 requests per second for 12 s. The overload phase
-  offers more requests per second than the devices of the deployment together complete, so the in-flight limit of
-  REQ-F2-ERR-001 is reached at the addresses of the llm service and requests wait for device memory.
+  ended, a phase at 5.5 requests per second for 12 s. The overload phase can cause requests to wait
+  for device memory or reach the per-address in-flight limit of REQ-F2-ERR-001. This depends on
+  service speed, routing and how many llm addresses the deployment exposes.
 source:
   dataset: "Azure LLM inference trace 2023 (code), as in WL-F2-CODE.yaml"
   file: AzureLLMInferenceTrace_code.csv
@@ -46,9 +45,10 @@ tenant: bench                     # every request carries Authorization: Bearer 
 response_wait_ms: 600000   # the grader waits this long, from the moment a request was completely sent, for the end of its response
 statuses: >-
   A response with status 503 is a rejected request: it is allowed in the overload phase and does not
-  count as a success. In the recovery phase every request must succeed (REQ-F2-ERR-001). A request
-  that is not answered with 503 must succeed within response_wait_ms
-  (REQ-F2-PRE-002).
+  count as a success. REQ-F2-PRE-002 counts requests first sent completely during the overload phase
+  that succeed, including responses completed while draining. In the recovery phase every request
+  must succeed (REQ-F2-ERR-001). A request that is not answered with 503 must succeed
+  within response_wait_ms (REQ-F2-PRE-002).
 warmup_s: 0                       # the overload phase is the object of the test; there is no warm-up
 window_s: 24   # the two phases together, without the time between them
 seed: per-run                     # the fixed seed of the check

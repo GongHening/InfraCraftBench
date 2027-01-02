@@ -5,9 +5,9 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import secrets
 import time
 
+from private_draw import private_bytes
 from toolkit.fixtures import Seed, SIZE_MIB
 
 KIT_FILES = ("simaccel-daemon", "simaccel-control", "libsimaccel.so", "libsimtok.so")
@@ -17,6 +17,10 @@ SCALE = 1024 * 1024
 
 def json_write(path, data):
     path.write_text(json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False))
+
+
+def device_salt(family, seed):
+    return private_bytes(f"SimAccel/{family}/{seed}", 16)
 
 
 class SimAccel:
@@ -46,8 +50,8 @@ class SimAccel:
         return self.driver.docker("run", *docker_args, self.driver.base, *args,
                                   timeout=100, capture_output=True).stdout
 
-    def init(self):
-        (self.private / "salt").write_bytes(secrets.token_bytes(16))
+    def init(self, family):
+        (self.private / "salt").write_bytes(device_salt(family, self.seed))
         canary = self.evaluator_tool(
             "python3", "-B", "-c",
             "from pathlib import Path; from simaccel_oracle import canary; "

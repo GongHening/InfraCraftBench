@@ -335,7 +335,7 @@
   {
     "id": "REQ-S20-BKP-002",
     "level": "MUST",
-    "text": "Prefetch is bounded: each trainer process holds at most 512 fetched-but-unconsumed samples at every instant, its RSS grows by at most 256 MiB while all trainer nodes are throttled to 5% CPU for 60 s, each worker memory.peak stays at most 1 GiB in that case, and the order is unchanged afterwards.",
+    "text": "Each trainer process holds at most 512 fetched-but-unconsumed samples at every instant. Grading uses the observable bound F(t) - C(t) <= 512 at every event as defined in measurements.md. Each process's RSS grows by at most 256 MiB while all trainer nodes are throttled to 5% CPU for 60 s, each worker memory.peak stays at most 1 GiB in that case, and the order is unchanged afterwards.",
     "checks": [
       "S20-BKP-002"
     ],

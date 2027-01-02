@@ -56,6 +56,8 @@ type Hooks struct {
 
 // Config describes a node.
 type Config struct {
+	Group    string // nonempty when the service owns a shared peer listener
+	Clock    ClockAnchor
 	Self     string
 	Nodes    []NodeInfo // the whole inventory, in inventory order
 	Members  []string   // the initial members (config.members); used only on a fresh data volume
@@ -376,16 +378,18 @@ func Open(cfg Config) (*Node, error) {
 
 // Start opens the peer port and starts the node's goroutines.
 func (n *Node) Start() error {
-	ln, err := net.Listen("tcp", n.info[n.self].Peer)
-	if err != nil {
-		return err
+	if n.cfg.Group == "" {
+		ln, err := net.Listen("tcp", n.info[n.self].Peer)
+		if err != nil {
+			return err
+		}
+		n.ln = ln
 	}
-	n.ln = ln
 	n.peers = map[string]*peer{}
 	hello := frame(frameHello, []byte(n.self))
 	for _, ni := range n.cfg.Nodes {
 		if ni.Name != n.self {
-			n.peers[ni.Name] = newPeer(ni.Name, ni.Peer, hello, n.stopc)
+			n.peers[ni.Name] = newPeer(ni.Name, ni.Peer, n.cfg.Group, hello, n.stopc)
 		}
 	}
 	// A fresh shard can elect as soon as its peers open their listeners.
@@ -400,7 +404,9 @@ func (n *Node) Start() error {
 			n.ctrl(n.r.Campaign)
 		}()
 	}
-	go n.acceptLoop()
+	if n.ln != nil {
+		go n.acceptLoop()
+	}
 	go n.run()
 	go n.applyLoop()
 	go n.snapshotLoop()

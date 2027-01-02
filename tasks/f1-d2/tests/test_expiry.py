@@ -1,4 +1,9 @@
 """Offline tests of the check that lets hundreds of thousands of keys expire at one moment, with a few thousand."""
+from contextlib import ExitStack
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, patch
@@ -24,12 +29,11 @@ class SetsTest(unittest.TestCase):
                 sets = d2_expiry.Sets(ctx, control)
                 self.assertEqual({name: len(frames) for name, frames in sets.probes().items()},
                                  {"GET": 4096, "PUT": 100})
-                channels = [_bulk.Channel(ctx) for _ in range(d2_expiry.WRITERS)]
-                begin, end = sets.expire(channels, 0)
-                self.assertLess(begin, end)
-                sets.scan_dead_keys(0.2)
-                for channel in channels:
-                    channel.close()
+                with ExitStack() as writers:
+                    channels = [writers.enter_context(_bulk.Channel(ctx)) for _ in range(d2_expiry.WRITERS)]
+                    begin, end = sets.expire(channels, 0)
+                    self.assertLess(begin, end)
+                    self.scan_once(sets)
                 sets.fill_up()
                 with _bulk.Channel(ctx) as channel:
                     sets.write_dead_keys(channel)
@@ -57,6 +61,34 @@ class SetsTest(unittest.TestCase):
         store(112.0)
         with self.assertRaisesRegex(TestFailure, "REQ-F1-ROB-004"):
             store(112.001)
+
+    def scan_once(self, sets):
+        # Advance virtual time only after both real SCAN replies. Leave socket deadlines on real time.
+        clock = SimpleNamespace(monotonic=MagicMock(return_value=0.0))
+        original = Wire.scan
+
+        def advance():
+            clock.monotonic.return_value += 3.0
+
+        replies = threading.Barrier(2, action=advance, timeout=10.0)
+
+        def scan(connection, *args):
+            page = original(connection, *args)
+            replies.wait()
+            return page
+
+        def delayed_workers(jobs):
+            advance()  # Starting the workers takes a whole observation window.
+            return _bulk.run_all(jobs)
+
+        with patch.object(Wire, "scan", scan), patch.multiple(d2_expiry, time=clock, run_all=delayed_workers):
+            self.assertEqual(sets.scan_dead_keys(), (3.0, 6.0))
+        self.assertEqual(sets.ctx.notes["scans_of_dead_keys"], [1, 1])
+
+    def test_scan_requires_both_connections(self):
+        with Stub() as stub, patch.object(d2_expiry, "run_all", return_value=[1, 0]):
+            with self.assertRaisesRegex(Inconclusive, "both connections"):
+                d2_expiry.Sets(Context(stub), None).scan_dead_keys()
 
     def test_a_correct_server(self):
         self.check()
@@ -96,25 +128,40 @@ class JudgeTest(unittest.TestCase):
         with self.assertRaises(Inconclusive):
             self.judge(start=1.0 + INTERVAL_S)
 
-    def observe(self, answered, generator=None):
-        """What observed() makes of the GET counter at the beginning and at the end, one second apart."""
-        report = {"start": 0.0, "waited": {"GET": [0.001] * 1000, "PUT": [0.001] * 1000}}
+    def observe(self, rate=12_000, generator=None, stalled=None, records=True):
+        report = {"start": 0.0, "waited": {"GET": [0.001] * 3000, "PUT": [0.001] * 3000}}
         job = SimpleNamespace(wait_active=lambda: None, stop=lambda: None, proc=SimpleNamespace(poll=lambda: generator))
         prober = MagicMock()
         prober.__enter__.return_value.stop.return_value = report
-        with patch.object(d2_expiry, "LoadJob", return_value=job), patch.object(d2_expiry, "run_args"), \
+        with TemporaryDirectory() as tmp, patch.object(d2_expiry, "LoadJob", return_value=job) as launch, \
+                patch.object(d2_expiry, "run_args", return_value=["idload"]), \
                 patch.object(d2_expiry, "Prober", return_value=prober), \
-                patch.object(d2_expiry, "_gets_answered", side_effect=answered), \
-                patch.object(d2_expiry, "time", SimpleNamespace(monotonic=MagicMock(side_effect=[0.0, 1.0]))):
-            with d2_expiry.observed(Context(None), "test", {}) as periods:
-                periods.append((0.0, 1.0))
+                patch.object(d2_expiry, "time", SimpleNamespace(monotonic=MagicMock(side_effect=[0.0, 3.0]))):
+            with d2_expiry.observed(Context(None, out=Path(tmp)), "test", {}) as periods:
+                periods.append((0.0, 3.0))
+                args = launch.call_args.args[1]
+                path = Path(args[args.index("--progress-jsonl") + 1])
+                with path.open("w") as log:
+                    for i in range(31 if records else 0):
+                        n = i * rate // 10
+                        row = {"at_ns": i * 100_000_000}
+                        for op in ("GET", "PUT"):
+                            sent = rate if op == stalled and 10 <= i <= 20 else n
+                            row[op] = dict(scheduled=n, sent=sent, answered=sent, ok=sent, failed=0)
+                        print(json.dumps(row), file=log)
+                    log.write('{"at_ns":')       # termination interrupted the last sample
 
     def test_the_workload_has_to_run(self):
-        self.observe([1000, 13_000])
+        self.observe()
         with self.assertRaisesRegex(TestFailure, "only 5000 GETs per second"):
-            self.observe([1000, 6000])
+            self.observe(rate=5000)
         with self.assertRaises(Inconclusive):
-            self.observe([1000, 13_000], generator=1)
+            self.observe(generator=1)
+        with self.assertRaises(Inconclusive):
+            self.observe(records=False)
+        for op in ("GET", "PUT"):
+            with self.subTest(op), self.assertRaisesRegex(TestFailure, f"no WL-F1-A {op} progress"):
+                self.observe(stalled=op)
 
 
 if __name__ == "__main__":

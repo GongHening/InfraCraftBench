@@ -126,7 +126,10 @@ hold under every plan; liveness requirements hold once the stated recovery time 
 records every request's invocation and response on its own monotonic clock at the
 pipe boundary. A response `ETIMEDOUT`, no response within the evaluator's wait (at
 least 16 s), or a killed testee makes a mutation **ambiguous**; ambiguous reads are
-discarded. Every other error is definite. The evaluator never uses a submitted log, metric or claim as evidence.
+discarded. Every other error is definite. Client observations determine the
+outcomes of operations independently of submitted logs, metrics and claims.
+The separate role observation in §6.10 uses `/status` as specified in
+`interfaces/observability.md`.
 
 **5.2 Histories.** Workloads use independent *cells*: evaluator-created directories
 whose subtrees are only touched by that cell's clients (three to five clients per
@@ -191,9 +194,9 @@ Missing observations are never assigned artificial values.
   clone and publish takes effect atomically across all shards it touches. Under every fault
   plan of §4, each recorded cell history (§5.2) is linearizable under the namespace
   model; a renamed entry is never observed at both its source and destination, or at
-  neither. Directory inodes stay spread over the shards: during the evaluator's
-  mkdir-heavy phase, each shard's three replica `data_dir`s together grow by at
-  least 12% of the growth of all twelve.
+  neither. The evaluator measures directory spread indirectly during its
+  mkdir-heavy phase. Each shard's three replica `data_dir`s together grow by at
+  least 12% of the growth of all twelve, using total regular-file lengths.
 * **REQ-S8-TXN-002 (MUST):** Readers are isolated: lookup, stat and readdir never
   observe an intermediate state of a multi-shard operation, including a pending,
   aborted or crashed one. A reader that encounters an undecided operation waits for
@@ -365,8 +368,9 @@ and successful retries are still checked independently of elapsed time.
 * **REQ-S8-PERF-001 (MUST):** Compare the successful fraction and p99
   latency over the 90 s baseline window (§5.4).
 * **REQ-S8-PERF-002 (MUST):** Under the same load, kill the observed shard
-  leader, restart it after 3 s and observe a different leader on that shard.
-  Compare the time to first observe the successor, the successful fraction
+  leader, restart it after 3 s and observe a different replica on that shard
+  reporting `leader` via `/status`. Compare the time from the kill to the
+  first such observation, the successful fraction
   over the 60 s following the kill, the longest run of one-second intervals
   without a successful completion, and the largest p99 latency among the ten
   consecutive five-second windows starting 10 s after the kill.

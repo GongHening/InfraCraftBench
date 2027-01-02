@@ -1,6 +1,6 @@
 {
   "task": "S18",
-  "profile": "single-host-v2.3-compact1",
+  "profile": "single-host-v2.4",
   "seeds": [
     17,
     43,

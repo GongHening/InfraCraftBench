@@ -23,8 +23,9 @@ The first delivery receives HTTP 503. Retry with the same event_id and identical
 wire payload until the webhook accepts the event with HTTP 204. Send no other
 firing alert before that retry is accepted. Deliver a resolution after
 the final injected delay ends. In jitter this is the final on-to-off transition.
-The single-host profile stops the nodes of the load plans 26 s after the incident, so
-the webhook must have accepted the resolution by then.
+In the single-host profile the webhook must accept the resolution by the scheduled
+end of load, 26 s after the incident ends. In jitter the incident includes the final
+6 s off interval.
 The webhook can refuse alerts with 503 for a longer time, and the controller that
 sends them can be killed. Another controller then continues with the same event: it
 repeats the same bytes until they are accepted, at least once in 60 s. In the control

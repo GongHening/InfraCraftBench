@@ -1,6 +1,7 @@
 // INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 
-package main
+// Package sdk implements the native KVP client and its retry policy.
+package sdk
 
 import (
 	"bytes"
@@ -23,6 +24,28 @@ var statuses = []string{"OK", "NOT_FOUND", "VERSION_MISMATCH", "BAD_REQUEST", "F
 	"KEY_TOO_LARGE", "VALUE_TOO_LARGE", "UNSUPPORTED", "OVERLOADED", "NO_SPACE", "INTERNAL",
 	"UNAVAILABLE", "NOT_LEADER", "TIMEOUT", "SESSION_EXPIRED", "WRONG_SHARD"}
 
+type Endpoints struct {
+	Services struct {
+		KV      []string `json:"kv"`
+		Control []string `json:"control"`
+	} `json:"services"`
+}
+
+type Config struct {
+	Endpoints  *Endpoints `json:"endpoints"`
+	TimeoutMS  *int       `json:"timeout_ms"`
+	MaxRetries *int       `json:"max_retries"`
+}
+
+type Command struct {
+	Kind      string                     `json:"cmd"`
+	ID        json.RawMessage            `json:"id"`
+	Operation string                     `json:"op"`
+	Args      map[string]json.RawMessage `json:"args"`
+	Config    Config                     `json:"config"`
+}
+
+// Client holds a connection and route cache for one sequential caller.
 type Client struct {
 	endpoints        Endpoints
 	conn             net.Conn
@@ -33,7 +56,8 @@ type Client struct {
 	retries          int
 }
 
-func newClient(endpoints Endpoints, config Config) (*Client, error) {
+// NewClient connects and negotiates KVP with the first configured router.
+func NewClient(endpoints Endpoints, config Config) (*Client, error) {
 	if config.Endpoints != nil {
 		endpoints = *config.Endpoints
 	}
@@ -55,7 +79,8 @@ func newClient(endpoints Endpoints, config Config) (*Client, error) {
 	return c, nil
 }
 
-func (c *Client) close() {
+// Close releases the current connection.
+func (c *Client) Close() {
 	if c != nil && c.conn != nil {
 		c.conn.Close()
 		c.conn = nil
@@ -72,17 +97,17 @@ func (c *Client) connect(deadline time.Time) error {
 	hello = append(hello, PutBytes([]byte("infracraftbench"))...)
 	sent, frame, err := c.exchange(1, 0, hello, deadline)
 	if err != nil || !sent {
-		c.close()
+		c.Close()
 		return err
 	}
 	body := frame.Body
 	if len(body) < 19 || binary.BigEndian.Uint16(body) != 0 || body[2] != 1 || binary.BigEndian.Uint32(body[11:15]) != MaxFrame || binary.BigEndian.Uint64(body[3:11])&^31 != 0 {
-		c.close()
+		c.Close()
 		return errors.New("invalid HELLO selection")
 	}
 	offset := 15
 	if _, err := TakeBytes(body, &offset); err != nil || offset != len(body) {
-		c.close()
+		c.Close()
 		return errors.New("invalid HELLO fields")
 	}
 	c.route = binary.BigEndian.Uint64(body[3:11])&16 != 0
@@ -113,7 +138,7 @@ func (c *Client) exchange(op byte, flags uint16, body []byte, deadline time.Time
 
 func (c *Client) redirect(hint string) {
 	if hint != "" && hint != c.address {
-		c.close()
+		c.Close()
 		c.address = hint
 	}
 }
@@ -339,7 +364,8 @@ func transportStatus(err error) string {
 	return "INTERNAL"
 }
 
-func (c *Client) operation(command Command) (map[string]any, error) {
+// Operation executes one command with the argument and result types in interfaces/sdk.md.
+func (c *Client) Operation(command Command) (map[string]any, error) {
 	op, ok := opcodes[command.Operation]
 	if !ok {
 		return nil, errors.New("unsupported operation")
@@ -382,7 +408,7 @@ func (c *Client) operation(command Command) (map[string]any, error) {
 			}
 		}
 		if err != nil {
-			c.close()
+			c.Close()
 			if reply.status == "" {
 				reply.status = transportStatus(err)
 			}

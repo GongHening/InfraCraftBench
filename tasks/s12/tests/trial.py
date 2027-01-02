@@ -83,7 +83,8 @@ def select_full_length(plan, fleet):
         try:
             bodies = full_length_bodies(plan, fleet.salt)
         except Exhausted:
-            fleet.salt = secrets.token_bytes(16)  # No device has started with the old one.
+            # Both sides of a pair must try the same next salt before starting the devices.
+            fleet.salt = hashlib.sha256(b"S12/simaccel/next/" + fleet.salt).digest()[:16]
             continue
         for item in plan["calls"]:
             if item["id"] in bodies:
@@ -224,6 +225,7 @@ class Trial:
                 path = "/v1/chat/completions"
                 capture = request(self.fleet.router, "POST", path, headers, raw,
                                   timeout=call["timeout_ms"] / 1000, chunks=True, abandon=item.get("abandon_after"),
+                                  total_timeout=call["timeout_ms"] / 1000 if call["case"] == "pressure" else None,
                                   first_content=self.resident_content.get(identifier))
                 capture.update(id=identifier + ".1", logical_id=identifier, attempt=1,
                                method="POST", path=path, headers=headers, request_body_b64=b64(raw))
@@ -520,6 +522,24 @@ class Trial:
                                        "offset": offset}
         return None
 
+    def downloads_at(self, at):
+        """Join observed weight transfers to node addresses and registered artifact paths."""
+        nodes = {address[0]: node for node, address in self.fleet.engines.items()}
+        releases = {f"/{row['blob_prefix']}adapter-0000.bin": release for release, row in self.by_release.items()}
+        rows = []
+        for transfer in self.fleet.blob_observations:
+            node = nodes.get(transfer["peer"])
+            release = releases.get(transfer["path"])
+            if node is None or release is None or transfer["status"] != 200:
+                continue
+            started = self.clock.ns(transfer["started_ns"])
+            ended = self.clock.ns(transfer["ended_ns"])
+            if started <= at <= ended:
+                first = transfer["first_body_ns"]
+                rows.append(dict(node=node, release=release, bytes=transfer["bytes"], started_ms=started,
+                                 first_body_ms=self.clock.ns(first) if first is not None else None, ended_ms=ended))
+        return rows
+
     def fault(self, item):
         identifier, kind, target = item["id"], item["kind"], item["target"]
         fleet, clock = self.fleet, self.clock
@@ -694,6 +714,9 @@ class Trial:
                 self.wire.append(wire_row(captured, self.clock))
         self.epochs = {node: sorted(values, key=lambda row: row["at_ms"]) for node, values in self.epochs.items()}
         self.capture_end = max(self.clock.now(), end)
+        for event in self.faults:
+            if event["kind"] == "NODE_DOWN":
+                event["detail"]["downloads"] = self.downloads_at(event["started_ms"])
         self.device_evidence, unreadable = native.capture(self.fleet, self.clock, self.faults, self.epochs, self.capture_end)
         self.errors.extend({"channel": "device:" + node, "error": error} for node, error in unreadable.items())
         write_json(self.fleet.root / "fault-observations.json", self.raw_faults)
@@ -832,7 +855,7 @@ def after_trial(fleet, trial, endpoints, keys):
 
 def envelope(run, source_hash, run_id, key):
     from evidence import COLLECTOR, ORACLE_VERSION, SCHEMA, canonical, oracle_digest
-    payload = dict(schema=SCHEMA, collector=COLLECTOR, driver_version="single-host-v8",
+    payload = dict(schema=SCHEMA, collector=COLLECTOR, driver_version="single-host-v9",
                    source_sha256=source_hash, oracle_sha256=oracle_digest(), oracle_version=ORACLE_VERSION,
                    run_id=run_id, runs=[run])
     return {"payload": payload, "hmac_sha256": hmac.new(key, canonical(payload), hashlib.sha256).hexdigest()}
@@ -897,7 +920,7 @@ def authored_plans(seeds):
     return plans
 
 
-def evaluate(config, grading, source, digest, image, run_id, result):
+def evaluate(config, grading, source, digest, image, run_id, result, pair_seed=None):
     from evidence import PLAN, View, WORKLOAD, load, validate
     from grader import judge, judge_check
     from fleet import Fleet
@@ -992,7 +1015,7 @@ def evaluate(config, grading, source, digest, image, run_id, result):
         relative = f"seed-{seed}"
         directory = config.out / relative
         try:
-            with Fleet(directory, config.runtime, source, plan, run_id, image) as fleet:
+            with Fleet(directory, config.runtime, source, plan, run_id, image, pair_seed) as fleet:
                 try:
                     topology(seed, plan, fleet, directory, relative)
                 except Exception:

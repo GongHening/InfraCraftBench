@@ -132,10 +132,11 @@ def unchanged_services(ctx, before, event_count):
               'server lifecycle changed during client fault')
 
 
-def sample_memory(ctx, capacity, connections):
-    stats = ctx.procstat()
+def sample_memory(ctx, capacity, connections, *, node=None, stats=None):
+    if stats is None:
+        stats = ctx.procstat()
     bound = capacity + (16 << 20) * connections + (512 << 20)
     rss = stats['total_rss_bytes']
-    ctx.check(rss <= bound, 'RSS %d exceeds capacity + 16 MiB/connection + 512 MiB = %d' % (rss, bound))
-    return {'rss_bytes': rss, 'connections': connections, 'bound_bytes': bound,
+    ctx.check(rss <= bound, f'{node or "server"} RSS {rss} exceeds capacity + 16 MiB/connection + 512 MiB = {bound}')
+    return {'node': node, 'rss_bytes': rss, 'connections': connections, 'bound_bytes': bound,
             'sampled_monotonic': time.monotonic()}

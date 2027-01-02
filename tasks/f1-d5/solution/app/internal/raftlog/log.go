@@ -43,7 +43,9 @@ import (
 )
 
 const (
-	SegmentBytes = 32 << 20
+	// A node can host dozens of mostly idle child groups. Keep the
+	// initial reservation small while fitting the largest encoded batch.
+	SegmentBytes = 16 << 20
 	batchMagic   = 0x524C4234 // "RLB4"
 	commitMagic  = 0x434D5434 // "CMT4"
 	headerBytes  = 48

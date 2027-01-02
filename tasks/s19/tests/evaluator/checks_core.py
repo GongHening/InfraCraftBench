@@ -9,7 +9,7 @@ import xml.etree.ElementTree as ET
 
 from evidence import (HERE, NS, Failure, Missing, beneath, compare_trajectory, need, require, sha256_file,
                       sut, sut_json)
-from plan import COMPOUND_KINDS
+from plan import CANCEL_DRAIN_NS, COMPOUND_KINDS
 
 IMMUTABLE_ROOTS = {"task": HERE / "contracts/task",
                    "codebase/workload/heron_workload": HERE / "oracle_workload/heron_workload"}
@@ -30,7 +30,6 @@ NODES = ("controller", "worker-0", "worker-1", "worker-2", "worker-3")
 WRITABLE_MOUNTS = {"/shared", "/data/heron"}
 DAEMON_FIELDS = ("ready", "node_id", "role", "api_url", "daemon_pid")
 REQUIREMENTS = [row["id"] for row in json.loads((HERE / "contracts/task/requirements.json").read_text())]
-CANCEL_DRAIN_NS = 4 * NS    # job-api.md allows 2 s after the response. The rest is observation margin.
 
 
 def _files(root: Path) -> dict:
@@ -243,6 +242,31 @@ def status_claims(submission):
     require(len(states) >= len(wanted), f"STATUS.yaml has {len(states)} valid status values for {len(wanted)} claims")
 
 
+def cancel_deadline(case, response, terminal_ns, processes, history, *, ready_ns=0):
+    """Exit receipts are direct. Status polling may only bracket a state change."""
+    origin = max(ready_ns, need(response, "at_ns"))
+    deadline = origin + CANCEL_DRAIN_NS
+    alive = [p["pid"] for p in processes if p.get("end_ns") is None]
+    require(not alive, f"{case['id']}: stage processes survived cancellation: {alive}")
+    last_exit = max((p["end_ns"] for p in processes), default=origin)
+    require(last_exit <= deadline, f"{case['id']}: the cancelled job took {(last_exit - origin) / NS:.1f} s to end "
+                                   "after the cancel response or controller restart")
+    # A terminal POST response is already a state observation. The confirming
+    # GET may legitimately take three seconds, longer than the drain budget.
+    if isinstance(response.get("body"), dict) and response["body"].get("state") == "CANCELLED":
+        terminal_ns = response["at_ns"]
+    for poll in history:
+        if poll.get("status") != 200 or not isinstance(poll.get("body"), dict):
+            continue
+        if poll["body"].get("state") in ("PENDING", "RUNNING"):
+            started = poll.get("started_ns", 0)
+            require(started <= deadline, f"{case['id']}: job still active after the cancellation deadline")
+            require(started < terminal_ns, f"{case['id']}: active job after CANCELLED")
+    if terminal_ns > deadline:
+        raise Missing(f"{case['id']}: status polls straddle the cancellation deadline")
+    return terminal_ns
+
+
 def regression(e, seed):
     status_claims(e.submission)
     selftest = need(e.runtime(), "selftest")
@@ -272,14 +296,12 @@ def regression(e, seed):
     require(at_ns >= cancelled, f"{case['id']}: cancelled before the operation")
     processes = e.stage_processes(case)
     require(processes, f"{case['id']}: no stage process observed before the cancel")
-    alive = [p["pid"] for p in processes if p.get("end_ns") is None]
-    require(not alive, f"{case['id']}: stage processes survived cancellation: {alive}")
+    at_ns = cancel_deadline(case, first, at_ns, processes, need(case, "status_history"))
     draining = max(p["end_ns"] for p in processes) - cancelled
     e.diagnostic("S19-REG-001", seed).update(contract_drain_s=2, observation_limit_s=CANCEL_DRAIN_NS / NS,
                                             observed_drain_s=max(0, draining) / NS)
-    require(draining <= CANCEL_DRAIN_NS, f"{case['id']}: a stage process lived {draining / NS:.1f} s after the cancel response")
     e.measure("cancel_s", max(at_ns, max(p["end_ns"] for p in processes)) - first.get("started_ns", cancelled))
-    late = [p["pid"] for p in processes if need(p, "start_ns") > first["at_ns"]]
+    late = [p["pid"] for p in processes if need(p, "created_ns") > cancelled]
     require(not late, f"{case['id']}: stage processes started after cancel: {late}")
     body = second.get("body")
     require(need(second, "status") == 200 and isinstance(body, dict) and body.get("state") == "CANCELLED",
@@ -300,11 +322,18 @@ def _queued_job(case):
     require(submit["status"] == 201 and isinstance(submit["body"], dict) and submit["body"].get("state") == "PENDING"
             and "job_id" in rows, f"{case['id']}: second submission answered {submit['status']} {submit['body']}")
     job = rows["job_id"]
-    for name, state in (("waiting", "PENDING"), ("cancel", "CANCELLED"), ("cancelled", "CANCELLED")):
+    for name, states in (("waiting", ("PENDING",)), ("cancel", ("PENDING", "CANCELLED")), ("cancelled", ("CANCELLED",))):
         answer = need(rows, name)
         body = answer["body"] if isinstance(answer["body"], dict) else {}
-        require((answer["status"], body.get("job_id"), body.get("state")) == (200, job, state),
-                f"{case['id']}: queued job {name}: {answer['status']} {answer['body']}, expected {state}")
+        require((answer["status"], body.get("job_id")) == (200, job) and body.get("state") in states,
+                f"{case['id']}: queued job {name}: {answer['status']} {answer['body']}, expected {states}")
+    pending = rows.get("pending", [])
+    for answer in pending:
+        body = answer.get("body")
+        require(rows["cancel"]["body"]["state"] == "PENDING" and answer["status"] == 200 and isinstance(body, dict)
+                and (body.get("job_id"), body.get("state"), body.get("attempt")) == (job, "PENDING", 0),
+                f"{case['id']}: queued job started or reverted to PENDING after cancellation")
+    cancel_deadline(case, rows["cancel"], need(rows["cancelled"], "at_ns"), [], pending)
     require(rows["cancelled"]["body"].get("attempt") == 0, f"{case['id']}: the cancelled queued job started an attempt")
     oversized = need(rows, "oversized")
     # A server that closes the connection while the body arrives can lose its own answer.

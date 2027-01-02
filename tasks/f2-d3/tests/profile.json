@@ -1,6 +1,6 @@
 {
   "task": "F2-D3",
-  "profile": "single-host-v4-paired-compact1",
+  "profile": "single-host-v5-paired",
   "roles": [
     "n1",
     "device",

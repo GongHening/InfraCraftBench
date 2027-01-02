@@ -113,19 +113,46 @@ class Speed(Judged):
         self.rejects(overlap, 1, begins=False)
 
     def test_overload_goodput(self):
-        def sustained(served, later):
+        def sustained(served, later, *, delayed=False, duration=MS):
             """42 requests in the overload phase of 8 s and 10 in the 5 s after it, with so many successes."""
             phases = ((served, 1000, 8000, 42), (later, 9000, 5000, 10))
             records = [wire.Response(status=200 if i < successes else 503, scheduled_ns=(begin + i * length // count) * MS)
                        for successes, begin, length, count in phases for i in range(count)]
+            for r in records:
+                r.body_sent_ns = r.scheduled_ns
+                if delayed and r is records[served - 1]:
+                    r.body_sent_ns = 9 * SECOND
+                r.ended_ns = r.body_sent_ns + duration
             ctx = fake(empty=Mock())
             with patch.object(scenarios, "replay", return_value=records), patch.object(scenarios, "judge_admission") as judge:
                 scenarios.sustained(ctx)
             judge.assert_called_once_with(ctx, records)
-            return ctx.notes["overload_goodput"]
-        self.assertEqual(sustained(16, 9), {"requests_per_s": 2, "requests": [42, 10], "served": [16, 9]})
+            return ctx.notes
+        quick = sustained(16, 9)
+        self.assertEqual(quick["overload_goodput"], {"requests_per_s": 2, "requests": [42, 10], "served": [16, 9]})
+        slow = sustained(16, 9, duration=16 * SECOND)
+        self.assertEqual(slow["overload_goodput"], quick["overload_goodput"])
+        self.assertEqual(quick["overload_progress"]["completed"], [16, 9])
+        self.assertEqual(slow["overload_progress"]["completed"], [0, 0])
+        self.assertEqual(slow["overload_progress"]["outstanding"], [42, 52])
+        self.assertEqual(slow["overload_progress"]["drain_ms"], 15500)
+        self.rejects(sustained, 16, 9, delayed=True)
         self.rejects(sustained, 15, 10)
         self.rejects(sustained, 42, 0)
+
+    def test_sustained_overload_checks_every_required_refusal(self):
+        held = [wire.Response(status=200, scheduled_ns=SECOND, body_sent_ns=SECOND, ended_ns=6 * SECOND)
+                for _ in range(32)]
+        later = wire.Response(status=200, scheduled_ns=9 * SECOND, body_sent_ns=9 * SECOND, ended_ns=10 * SECOND)
+        for delay in (100 * MS, 100 * MS + 1):
+            probe = refusal(2 * SECOND, delay)
+            ctx = fake(empty=Mock())
+            with patch.object(scenarios, "replay", return_value=[*held, probe, later]):
+                if delay == 100 * MS:
+                    scenarios.sustained(ctx)
+                else:
+                    self.rejects(scenarios.sustained, ctx)
+                self.assertEqual(ctx.notes["overload"]["latencies_ms"], [delay / MS])
 
     def test_requests_that_stop_early_do_not_wait(self):
         def stopping(slow=0, tokens=24):

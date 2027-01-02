@@ -44,6 +44,17 @@ class PerformanceChecks(unittest.TestCase):
                  "faults": [{"t": FAILOVER_AT_S, "action": "SIGKILL", "process": "kv-1-0"}]}
         stats = evidence.perf_failover_trial(trial)
         self.assertEqual(stats["leader_s"], 15)
+        self.assertIsNone(stats["namespace_readback_s"])
+        trial["leaders"].append({"t": FAILOVER_AT_S + 14, "process": successor["process"], "role": "follower"})
+        trial["readbacks"] = [{"mkdir_sent": 46, "mkdir_return": 61, "listing_sent": 62, "listing_return": 63}]
+        stats = evidence.perf_failover_trial(trial)
+        self.assertEqual(stats["leader_s"], 15)
+        self.assertEqual(stats["successor_sample_gap_s"], 1)
+        self.assertEqual(stats["namespace_readback_s"], 18)
+        rows = {"S8-PERF-002": {"status": "PASS", "detail": {str(seed): [stats] for seed in SEEDS}}}
+        observations = performance.diagnostics(rows)["S8-PERF-002"][str(SEEDS[0])]
+        self.assertEqual(observations, {"leader_s": 15, "successor_sample_gap_s": 1, "namespace_readback_s": 18})
+        self.assertEqual(performance.collect(rows)["failover_leader_s"], 15)
         self.assertEqual(stats["longest_empty_s"], 7)
         self.assertAlmostEqual(stats["worst_window_p99_s"], 7)
         for wrong in ("kv-1-0", "kv-2-0"):
@@ -113,6 +124,9 @@ class PerformanceChecks(unittest.TestCase):
             data["fault"] = dict(first_publish=outcome, first_errno=error, first_publish_s=elapsed)
             replies = performance.diagnostics(rows)["S8-CLONE-002"]["first_publish"]
             self.assertEqual(replies, {kind: {seed: {"elapsed_s": elapsed, "errno": error}}})
+            data["fault"]["verified_read_s"] = 33
+            replies = performance.diagnostics(rows)["S8-CLONE-002"]["first_publish"]
+            self.assertEqual(replies[kind][seed]["verified_read_s"], 33)
             self.assertEqual(performance.collect(rows), {"clone_publish_s": elapsed})
         data["fault"]["first_errno"] = None
         data["fsck_s"] = float("nan")

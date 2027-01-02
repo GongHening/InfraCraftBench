@@ -43,7 +43,8 @@ or a device file scores 0.
   lifetimes, release residency, sampled positions and raw SSE times across handles. Neither a warm-up
   request nor a queued response satisfies the simultaneous occupancy requirement.
 * **Matched performance.** The reference must pass the functional checks. A submission is compared with
-  it on the same machine, configuration and seed. Higher success and resident-hit fractions are
+  it on the same machine, configuration and seed. A paired run uses one private device salt for
+  both sides, including the choice of full-length prompt variants. Higher success and resident-hit fractions are
   better. Lower durations, token gaps, load frequency, worst adapter gap ratio and slow-device share
   are better. For each lower-is-better metric require `submission * 0.95 <= reference`. For
   higher-is-better require `submission >= 0.95 * reference`. For example, with a 100 ms reference,

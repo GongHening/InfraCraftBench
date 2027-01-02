@@ -8,6 +8,8 @@ import struct
 import threading
 import time
 
+import jsonschema
+
 from native_grader.context import InfraError, Inconclusive
 from native_grader.f2.api import rejected
 from native_grader.f2.registry import check
@@ -58,15 +60,27 @@ def tracing(ctx, records):
 def semantics(ctx):
     kind=suffix(ctx)
     prompts=SEMANTIC_PROMPTS
+    sampling={'temperature':[.1,.50000003,1.,1.7,2.],'top_p':[1.,.95000003,.5,.01]}
+    originals=[]
     for i in range(24):
         body=ctx.body(messages=[{'role':'system','content':'Answer briefly.'},
                                 {'role':'user','content':prompts[i%len(prompts)]}],
                       stream=True,max_tokens=ctx.rng.choice([1,2,16,64,128]),
                       stream_options={'include_usage':i%2==0})
         if kind in ('COMP-006','COMP-007','COMP-009'):
-            body.update(temperature=ctx.rng.choice([.1,.50000003,1.,1.7,2.]),top_p=ctx.rng.choice([1.,.95000003,.5,.01]))
+            body.update({name:ctx.rng.choice(values) for name,values in sampling.items()})
             if kind!='COMP-007':
                 body['seed']=ctx.rng.choice([-(2**63),2**63-1,9007199254740993,ctx.seed+i])
+            else:
+                # Repeat each input with just temperature, then just top_p
+                # changed. The device seed remains the server's choice.
+                group,index=divmod(i,len(prompts))
+                if group==0:
+                    originals.append(body)
+                elif group in (1,2):
+                    field='temperature' if group==1 else 'top_p'
+                    original=originals[index]
+                    body={**original,field:ctx.rng.choice([v for v in sampling[field] if v!=original[field]])}
         if kind=='COMP-008':
             body['messages']=[{'role':r,'content':prompts[(i+j)%len(prompts)]}
                               for j,r in enumerate(['assistant','system','user','assistant','user'][:1+i%5])]
@@ -82,19 +96,18 @@ def semantics(ctx):
             candidates=[x for x in (text[1:5],text[-5:], '\n\n','END','。','```') if x and len(x.encode())<=32]
             body['stop']=ctx.rng.sample(candidates,min(4,len(candidates))) if i%2 else candidates[0]
         response=ctx.chat(body)
-        if kind=='COMP-009':
-            for device in ctx.devices:
-                for seq in device.seqs(response.tag):
-                    ctx.check(seq['seed']==body.get('seed',0)%(2**64),'seed changed before reaching device')
-                    for key,bits in [('temperature','temp_bits'),('top_p','top_p_bits')]:
-                        value=body.get(key,0 if key=='temperature' else 1)
-                        want=struct.unpack('<I',struct.pack('<f',value))[0]
-                        ctx.check(seq[bits]==want,f'{key} not rounded correctly to binary32')
+        if kind in ('COMP-007','COMP-009'):
+            sequences=[seq for device in ctx.devices for seq in device.seqs(response.tag)]
+            ctx.check(sequences,'no device sequence for the request tag')
+            for seq in sequences:
+                if 'seed' in body:
+                    ctx.check(seq['seed']==body['seed']%(2**64),'seed changed before reaching device')
+                for key,bits in [('temperature','temp_bits'),('top_p','top_p_bits')]:
+                    value=body.get(key,0 if key=='temperature' else 1)
+                    want=struct.unpack('<I',struct.pack('<f',value))[0]
+                    ctx.check(seq[bits]==want,f'{key} not rounded correctly to binary32')
         if kind=='COMP-010':
             pacing(ctx,[response])
-    if kind=='COMP-007':
-        outputs={tuple(e['token'] for e in ctx.tokens(r.tag)) for r in ctx.records}
-        ctx.check(len(outputs)>1,'unseeded sampling never changes')
     if ctx.depth==2 and kind in ('COMP-001','COMP-002'):
         body,index=utf8_holdback_case(ctx)
         if kind=='COMP-002':
@@ -254,9 +267,9 @@ def observe_start(ctx):
         finally:
             stop.set()
         watcher.result()
-    judge_start(ctx,seen)
     early=getattr(ctx.cluster,'premature_readiness',None)
     ctx.check(not early,early)
+    judge_start(ctx,seen)
 
 
 def load_end(ctx,device):
@@ -267,52 +280,75 @@ def load_end(ctx,device):
 
 def watch_load(ctx,previous,stop,seen):
     """Probe a starting deployment from its endpoints file to the end of the model load."""
-    services=None
-    while services is None:
+    schema=json.loads((ctx.pkg/'task/interfaces/endpoints.schema.json').read_text())
+    validator=jsonschema.Draft202012Validator(schema)
+    while True:
         if stop.is_set():
             return
-        time.sleep(.02)
+        time.sleep(.005)
         cluster=ctx.cluster
         if cluster in (None,previous) or not cluster.devices:
             continue
+        checking=time.monotonic_ns()
         try:
-            services=json.loads((cluster.deploy_dir/'endpoints.json').read_text())['services']
-        except (OSError,ValueError,KeyError,TypeError):
-            pass   # not there yet, or a partial file: the writer SHOULD, not MUST, rename it into place
+            doc=json.loads((cluster.deploy_dir/'endpoints.json').read_text())
+            if validator.is_valid(doc):
+                services=doc['services']
+                break
+        except (FileNotFoundError,ValueError):
+            pass   # a writer may publish the file without an atomic rename
+        except OSError as exc:
+            raise InfraError(f'could not observe endpoint publication: {exc}') from exc
+        seen['last_missing_ns']=checking
     seen.update(file_ns=time.monotonic_ns(),refused=[],probes=[],load_end_ns=None)
-    for address in sorted({a for addresses in services.values() for a in addresses}):
+    device,=cluster.devices
+
+    def connect(address):
         host,port=address.rsplit(':',1)
         try:
             socket.create_connection((host,int(port)),timeout=5).close()
         except OSError as exc:
-            seen['refused'].append(f'{address}: {exc}')
-    device,=cluster.devices
-    while seen['load_end_ns'] is None and not stop.is_set():
-        ready=wire.request(services['admin'][0],'/readyz',method='GET',timeout=5)
-        chat=ctx.chat(ctx.body(max_tokens=1),verify=False,address=services['llm'][0],timeout=5)
-        seen['probes'].append((ready,chat))
-        time.sleep(.2)
-        seen['load_end_ns']=load_end(ctx,device)
+            return f'{address}: {exc}'
+
+    # No minimum lead time is promised. Start chat immediately, without
+    # waiting for a readiness response or for the other ports to connect.
+    addresses={a for values in services.values() for a in values}
+    with ThreadPoolExecutor(max_workers=min(8,len(addresses)+2)) as pool:
+        ports=[]
+        while seen['load_end_ns'] is None and not stop.is_set():
+            chat=pool.submit(ctx.chat,ctx.body(max_tokens=1),verify=False,address=services['llm'][0],timeout=5)
+            ready=pool.submit(wire.request,services['admin'][0],'/readyz',method='GET',timeout=5)
+            if not ports:
+                ports=[pool.submit(connect,address) for address in addresses]
+            seen['probes'].append((ready.result(),chat.result()))
+            time.sleep(.2)
+            seen['load_end_ns']=load_end(ctx,device)
+        seen['refused']=[error for job in ports if (error:=job.result())]
 
 
 def judge_start(ctx,seen):
-    ctx.check('file_ns' in seen,'deploy.sh up wrote no valid endpoints file')
+    if 'file_ns' not in seen:
+        # redeploy() already validated the file. The observer missed the deployment.
+        raise InfraError('the endpoint observer did not see the new deployment')
+    ctx.check(not seen['refused'],f'the endpoints file lists addresses that accept no connection: {seen["refused"]}')
     loaded=seen['load_end_ns']
     if loaded is None:
         raise InfraError('the end of the model load was not observed')
     late=(seen['file_ns']-loaded)/1e6
-    # The file is polled every 20 ms; 500 ms cover the polling on a busy grader.
-    ctx.check(late<=500,f'the endpoints file appeared {late:.0f} ms after the model was loaded')
-    ctx.check(not seen['refused'],f'the endpoints file lists addresses that accept no connection: {seen["refused"]}')
-    # A request counts when its answer, or the 1000 ms that the server has for it, ended before the load did.
-    chats=[c for _,c in seen['probes'] if min(c.ended_ns,c.body_sent_ns+1e9)<loaded]
-    ctx.note('start',{'file_after_load_ms':late,'chats':len(chats)})
-    if not chats:
-        raise Inconclusive('no request was answered while the model was loading')
+    # A failed read after the load proves lateness. A delayed first
+    # observation of a valid file alone cannot establish publication time.
+    ctx.check(seen.get('last_missing_ns',0)<loaded,'no valid endpoints file at the end of the model load')
     for ready,_ in seen['probes']:
         ctx.check(ready.status!=200 or ready.ended_ns>=loaded,'readyz answered 200 before the model was loaded')
+    # A request counts when its answer, or the 1000 ms that the server has for it, ended before the load did.
+    chats=[c for _,c in seen['probes'] if c.ended_ns<loaded or (c.body_sent_ns and c.body_sent_ns+1_000_000_000<=loaded)]
+    ctx.note('start',{'file_after_load_ms':late,'chats':len(chats),'load_end_ns':loaded,
+                      'last_missing_ns':seen.get('last_missing_ns'),'file_seen_ns':seen['file_ns']})
+    if not chats:
+        raise InfraError(f'no eligible pre-load chat probe (endpoints first seen {late:.3f} ms relative to model load)')
     for chat in chats:
-        ctx.check(chat.ended_ns-chat.body_sent_ns<=1e9,'a request before the model was loaded was not answered within 1000 ms')
+        ctx.check(chat.body_sent_ns and chat.ended_ns-chat.body_sent_ns<=1e9,
+                  'a request before the model was loaded was not answered within 1000 ms')
         wire.error_response(chat,503,ctx.params['errors']['overloaded'])
 
 

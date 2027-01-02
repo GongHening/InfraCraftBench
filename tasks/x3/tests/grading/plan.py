@@ -293,6 +293,8 @@ def case_plan(family: str, seed: int, *, scaling_workers=None) -> dict:
         plan["validation_probes"] = validation_probes(seed, plan["jobs"][0]["spec"])
         plan["generate_probes"] = [{"id": "clean.gen.%d" % i, "version": "latest",
                                     "prompt_id": pick(seed, "clean", "gen%d" % i, 0, 1023), "sample_index": i} for i in range(4)]
+        plan["retained_probe"] = {"prompt_id": pick(seed, "clean", "retained", 0, 1023),
+                                  "sample_index": pick(seed, "clean", "retained-index", 0, 7)}
         plan["job_probes"] = clean_probes(seed, plan["jobs"][0])
     return plan
 

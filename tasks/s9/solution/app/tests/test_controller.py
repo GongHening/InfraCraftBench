@@ -34,7 +34,8 @@ class RestartTest(unittest.TestCase):
     def webhook(self, method, url, body, timeout):
         """A controller that was replaced by `start` is dead: nothing it still sends arrives."""
         with self.arrived:
-            if not self.accepting or url != str(self.process):
+            # A worker from an earlier test may retry while this test owns the mock.
+            if not self.accepting or url != f"{self.state_dir}/{self.process}":
                 return 503, b""
             self.received.append(json.loads(body))
             self.arrived.notify_all()
@@ -52,7 +53,8 @@ class RestartTest(unittest.TestCase):
         self.process += 1
         self.controller = Controller({
             "cluster_id": "unit", "nodes": [{"id": node} for node in NODES],
-            "controller": {"origin_url": "", "state_dir": self.state_dir, "event_webhook": str(self.process)}})
+            "controller": {"origin_url": "", "state_dir": self.state_dir,
+                           "event_webhook": f"{self.state_dir}/{self.process}"}})
 
     def accept(self, root, canary=()):
         """Accepts a rollout. The process may end before it has sent the event."""

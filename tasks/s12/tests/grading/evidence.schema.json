@@ -18,7 +18,7 @@
      "type": "string"
     },
     "driver_version": {
-     "const": "single-host-v8"
+     "const": "single-host-v9"
     },
     "source_sha256": {
      "type": "string",

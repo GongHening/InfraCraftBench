@@ -14,7 +14,7 @@ from native_grader.context import Inconclusive
 
 from _b2_wire import Wire, wait_to
 from _bulk import Channel, batches, run_all, with_ttl
-from _key_history import LATE_S, Op, describe, explained
+from _key_history import LATE_S, RETENTION_S, Op, describe, explained
 
 CHANNELS = 8
 GROUPS, GROUP = 120, 48             # the keys of a group expire at the same moment
@@ -30,7 +30,6 @@ RENEWED_MS, LASTING_MS = 250, 600_000
 CUT_S = 1.0                         # when the power is cut, counted from the moment at which they are written
 ENDS_S = (0.5, 4.0)                 # when the first and the last of them expire
 ENDINGS, TOGETHER = 36, 8           # moments between these two, and the keys that expire at each of them
-CREATED_S = 50.0                    # by when the last key is created again: tombstones are kept for 60 s (SEM-007)
 
 
 class Plan(NamedTuple):
@@ -82,12 +81,12 @@ def expiry_races(ctx):
     seen_on_both_sides(ctx, histories)
     with Wire(ctx) as control:
         _agree(ctx, control, histories)
-    power_loss(ctx, histories, start + FIRST_S)
+    power_loss(ctx, histories)
 
 
-def power_loss(ctx, histories: dict[bytes, list[Op]], first_expiry: float) -> None:
+def power_loss(ctx, histories: dict[bytes, list[Op]]) -> None:
     """Cut the power while keys expire. A key that has expired by then, or while no server runs, is a tombstone like
-    any other: creating it again continues its versions."""
+    any other. Recreating it continues its versions unless it could have been reclaimed."""
     moments = [ENDS_S[0] + i * (ENDS_S[1] - ENDS_S[0]) / (ENDINGS - 1) for i in range(ENDINGS)]
     dying = [[b"g%05d%02d" % (n, i) for i in range(TOGETHER)] for n in range(ENDINGS)]
     steps = [Step(0.0, [Plan("PUT", key, b"around the power loss", ttl_ms=0) for key in keys], moment)
@@ -108,8 +107,6 @@ def power_loss(ctx, histories: dict[bytes, list[Op]], first_expiry: float) -> No
         ask([Plan("PUT", key, b"again", expected=0) for key in everything])     # fails for the keys that are live
         wait_to(start + ENDS_S[1] + LATE_S + 1.0)       # as above: the used bytes follow within a second
         ask([Plan("PUT", key, b"again", expected=0) for keys in dying for key in keys])
-        if time.monotonic() > first_expiry + CREATED_S:
-            raise Inconclusive("the keys were created again too late to show that their tombstones are kept")
         ask([Plan("GET", key) for key in everything])
         for key, ops in _histories(ctx, channel, logs).items():
             histories[key] += ops
@@ -250,8 +247,20 @@ def _agree(ctx, control: Wire, histories: dict[bytes, list[Op]]) -> None:
     ctx.check(entries == alive, f"SCAN returns {len(entries)} entries, GET found {len(alive)} keys alive, and they "
                                 "are not the same")
     written = [key for key, ops in histories.items() if any(op.kind == "PUT" and op.status == "OK" for op in ops)]
-    expected = (len(alive), sum(map(len, written)) + sum(len(value) for _, _, value in alive))
+    full = sum(map(len, written)) + sum(len(value) for _, _, value in alive)
     seen = control.stats()
-    ctx.check((seen["LiveKeys"], seen["UsedBytes"]) == expected,
+    saved = full - seen["UsedBytes"]
+    # If a recreation was refused (OVERLOADED), an old tombstone may
+    # still be absent. Its size can be saved only if a fresh v1 would
+    # have been legal at the time of STATS. Bit n means n bytes fit.
+    possible = 1
+    if 0 < saved <= full:
+        at = time.monotonic()
+        for key in written:
+            ops = histories[key]
+            if (last[key].status == "NOT_FOUND" and min(op.start for op in ops) + RETENTION_S <= at
+                    and explained([*ops, Op(at, at, "PUT", "OK", 1)])):
+                possible |= possible << len(key)
+    ctx.check(seen["LiveKeys"] == len(alive) and 0 <= saved <= full and possible & (1 << saved),
               f"STATS once every TTL has ended: LiveKeys {seen['LiveKeys']}, UsedBytes {seen['UsedBytes']}; "
-              f"the responses add up to {expected[0]} and {expected[1]}")
+              f"expected {len(alive)} live keys and {full} bytes minus eligible tombstones")

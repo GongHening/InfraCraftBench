@@ -89,7 +89,7 @@ func (e *Engine) plan() *stepPlan {
 
 // chunks divides the prefill budget of a Step among the jobs that have more to write than one token. The oldest is sure of half of it,
 // so it goes on whatever else arrives; the jobs with the least to write come next, so a short prompt does not wait for a long one; and
-// the oldest gets the rest. A chunk that does not end the input ends with a block, because only full blocks can be shared. A job
+// the oldest gets the rest. Budget-limited chunks end with a block, because only full blocks can be shared. A job
 // whose next block another one writes in this Step waits and takes that block over.
 func (e *Engine) chunks(budget int) map[*req]int {
 	var jobs []*req
@@ -133,6 +133,11 @@ func (e *Engine) chunks(budget int) map[*req]int {
 // chunk is the most that a job can write with this many tokens of the budget.
 func (e *Engine) chunk(r *req, budget int) int {
 	if left := r.left(); left <= budget {
+		// Even a short recomputation starts with a NO_SAMPLE prefill (FAQ-24).
+		// Cached blocks can advance written before the first Step on this sequence.
+		if r.preempted && r.wrote.to == 0 && r.written < r.lost.to && left > 1 {
+			return left - 1
+		}
 		return left
 	}
 	return (r.written+budget)/e.blockTokens*e.blockTokens - r.written

@@ -1,6 +1,7 @@
 """Checks for build, regression, namespace semantics, histories, client
 libraries, metrics and restart persistence. Each function takes a
 harness.SeedRun (or a BuildRun for the build) and returns evidence on PASS."""
+from concurrent.futures import ThreadPoolExecutor
 import errno as errno_module
 import hashlib
 import json
@@ -20,7 +21,7 @@ import nsmodel
 import workload
 from common import MiB, Violation, need, require
 from datachecks import manifest
-from harness import ARTIFACTS, run
+from harness import ARTIFACTS, PARAMS, run
 from helpers import (Crew, Sequential, compare_with_model, confirm_stopped, expect_err, join, link_audit, ok, parallel, v2,
                      verify_path, walk_tree, write_tokened)
 
@@ -43,7 +44,7 @@ lib.lattice_disconnect(fs)
 
 
 def build(ctx):
-    rc = run(["bash", "build.sh"], ctx.src, ctx.env, ctx.out / "build.log", 1800)
+    rc = run(["./build.sh"], ctx.src, ctx.env, ctx.out / "build.log", 1800)
     require(rc == 0, f"build.sh exited with {rc} (see build.log)")
     missing = [a for a in ARTIFACTS if not (ctx.src / a).is_file() or (ctx.src / a).is_symlink()]
     require(not missing, f"build.sh did not produce {missing}")
@@ -89,7 +90,7 @@ def public_suite(ctx):
     expected = set(re.findall(r"^def (test_\w+)", suite.read_text(), re.M))
     missing = expected - passed_tests(reports / "public.xml", "public suite")
     require(not missing, f"the published suite did not report {sorted(missing)}")
-    rc = run(["bash", "selftest.sh", "--inventory", inventory, "--out", str(reports / "selftest.xml")],
+    rc = run(["./selftest.sh", "--inventory", inventory, "--out", str(reports / "selftest.xml")],
              ctx.src, ctx.env, ctx.work / "selftest.log", 900)
     require(rc == 0, f"selftest.sh exited with {rc}")
     cases = passed_tests(reports / "selftest.xml", "selftest")
@@ -103,11 +104,11 @@ def local_deployment(ctx):
     # so a first start that fails is repeated once in a new directory.
     for attempt in (1, 2):
         state = ctx.work / "candidate-reports" / f"local-{attempt}"
-        rc = run(["bash", "deploy.sh", "--local", "--state-dir", str(state)], ctx.src, ctx.env,
+        rc = run(["./deploy.sh", "--local", "--state-dir", str(state)], ctx.src, ctx.env,
                  ctx.work / "deploy-local.log", 180)
         if rc == 0:
             break
-        run(["bash", "stop.sh", "--state-dir", str(state)], ctx.src, ctx.env, ctx.work / "deploy-local.log", 60)
+        run(["./stop.sh", "--state-dir", str(state)], ctx.src, ctx.env, ctx.work / "deploy-local.log", 60)
     require(rc == 0, f"deploy.sh --local exited with {rc}")
     try:
         processes = json.loads((state / "inventory.json").read_text())["processes"]
@@ -120,7 +121,7 @@ def local_deployment(ctx):
         unready = [pid for pid in ports if not local.ready(pid)]
         require(not unready, f"deploy.sh --local returned before {unready} were ready")
     finally:
-        rc = run(["bash", "stop.sh", "--state-dir", str(state)], ctx.src, ctx.env, ctx.work / "deploy-local.log", 60)
+        rc = run(["./stop.sh", "--state-dir", str(state)], ctx.src, ctx.env, ctx.work / "deploy-local.log", 60)
     require(rc == 0, f"stop.sh exited with {rc}")
     running = [pid for pid in ports if local.ready(pid)]
     require(not running, f"stop.sh left {running} running")
@@ -506,8 +507,18 @@ def rmdir_race(ctx):
 # ---------------------------------------------------------------- listings of a changing directory
 
 
+# Measure at the LTP boundary and allow the full return margin from errno.md.
+MAX_REPLY_S = PARAMS["deadline_ms"] / 1000 + 1.5
+
+
+def within_deadline(reply):
+    require(reply.elapsed <= MAX_REPLY_S, f"{reply.op} took {reply.elapsed:.3f}s, above {MAX_REPLY_S}s")
+    return reply
+
+
 LISTING_ENTRIES = 4800  # more than one page of any client call, metadata call or shard scan of the packaged code
 LISTING_RUN_S = 15.0
+MIN_LISTINGS = 10
 
 
 class EntryLog:
@@ -570,6 +581,18 @@ def listing_fault(listings, logs):
     return None
 
 
+def collect_listings(reader):
+    """Keep observations across windows while the same writers continue."""
+    listings = []
+    for batch in range(2):
+        for rows in parallel([lambda k=k: reader(k, batch) for k in range(3)], 120):
+            listings.extend(rows)
+        distinct = len({tuple(owned) for _invoke, _ret, owned in listings})
+        if distinct >= MIN_LISTINGS:
+            break
+    return listings, distinct, batch + 1
+
+
 def listing_isolation(ctx):
     c = ctx.cluster
     path = f"/listing-{ctx.seed}"
@@ -618,12 +641,13 @@ def listing_isolation(ctx):
             done.wait(rng.uniform(0.0, 0.04))
         t.close()
 
-    def reader(k):
-        t, rng = c.testee("py" if k == 2 else "c", f"listing-r{k}", rotate=k), ctx.rng_for(f"listing-r{k}")
+    def reader(k, batch):
+        label = f"listing-r{k}" + ("-extra" if batch else "")
+        t, rng = c.testee("py" if k == 2 else "c", label, rotate=k), ctx.rng_for(label)
         rows = []
         end = time.monotonic() + LISTING_RUN_S
         while time.monotonic() < end:
-            reply = ok(t.call("readdir", path), "readdir of a directory that keeps changing")
+            reply = ok(within_deadline(t.call("readdir", path)), "readdir of a directory that keeps changing")
             rows.append((reply.invoke, reply.ret, owned_entries(reply.payload(), static, logs)))
             time.sleep(rng.uniform(0.0, 0.05))
         t.close()
@@ -631,15 +655,14 @@ def listing_isolation(ctx):
 
     writers = Crew([lambda k=k: (mover if k < 3 else creator)(k) for k in range(len(logs))])
     try:
-        listings = [row for rows in parallel([lambda k=k: reader(k) for k in range(3)], 120) for row in rows]
+        listings, distinct, windows = collect_listings(reader)
     finally:
         done.set()
     writers.join()
     fault = listing_fault(listings, logs)
     require(fault is None, f"readdir is not one instant of the directory: {fault}")
-    distinct = len({tuple(owned) for _invoke, _ret, owned in listings})
-    need(distinct >= 10, f"only {distinct} different listings of a changing directory")
-    return {"entries": len(static), "listings": len(listings), "distinct": distinct,
+    need(distinct >= MIN_LISTINGS, f"only {distinct} different listings of a changing directory")
+    return {"entries": len(static), "listings": len(listings), "distinct": distinct, "windows": windows,
             "changes": sum(len(log.states) - 1 for log in logs), "slowest_s": max(ret - invoke for invoke, ret, _ in listings)}
 
 
@@ -683,7 +706,7 @@ def histories_no_fault(ctx):
     require(not failures, f"mkdir population did not reach 1,200 entries: {failures[:3]}")
     growth, total = shard_growth(before, c.kv_dir_bytes())
     need(total > 0, "KV data directories did not grow during the mkdir phase")
-    require(all(g >= 0.12 * total for g in growth.values()), f"directory inodes not spread over shards: {growth}")
+    require(all(g >= 0.12 * total for g in growth.values()), f"KV byte growth below 12% on a shard: {growth}")
     cell = workload.CellRun(c, f"/txn-{ctx.seed}", 24, f"txn{ctx.seed}")
     cell.setup()
     cell.run(writers=3, readers=2, duration=600, operations=60)
@@ -1064,6 +1087,22 @@ class Resident:
         self.t.close()
 
 
+class TimedClient:
+    """Check every actor operation, including preparation, repeated attempts and the other clients' calls."""
+
+    def __init__(self, testee):
+        self.testee = testee
+        self.slowest = 0.0
+
+    def call(self, op, *args):
+        reply = self.testee.call(op, *args)
+        self.slowest = max(self.slowest, reply.elapsed)
+        return within_deadline(reply)
+
+    def close(self):
+        self.testee.close()
+
+
 class StallRound:
     """One metadata server stops while calls of twelve clients are in flight there, and continues much later."""
 
@@ -1078,7 +1117,7 @@ class StallRound:
         def start(k, kind):
             t = self.c.testee(kind, f"stall-{self.number}-{label}{k}", rotate=self.rotate + (turns[k] if turns else 0))
             ok(t.call("hello"))
-            return t
+            return TimedClient(t)
 
         return parallel([lambda k=k, kind=kind: start(k, kind) for k, kind in enumerate(self.kinds)])
 
@@ -1130,7 +1169,7 @@ class StallRound:
         parallel([t.close for t in clients])
         try:
             near, crew, caught, stopped = self.stop()
-            replies = crew.join()
+            crew.join()
             # Every second one of the other clients also asks the stopped server first.
             far = self.connect("far", [k % 2 * (1 + k // 2 % 2) for k in range(len(self.actors))])
             self.each("undo", far)
@@ -1144,7 +1183,8 @@ class StallRound:
             parallel([lambda a=a, t=t: work(a, t) for a, t in zip(self.actors, far)])
             time.sleep(max(0.0, until - 0.6 - time.monotonic()))
             # The first request of these clients waits at the stopped server when it continues.
-            watchers = [self.c.testee("c", f"stall-{self.number}-watch{k}", rotate=self.rotate) for k in range(2)]
+            watchers = [TimedClient(self.c.testee("c", f"stall-{self.number}-watch{k}", rotate=self.rotate))
+                        for k in range(2)]
             time.sleep(max(0.0, until - time.monotonic()))
         finally:
             self.c.resume(self.victim)
@@ -1162,7 +1202,7 @@ class StallRound:
         self.each("undo", near)
         parallel([t.close for t in [*near, *far, *watchers]])
         return {"victim": self.victim, "caught": caught, "stall_s": resumed - stopped,
-                "slowest_s": max(reply.elapsed for reply in replies), "sweeps": sum(sweeps)}
+                "slowest_s": max(t.slowest for t in [*near, *far, *watchers]), "sweeps": sum(sweeps)}
 
 
 def calls_caught(replies, moment):
@@ -1336,52 +1376,61 @@ def wide_integers(ctx):
     return {"size": size, "nanosecond_values": sub_ns}
 
 
+def resolve_mkdir(root, original, seen, again, final):
+    """An ambiguous mkdir may take effect even between a negative lookup and a fresh mkdir."""
+    require(seen.outcome != "info" and again.outcome != "info", "no definite follow-up to timed-out mkdir")
+    records = [workload.record(reply, "deadline", ["long"]) for reply in (original, seen, again, final)]
+    require(ok(final).payload()[1:] == ("d", 2) and history.check_cell(records, root, 1000),
+            f"ambiguous mkdir inconsistent with {seen.describe()}, {again.describe()}, {final.describe()}")
+    return final.payload()[0]
+
+
+def paused_call(c, duration, issue):
+    """Start a call only after all metadata processes have actually stopped."""
+    stopped, resumed = {}, {}
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        metas = c.ids("meta")
+        try:
+            for pid in metas:
+                c.pause(pid)
+            stopped = {pid: confirm_stopped(c, pid) for pid in metas}
+            pending = pool.submit(issue)
+            time.sleep(max(0, max(stopped.values()) + duration - time.monotonic()))
+        finally:
+            for pid in metas:
+                resumed[pid] = time.monotonic()
+                c.resume(pid)
+        reply = pending.result()
+    need(max(stopped.values()) <= reply.invoke < min(resumed.values()),
+         f"{reply.op} missed the simultaneous metadata pause")
+    return reply, {"stopped": stopped, "resume_sent": resumed, "invoke": reply.invoke, "return": reply.ret}
+
+
 def deadline_semantics(ctx):
     c = ctx.cluster
-    metas = c.ids("meta")
     t = c.testee("c", "deadline")
     base = f"/deadline-{ctx.seed}"
-    ok(t.call("mkdir", base))
-
-    def pause_all(delay, duration):
-        time.sleep(delay)
-        for m in metas:
-            c.pause(m)
-        time.sleep(duration)
-        for m in metas:
-            c.resume(m)
-
-    th = threading.Thread(target=pause_all, args=(0.0, 15.0))
-    th.start()
-    time.sleep(0.2)
-    reply = t.call("mkdir", f"{base}/long", timeout=30)
-    th.join()
+    root = ok(t.call("mkdir", base)).payload()
+    path = f"{base}/long"
+    reply, long_pause = paused_call(c, 15.0, lambda: t.call("mkdir", path, timeout=30))
     require(reply.errname == "ETIMEDOUT", f"mkdir during a 15 s metadata outage returned {reply.describe()}")
-    require(9.0 <= reply.elapsed <= 11.5, f"ETIMEDOUT after {reply.elapsed:.2f} s, outside [9.0, 11.5] s")
-    exists = t.call("stat", f"{base}/long")
-    again = t.call("mkdir", f"{base}/long")
-    require((exists.ok and again.errname == "EEXIST") or (exists.errname == "ENOENT" and again.ok),
-            f"ambiguous mkdir left an inconsistent state: stat {exists.describe()}, retry {again.describe()}")
-    root = int(ok(t.call("stat", base)).values[0])
+    require(9.0 <= reply.elapsed <= MAX_REPLY_S, f"ETIMEDOUT after {reply.elapsed:.2f} s, outside [9.0, 11.5] s")
+    ino = resolve_mkdir(root, reply, t.call("stat", path), t.call("mkdir", path), t.call("stat", path))
     seq = Sequential(t, base, root)
-    seq.state = seq.state.with_changes(additions=[(("long",), (nsmodel.DIR, int(ok(t.call("stat", f"{base}/long")).values[0])))])
-    rng = ctx.rng_for("deadline")
-    steps = 0
+    seq.state = seq.state.with_changes(additions=[(("long",), (nsmodel.DIR, ino))])
+    pauses = []
     for i in range(20):
         op = ("create", "rename", "link", "mkdir")[i % 4]
         args = {"create": (f"f{i}",), "mkdir": (f"d{i}",), "rename": (f"f{i - 1}", f"long/r{i}"),
                 "link": (f"long/r{i - 1}", f"l{i}")}[op]
-        th = threading.Thread(target=pause_all, args=(rng.uniform(0.005, 0.02), 2.0))
-        th.start()
-        result = seq.do(op, *args)
-        th.join()
-        require(result.errname not in ("ETIMEDOUT", "EAGAIN"), f"{op}{args} under a 2 s pause returned {result.describe()}")
-        steps += 1
+        result, pause = paused_call(c, 2.0, lambda: seq.do(op, *args))
+        within_deadline(result)
+        pauses.append({"op": op, **pause})
     t.close()
     other = c.testee("py", "deadline-walk")
     compare_with_model(other, base, seq.state)
     other.close()
-    return {"timeout_elapsed_s": reply.elapsed, "paused_steps": steps}
+    return {"timeout_elapsed_s": reply.elapsed, "paused_steps": len(pauses), "long_pause": long_pause, "pauses": pauses}
 
 
 # ---------------------------------------------------------------- metrics

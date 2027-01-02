@@ -195,8 +195,13 @@ def observability(grade,work):
         return {"traceparent":f"00-{secrets.token_hex(16)}-{secrets.token_hex(8)}-01"}
     traced_docs = [work.doc("beta",444000+i) for i in range(50)]
     work.parallel(lambda d:work.put(d,"obs:ingest",headers=headers()),traced_docs)
-    work.parallel(lambda i:work.query(question,purpose="obs:retrieve",headers=headers()),range(100))
-    work.parallel(lambda i:work.answer(question,purpose="obs:answer",headers=headers()),range(20), workers=4)
+    # Establish a completed cold control before each repeated batch. The two
+    # distinct queries cannot reuse an embedding from the other batch.
+    for call, route, count, workers in ((work.query, "retrieve", 100, 8), (work.answer, "answer", 20, 4)):
+        def traced(_):
+            return call(question + " " + route, purpose="obs:" + route, headers=headers())
+        traced(0)
+        work.parallel(traced, range(count - 1), workers=workers)
     for i in range(12):
         work.send("POST","/v1/retrieve",purpose="obs:bad",body={"query":question,"k":0},headers=headers())
     for tenant in work.config["tenants"]:
@@ -241,6 +246,25 @@ def alerting(grade,work):
     grade.trial("X2-OBS-003", lambda: alerts(work))
 
 
+def observe_alert(work, name, firing):
+    """Bracket the transition with independent request times, retaining the first observed delay."""
+    purpose = "alerts:during" if firing else "alerts:after"
+    begun = time.monotonic()
+    lower = 0
+    while time.monotonic() - begun < 300:
+        sent = time.monotonic() - begun
+        body = work.ok(work.admin("alerts", purpose), "alert polling")
+        observed = time.monotonic() - begun
+        relevant = [a for a in body["alerts"] if a.get("name") == name]
+        if (any(a.get("state") == "firing" for a in relevant) if firing else not relevant):
+            return lower, observed
+        lower = sent
+        # Small initial steps keep the sampling interval well below the 5% comparison band
+        # as the delay grows. Bound the polling load in a long recovery.
+        time.sleep(min(.1, max(.001, observed / 40)))
+    need(False, f"{name} {'firing' if firing else 'clearing'} observation watchdog expired")
+
+
 def alerts(work):
     cluster = work.cluster
     initial = work.admin("alerts","alerts:pre")
@@ -258,25 +282,10 @@ def alerts(work):
                 reply = work.put(work.doc("beta",444050),"alerts:lag-write")
                 need(reply[0] in (200,201), f"lag fault write was not acknowledged (status {reply[0]})")
                 time.sleep(3.02)
-            begun = time.monotonic()
-            detected = None
-            while time.monotonic() - begun < 300:
-                body = work.ok(work.admin("alerts","alerts:during"),"alert polling")
-                if any(a.get("name") == name and a.get("state") == "firing" for a in body["alerts"]):
-                    detected = time.monotonic()-begun
-                    break
-                time.sleep(4.9)
-            need(detected is not None, f"{name} firing observation watchdog expired")
-        healed = time.monotonic()
-        cleared = None
-        while time.monotonic() - healed < 300:
-            body = work.ok(work.admin("alerts","alerts:after"),"alert recovery polling")
-            if all(a.get("name") != name for a in body["alerts"]):
-                cleared = time.monotonic()-healed
-                break
-            time.sleep(4.9)
-        need(cleared is not None, f"{name} clearing observation watchdog expired")
-        measurements[name] = {"firing_s":detected,"clear_s":cleared}
+            fire = observe_alert(work, name, True)
+        clear = observe_alert(work, name, False)
+        measurements[name] = {"firing_s":fire[1], "clear_s":clear[1],
+                              "firing_interval_s":fire, "clear_interval_s":clear}
     return {"alerts": measurements,
             "alert_fire_s": max(m["firing_s"] for m in measurements.values()),
             "alert_clear_s": max(m["clear_s"] for m in measurements.values())}

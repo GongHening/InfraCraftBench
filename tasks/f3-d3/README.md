@@ -59,7 +59,7 @@ It launches each planned job in a fresh deployment with independent process, sto
 and audit observers. The [driver contract](tests/grading/DRIVER.md) specifies who observes
 each fact, which clock to use and how observations are attributed to checks.
 
-Profile `single-host-v4` uses seed 17. Its 14 scenarios feed 24 mandatory checks.
+Profile `single-host-v5` uses seed 17. Its 14 scenarios feed 24 mandatory checks.
 [checks.json](tests/grading/checks.json) binds each requirement to a predicate in
 [verify.py](tests/grading/verify.py). The eight scoring groups retain their fixed point budgets.
 Checks within a group split its points equally. An unobserved case cannot earn credit for a
@@ -71,11 +71,11 @@ The supervisor issues the final [binary-v3](../../docs/scoring.md) result.
 | `single-17-w1`, `single-17-w2`, `single-17-w4` | Compare data sharding, all-rank state, evaluations and the clean trajectory at each world size. |
 | `kill-17-1` | Replace the controller during compute, then kill a rank and interrupt the next launch. Deliver a delayed request after a successor starts. |
 | `kill-17-6` | With one checkpoint retained, inspect the rename, durable commit and completion windows separately. |
-| `power-17` | Cut power on all nodes twice, during compute and after a rename before the directory flush. Verify rollback, job identity, queued work and previously visible results. |
+| `power-17` | Cut power on all nodes twice, during compute and after a rename before the directory flush. Roll back unflushed local file contents and shared checkpoint names. Verify job identity, queued work and previously visible results. |
 | `corrupt-17-2` | Damage the only manifest, then damage the two newest optimizer shards. Check initialization and fallback to a valid older commit. |
 | `enospc-retry-17`, `enospc-fail-17` | Observe actual storage exhaustion and the configured retry or failure policy. Check existing commits and explicit resume. |
 | `operations-17` | Exercise cancellation, repeated operations, rejection of invalid transitions and resume, including an interrupted retry. |
-| `rank-kill-17-0` | Confirm a complete rank-zero stop during publication and later kill it during a shard write. Observe group separation and restoration. |
+| `rank-kill-17-0` | Stop rank zero during publication, kill a peer before a later publication, then kill rank zero during a shard write. Verify fencing and restoration. |
 | `gang-late-17`, `gang-absent-17`, `gang-capacity-17` | Delay a worker for 45 or 75 seconds or request more slots than exist. Check the 60-second deadline and cleanup. |
 
 [plan.py](tests/grading/plan.py) gives each case 600 seconds plus 120 seconds per planned
@@ -84,7 +84,8 @@ the observers are set up. It runs through power outages, which reset only the se
 30-second status timer. See the [public timing rules](environment/app/task/spec.md#evaluation-and-deliverables).
 This does not extend the public operation deadlines. The additional
 two-rank trials cover a peer partition and a resume with every committed checkpoint damaged.
-Three loader probes exercise the boundaries of full-corpus epochs.
+Three [loader probes](environment/app/task/interfaces/deploy.md#loader-probe-deployment)
+exercise the boundaries of full-corpus epochs.
 
 ### Evidence and replay
 

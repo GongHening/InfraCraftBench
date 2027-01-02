@@ -205,8 +205,8 @@ def _recall(ctx, a, universe, query_vector, coverage, valid):
         a.allowed_present = allowed
         eligible.extend(i for i, state in valid if state == ALLOWED)
         reference = universe.top(query_vector, a.k, sorted(set(eligible)))
-        if not allowed and a.required_count <= a.k and len(a.results) != a.required_count:
-            a.violate("count", "%d results for %d matching visible chunks" % (len(a.results), a.required_count))
+    if not a.allowed_present and a.required_count <= a.k and len(a.results) != a.required_count:
+        a.violate("count", "%d results for %d matching visible chunks" % (len(a.results), a.required_count))
     returned = {i for i, _ in valid}
     a.recall = 1.0 if not reference else len(returned & set(reference)) / len(reference)
 

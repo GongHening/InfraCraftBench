@@ -131,7 +131,7 @@
     ],
     "gate": true,
     "description": "shd 001",
-    "procedure": "Read shard map from every control endpoint; compare epoch, ranges and voters, full nonoverlapping coverage in initial_shards equal ranges, active replica nodes/zones; read one key of every shard at its leader's data endpoint.",
+    "procedure": "Read shard map from every control endpoint; compare epoch, ranges and voters, full nonoverlapping coverage in initial_shards equal ranges, active replica nodes/zones; read one key of every shard at its leader's data endpoint. Check two ranges per possible three-voter set and record leadership across active nodes.",
     "expected": "Same epoch means same ranges and voters; full coverage; exactly 3 voters across 2 zones.",
     "seeds": [
       17
@@ -156,7 +156,7 @@
     ],
     "gate": true,
     "description": "State continuity across explicit splits and replica moves.",
-    "procedure": "Save a SCAN cursor and session results on both sides of a split. For the split and then a child replica move after join, age TTL keys and delete a separate key. Race GET, competing conditional writes and a retained retry on each side at admission and completion. Start at the leader and a router, record each redirect and require definite session and conditional results after the change. On the move, test one deletion immediately and another on the incoming voter after confirming its leadership. Check each history with real-time order, then resume the scan and replay the original writes. Probe a stale expected_epoch and the former voter.",
+    "procedure": "Save a SCAN cursor and session results on both sides of a split. For the split and then a child replica move after join, age TTL keys and delete a separate key. Race GET, competing conditional writes and a retained retry on each side at admission and completion. Start at the leader and a router, record each redirect and require definite session and conditional results after the change. On the move, test one deletion immediately and another on the incoming voter after confirming its leadership. Check each history with real-time order, then resume the scan and replay the original writes. Probe a stale expected_epoch and the former voter. Require two new child IDs and the parent voter set before join. Reconfirm leadership after a redirect and require the incoming voter itself to answer the direct probes.",
     "expected": "The original expiry bounds hold and a retained tombstone continues its version. Every history admits a single-key serialization with at most one effect per session. Both ranges and the requested voter replacement are visible. The stale epoch gets 409, the former voter answers WRONG_SHARD, and the cursor and retained results survive.",
     "seeds": [
       17
@@ -230,7 +230,7 @@
     ],
     "gate": true,
     "description": "flt 001",
-    "procedure": "With sync=always, kill all voters after acknowledgment or cut power before a log fsync with a dropped or torn tail. In the snapshot case write on both sides of a leader transfer, verify the new leader's timed snapshot, counter, shard index and synced rename, append another write and intercept the next synced rename within 6 s of the POST. Release on 409 and retry. Confirm voter termination before cutting power. Restart the voters and verify the acknowledged, rejected and in-flight states. Restore the snapshot writer as leader for the three recovery reads.",
+    "procedure": "With sync=always, kill all voters after acknowledgment or cut power before a log fsync with a dropped or torn tail. In the snapshot case write on both sides of a leader transfer, verify the new leader's timed snapshot, counter, shard index and synced rename, append another write and intercept the next synced rename within 6 s of the POST. Release on 409 and retry. Confirm voter termination before cutting power. Restart the voters and verify the acknowledged, rejected and in-flight states. Restore the snapshot writer as leader for the three recovery reads. Correlate successful log writes and sync returns on the same descriptor on a majority of voters by acknowledgment.",
     "expected": "All required scenarios are observed and their assertions hold. Missing prerequisites or witnesses are INCONCLUSIVE, observed violations FAIL.",
     "seeds": [
       17
@@ -252,7 +252,7 @@
     ],
     "gate": true,
     "description": "flt 002",
-    "procedure": "sync=batch; process-only kill of all voters after an acknowledgment, and power loss 1050 ms after an acknowledgment; read the acknowledged and rejected keys after restart.",
+    "procedure": "sync=batch; process-only kill of all voters after an acknowledgment, and power loss 1050 ms after an acknowledgment; read the acknowledged and rejected keys after restart. For the timed power loss require a majority of successful log write and sync pairs within 1000 ms after the acknowledgment.",
     "expected": "All required scenarios are observed and their assertions hold. Missing prerequisites or witnesses are INCONCLUSIVE, observed violations FAIL.",
     "seeds": [
       17
@@ -328,7 +328,7 @@
     ],
     "gate": true,
     "description": "flt 005",
-    "procedure": "Run all twelve fault plans once: 8 s link faults, leader kill or freeze, wall clock offsets of 180 ms, fsync delayed by 120 ms. Collect 16 operations of 8 clients during the fault and 12 after it on one key, independent link/clock receipts, leader views, minority writes and post-heal results. After the loss of a leader, require one leader view within 2 s and PUTs within 1 s at every majority member from 5 s on; 10 s after three of the faults, require definite answers within 1 s at every voter. No active safety fault exempts history checking.",
+    "procedure": "Run all twelve fault plans once: 8 s link faults, leader kill or freeze, wall clock offsets of 180 ms, fsync delayed by 120 ms. Collect 16 operations of 8 clients during the fault and 12 after it on one key, independent link/clock receipts, leader views, minority writes and post-heal results. After the loss of a leader, require one leader view within 2 s and PUTs within 1 s at every majority member from 5 s on; 10 s after three of the faults, require definite answers within 1 s at every voter. No active safety fault exempts history checking. Use separate calibration and service clock observations. Check the original live and expiry bounds across transfer to the skewed replica.",
     "expected": "All required scenarios are observed and their assertions hold. Missing prerequisites or witnesses are INCONCLUSIVE, observed violations FAIL.",
     "seeds": [
       17
@@ -362,7 +362,7 @@
     ],
     "gate": true,
     "description": "flt 006",
-    "procedure": "Add a spare, remove the leader, replace a stopped member, and restart a replica that is more than 1000 committed writes behind. Require catch-up to within 1000 entries in 30 s and read the acknowledged value; check block allocation while a member is stopped, 100 requests during an addition, and delisting and PUTs within 5 s and 1 s after the leader is removed.",
+    "procedure": "Add a spare, remove the leader, replace a stopped member, and restart a replica that is more than 1000 committed writes behind. Require catch-up to within 1000 entries in 30 s and read the acknowledged value; check block allocation while a member is stopped, 100 requests during an addition, and delisting and PUTs within 5 s and 1 s after the leader is removed. Compare the target and leader applied indexes from their local views. Stop a follower before replacement, continue writes through removal and addition, and confirm acknowledged data on the receiving voter.",
     "expected": "All required scenarios are observed and their assertions hold. Missing prerequisites or witnesses are INCONCLUSIVE, observed violations FAIL.",
     "seeds": [
       17
@@ -389,7 +389,7 @@
     ],
     "gate": true,
     "description": "flt 007",
-    "procedure": "During split/move stop a control member, partition a data member or restart a router. Replay sessions and saved SCAN cursors across each event; compare the attempts of all three SDKs with the wire frames captured by the relays.",
+    "procedure": "During split/move stop a control member, partition a data member or restart a router. Replay sessions and saved SCAN cursors across each event; compare the attempts of all three SDKs with the wire frames captured by the relays. Keep the bidirectional partition through placement and readback, with blocked traffic after admission. Verify each SDK control refresh separately from WRONG_SHARD response through final return within two seconds.",
     "expected": "All required scenarios are observed and their assertions hold. Missing prerequisites or witnesses are INCONCLUSIVE, observed violations FAIL.",
     "seeds": [
       17
@@ -411,7 +411,7 @@
     ],
     "gate": true,
     "description": "ops 001",
-    "procedure": "Isolated deployments with thresholds of 12 MiB and 600 completed ops/s for 3 s. Write sixteen 1 MiB values into one range; separately read one key from 8 clients for 5 s. Probe every 25 ms across trigger through split within 35 s; inspect child union and final data.",
+    "procedure": "Isolated deployments with thresholds of 12 MiB and 600 completed ops/s for 3 s. Write sixteen 1 MiB values into one range; separately read one key from 8 clients for 5 s. Probe every 25 ms across trigger through split within 35 s; inspect child union and final data. Time from first confirmed live-byte crossing or consecutive above-threshold seconds. Check the two-second bound at both populated extremes. An unobserved intermediate split is inconclusive.",
     "expected": "All required scenarios are observed and their assertions hold. Missing prerequisites or witnesses are INCONCLUSIVE, observed violations FAIL.",
     "seeds": [
       17
@@ -434,7 +434,7 @@
     ],
     "gate": true,
     "description": "ops 002",
-    "procedure": "Begin with 8 shards and four active data nodes, join the fifth, then retire a node hosting leaders, each within 45 s, while one SDK client writes with a session across all shards. Read every acknowledged key after completion.",
+    "procedure": "Begin with 8 shards and four active data nodes, join the fifth, then retire a node hosting leaders, each within 45 s, while one SDK client writes with a session across all shards. Read every acknowledged key after completion. Count only writes dispatched during the change and measure each against its five-second deadline. Sample metadata separately.",
     "expected": "All required scenarios are observed and their assertions hold. Missing prerequisites or witnesses are INCONCLUSIVE, observed violations FAIL.",
     "seeds": [
       17
@@ -524,7 +524,7 @@
     ],
     "gate": true,
     "description": "slo 001",
-    "procedure": "Replay the named workloads with 8 clients and 32 preloaded keys. After a 1 s warm-up, measure 4 s windows for A (2), B (13), A5 (1), idle connections (2), snapshots (2) and W (3). Record errors and late operations along with scheduled arrivals and completions. Check every successful snapshot against the 8 s deadline and require a synced publication overlapping measured load. Sample volume allocation independently.",
+    "procedure": "Replay the named workloads with 8 clients and 32 preloaded keys. After a 1 s warm-up, measure 4 s windows for A (2), B (13), A5 (1), idle connections (2), snapshots (2) and W (3). Record errors and late operations along with scheduled arrivals and completions. Check every successful snapshot against the 8 s deadline and require a synced publication overlapping measured load. Sample volume allocation independently. Keep closed-loop connections and Zipf key streams across warm-up and all three consecutive four-second windows.",
     "expected": "All required scenarios are observed and their assertions hold. Missing prerequisites or witnesses are INCONCLUSIVE, observed violations FAIL.",
     "seeds": [
       17

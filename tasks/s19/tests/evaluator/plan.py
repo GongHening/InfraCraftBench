@@ -11,6 +11,7 @@ import json
 
 SEEDS = [1907, 3119, 4423]
 EVENT_PAGE_LIMITS = [1, 7, 500]
+CANCEL_DRAIN_NS = 2_000_000_000  # job-api.md, measured from the response or controller readiness
 
 EXPECT_TERMINAL = {"crashloop": "FAILED", "cancel": "CANCELLED", "recancel": "CANCELLED"}
 HEALTHY_KINDS = ("pipeline", "recompute", "gpipe", "v1", "long", "perf", "slowlink")

@@ -40,7 +40,9 @@ it is done, the data endpoint of `from` answers WRONG_SHARD for the shard's keys
 `POST /admin/v1/nodes` accepts `{"id":"n5"}` from inventory spare nodes.
 `DELETE /admin/v1/nodes/{id}` retires an active node only after evacuation.
 Retiring below three active nodes or making two-zone placement impossible is
-409. These four operations return HTTP 202 with
+409. A retirement also conflicts if the remaining nodes cannot satisfy both
+two-zone placement and the required stable voter balance. The 409 leaves the
+table unchanged. These four operations return HTTP 202 with
 `{"operation_id":"op1","epoch":"2"}`; after admission, completion is polled
 at `GET /admin/v1/operations/{id}`:
 `{"id":"op1","state":"running|done|failed","epoch":"3","error":null}`.

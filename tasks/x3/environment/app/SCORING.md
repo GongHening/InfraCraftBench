@@ -7,8 +7,8 @@ also performs the read-only environment preflight.
 
 | Profile | Behavioral seeds per family | Platform cases |
 |---|---|---|
-| `single-host-v8` (default) | 29 | 4 |
-| `single-host-v8-full` | 13, 29, 71 | 12 |
+| `single-host-v9` (default) | 29 | 4 |
+| `single-host-v9-full` | 13, 29, 71 | 12 |
 
 The clean job covers deployment and redeployment, validation of job specifications,
 training, independent replay, checkpoints and telemetry. The tenancy case covers

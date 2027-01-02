@@ -13,8 +13,10 @@ from oracle.order import Reference
 import plan as suite
 from prometheus import Exposition
 from test_conformance import reference_plan
-from verify_faults import fallbacks_counted, samples_without_fetch, slow_path
-from verify_train import damaged_checkpoints
+from measure import Attempt
+from verify_faults import (_check_recovered_ownership, _check_transfer, _frozen_progress, _prefetch_depth,
+                           _transport_evidence, fallbacks_counted, samples_without_fetch, slow_path)
+from verify_train import _scheduled_commits, damaged_checkpoints
 
 NS = 10**9
 SEED = suite.SEEDS[0]
@@ -103,6 +105,44 @@ class SlowPathTests(unittest.TestCase):
                 self.judge(**change)
 
 
+class OwnershipTests(unittest.TestCase):
+    def setUp(self):
+        self.rows = [self.inventory(1, [2, 2, 2, 2])]
+        self.run = SimpleNamespace(case=SimpleNamespace(id="workers", stream=lambda _: self.rows))
+
+    @staticmethod
+    def inventory(at, counts, state="up"):
+        workers = [dict(id=name, state=state if i == 0 else "up", shards=counts[i])
+                   for i, name in enumerate(suite.DATA_NODES)]
+        return dict(at_ns=at, target="coord", path="/v1/workers", status=200,
+                    body=json.dumps(dict(workers=workers)))
+
+    def test_moves_belong_to_the_affected_worker_and_outage(self):
+        for state in ("lost", "slow"):
+            self.rows[1:] = [self.inventory(3, [0, 3, 3, 2], state)]
+            _check_transfer(self.run, "data-0", 2, 4, state)
+            for counts in ([2, 0, 4, 2], [0, 2, 2, 2], [0, 5, 1, 3]):
+                self.rows[1:] = [self.inventory(3, counts, state), self.inventory(4, [0, 3, 3, 2], state)]
+                with self.assertRaises(Failure):
+                    _check_transfer(self.run, "data-0", 2, 4, state)
+            self.rows[1:] = [self.inventory(3, [0, 3, 3, 2])]
+            with self.assertRaises(Failure):
+                _check_transfer(self.run, "data-0", 2, 4, state)
+
+    def test_recovery_permits_accounted_rebalancing(self):
+        def judge(after, moves):
+            self.rows[1:] = [self.inventory(3, [0, 0, 0, 0]), self.inventory(4, after)]
+            scrapes = [(at, Exposition(f'wren_shard_reassignments_total{{reason="rebalance"}} {value}'))
+                       for at, value in ((1, 5), (5, 5 + moves))]
+            _check_recovered_ownership(self.run, scrapes, [dict(at_ns=2)], [dict(at_ns=3)], [dict(at_ns=4)])
+
+        judge([2, 2, 2, 2], 0)
+        judge([0, 2, 4, 2], 2)
+        for counts in ([0, 2, 4, 2], [0, 2, 2, 2]):
+            with self.assertRaises(Failure):
+                judge(counts, 1)
+
+
 class OriginTests(unittest.TestCase):
     def test_consumed_samples_need_an_earlier_response_to_the_same_process(self):
         batch = dict(node="trainer-0", pid=7, at_ns=50, sids=[1, 2, 3, 4])
@@ -139,6 +179,123 @@ class OriginTests(unittest.TestCase):
         for after, attempts in ((scrape(13, 4), None), (scrape(11, 2), [last]), (before, [last])):
             with self.assertRaises(Failure):
                 fallbacks_counted(run, before, after, attempts)
+
+
+class FreezeTests(unittest.TestCase):
+    def test_only_batches_and_completions_during_the_full_outage_count(self):
+        attempt = Attempt("a")
+        attempt.world_size = 4
+        traffic = []
+        for rank in range(4):
+            attempt.ends[1, rank] = dict(at_ns=80)
+            for n in range(2):
+                attempt.batches[1, rank, n] = dict(at_ns=60 + n, node=f"trainer-{rank}", pid=1, rank=rank,
+                                                    sids=list(range(n*4, n*4+4)))
+            traffic.append(dict(trainer_node=f"trainer-{rank}", pid=1, status=200, complete=True, records=8,
+                                sids=list(range(8)), send_ns=15))
+        run = SimpleNamespace(case=SimpleNamespace(id="fallback", stream=lambda _: traffic),
+                              attempts=dict(a=attempt))
+        freeze = dict(at_ns=20, detail=dict(frozen_ns=30), nodes=suite.DATA_NODES)
+        thaw = dict(at_ns=90, nodes=suite.DATA_NODES)
+        with self.assertRaisesRegex(Failure, "previously fetched"):
+            _frozen_progress(run, freeze, thaw)
+        traffic[-1]["send_ns"] = 100
+        self.assertIn("8 unfetched", _frozen_progress(run, freeze, thaw))
+        for record, when in ((attempt.ends[1, 3], 90), (attempt.batches[1, 0, 0], 25)):
+            with patch.dict(record, at_ns=when), self.assertRaisesRegex(Failure, "no step"):
+                _frozen_progress(run, freeze, thaw)
+        with patch.dict(freeze, nodes=suite.DATA_NODES[:-1]), self.assertRaises(Missing):
+            _frozen_progress(run, freeze, thaw)
+
+
+class TransportEvidenceTests(unittest.TestCase):
+    def setUp(self):
+        self.plan = SimpleNamespace(plan_id="p", has=lambda sid: 0 <= sid < 4)
+        self.on, self.off = dict(at_ns=NS, detail=dict(delay_s=4)), dict(at_ns=15 * NS)
+        self.traffic = [self.fetch(2, [0, 1], "reset"), self.fetch(3, [2], "truncate"),
+                        self.fetch(4, [3], "delay"), self.fetch(5, [0, 2, 3]), self.fetch(6, [1])]
+        batch = dict(at_ns=10 * NS, node="trainer-0", pid=7, sids=[0, 1, 2, 3])
+        self.run = SimpleNamespace(case=SimpleNamespace(id="transport", stream=lambda _: self.traffic),
+                                   attempts=dict(a=SimpleNamespace(batches={0: batch})))
+
+    @staticmethod
+    def fetch(second, ids, effect=None):
+        start = second * NS
+        reset, delayed = effect == "reset", effect == "delay"
+        return dict(start_ns=start, end_ns=start + (4 * NS if delayed else 3) + 1, send_ns=start + 2,
+                    trainer_node="trainer-0", pid=7, status=0 if reset else 200, complete=effect is None,
+                    bytes=0 if reset or delayed else 100, records=0 if effect else len(ids),
+                    impairment=effect, fault_ns=start + 1, held_ns=4 * NS if delayed else 0, wire_plan="p",
+                    path="/v1/fetch?plan=p&sids=" + ",".join(map(str, ids)), sids=ids)
+
+    def judge(self):
+        return _transport_evidence(self.run, self.plan, self.on, self.off)
+
+    def test_each_sid_may_retry_in_another_group(self):
+        self.assertEqual(self.judge(), dict(reset=1, truncate=1, delay=1))
+        # A successful retry of sid 0 cannot cover sid 1, even within one reset request.
+        for other in (dict(pid=8), dict(send_ns=11 * NS, end_ns=12 * NS)):
+            with patch.dict(self.traffic[-1], **other):
+                with self.assertRaisesRegex(Failure, "sid 1"):
+                    self.judge()
+        self.traffic.pop()
+        with self.assertRaisesRegex(Failure, "sid 1"):
+            self.judge()
+        # A cached copy can also supply the SID. A second failed request can lead to fallback.
+        for row in (self.fetch(1, [1]), self.fetch(6, [1], "truncate")):
+            self.traffic.append(row)
+            self.judge()
+            self.traffic.pop()
+
+    def test_a_health_probe_or_another_plan_cannot_demonstrate_reset(self):
+        for change in (self.fetch(2, [999], "reset"), dict(path="/v1/fetch?plan=q&sids=0,1")):
+            with patch.dict(self.traffic[0], **change), self.assertRaisesRegex(Missing, "reset"):
+                self.judge()
+        with patch.dict(self.traffic[3], wire_plan="q"), self.assertRaises((Failure, Missing)):
+            self.judge()
+
+
+class PrefetchTests(unittest.TestCase):
+    def test_measurement_counts_retries_and_all_consumption(self):
+        def peak(records, batches):
+            proxy = [dict(trainer_node="trainer-0", pid=1, status=200, complete=True, records=len(ids),
+                          sids=ids, end_ns=10) for ids in records]
+            audit = [dict(node="trainer-0", pid=1, at_ns=5, record=dict(event="batch", job="j"))
+                     for _ in range(batches)]
+            streams = dict(proxy=proxy, audit=audit)
+            run = SimpleNamespace(case=SimpleNamespace(stream=streams.get), job=dict(name="j"))
+            return _prefetch_depth(run)
+
+        records = [list(range(start, min(start + 64, 600))) for start in range(0, 600, 64)]
+        self.assertEqual(peak(records, 0), 600)
+        self.assertEqual(peak(records, 32), 472)
+        self.assertEqual(peak(records[:8], 0), 512)
+        self.assertEqual(peak(records[:8] + [[0]], 0), 513)
+
+
+class ScheduledCheckpointTests(unittest.TestCase):
+    def test_early_commits_and_final_partial_interval(self):
+        steps = list(range(24, 300, 25))
+        retired = []
+        commits = [dict(step=s) for s in steps]
+        run = SimpleNamespace(kind="clean", case=SimpleNamespace(id="clean"), max_steps=300,
+                              job=dict(checkpoint=dict(interval_steps=25)), commits=lambda: commits,
+                              lifecycle=lambda _: retired)
+        self.assertEqual(len(_scheduled_commits(run)), 12)
+        commits.pop(0)
+        with self.assertRaisesRegex(Missing, r"never observed \[24\]"):
+            _scheduled_commits(run)
+        retired.append(dict(detail=dict(step=24)))
+        with self.assertRaisesRegex(Missing, r"retired during capture \[24\]"):
+            _scheduled_commits(run)
+        for bad in (49, 12):
+            commits.insert(0, dict(step=bad))
+            with self.assertRaises(Failure):
+                _scheduled_commits(run)
+            commits.pop(0)
+        run.kind, run.max_steps = "coord-plan", 60
+        commits[:] = [dict(step=s) for s in (24, 49, 59)]
+        self.assertEqual(len(_scheduled_commits(run)), 3)
 
 
 class CheckpointTests(unittest.TestCase):

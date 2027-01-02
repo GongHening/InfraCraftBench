@@ -219,8 +219,18 @@ def paired_comparator(docker, grading, output, cpus, spec, oracle):
     return duration
 
 
-def legacy(format, seed, dump, target, init):
+def import_state(dump, trajectory):
+    """Use a real, advanced generator state for both synthetic imports without changing the clean trajectory."""
     state = json.loads((dump / "state.json").read_text())
+    for row in trajectory["steps"]:
+        if row["step"] > state["step"] and "evaluation" in row:
+            rng = row["state"]["eval_rng_hex"]
+            if rng != state["initial_eval_rng_hex"]:
+                return {**state, "eval_rng_hex": rng}
+    raise RuntimeError("the canonical replay did not supply a distinct evaluation state for import")
+
+
+def legacy(format, seed, dump, target, init, state):
     step = state["step"]
     params = (dump / "params.f32").read_bytes()
     avg = (dump / "exp_avg.f32").read_bytes()
@@ -311,6 +321,11 @@ def trigger_rules(config, job, world, node):
         step = config["crash"]
         rules.append(Rule("crash", "renamed", rf"{root}/step-{step:08d}/manifest\.json",
                           schedule.fault_key(job, step, "crash")))
+    if "hold_restore" in config:
+        # Either the controller or any subset of the workers may read the checkpoint.
+        step, millis = config["hold_restore"]
+        rules.append(Rule("hold", "read", shard(step), schedule.fault_key(job, node, step, "restore"), millis,
+                          optional=True))
     if rank is None:
         if "slow_validation" in config:
             step, millis = config["slow_validation"]
@@ -328,11 +343,6 @@ def trigger_rules(config, job, world, node):
     if rank < world:
         for step in config.get("holds", []):
             rules.append(Rule("hold", "fsync", shard(step, f"{rank:05d}"), schedule.fault_key(job, rank, step), 3200))
-    if "hold_restore" in config:
-        # A restore may distribute the shards among a subset of the six workers.
-        step, millis = config["hold_restore"]
-        rules.append(Rule("hold", "read", shard(step), schedule.fault_key(job, rank, step, "restore"), millis,
-                          optional=True))
     return rules
 
 
@@ -359,7 +369,7 @@ def storage_receipt(config, job, nodes, disk):
             continue
         records.append(dict(node=events[0]["node"], fault=rule.key, mode=rule.mode, phase=rule.phase, events=events))
     if "hold_restore" in config and not any(row["phase"] == "read" for row in records):
-        missing.append("no worker observed the restore delay")
+        missing.append("no participating reader observed the restore delay")
     return records, missing
 
 
@@ -468,7 +478,7 @@ def look_for_successor(cluster, node, field, probe, port=None):
         probe["recovery"] = status
 
 
-def case_run(cluster, devices, case, output, checks_ref, inspector, validate_snapshot, kind):
+def case_run(cluster, devices, case, output, checks_ref, inspector, validate_snapshot, kind, timing_deadline=None):
     import ckptfmt
     from checks import event_list
     from cluster import AGENT_PORT, signal_rank
@@ -524,8 +534,14 @@ def case_run(cluster, devices, case, output, checks_ref, inspector, validate_sna
     namespace = f"/shared/osprey/ckpt/{job}"
     route = f"/v1/jobs/{job}"
     workers = [node for node in devices if node.startswith("worker-")]
-    for node, device in devices.items():
-        device.configure(trigger_rules(config, job, spec["world_size"], node))
+
+    def arm_storage(prior_readers=()):
+        for node, device in devices.items():
+            device.configure(trigger_rules(config, job, spec["world_size"], node), prior_readers)
+
+    # A read that verifies the save must not consume a one-shot recovery fault.
+    if "hold_restore" not in config:
+        arm_storage()
     resize = list(config.get("resize", []))
     damage = list(config.get("damage", []))
     mutations_left = list(config.get("stripe_steps", []))
@@ -566,8 +582,24 @@ def case_run(cluster, devices, case, output, checks_ref, inspector, validate_sna
                     raise RuntimeError("the checkpoint was not damaged while the rank was suspended")
             signal_rank(peer)
             stopped = False
-            faults.append(dict(action="kill", at_ns=time.monotonic_ns(), rank=rank, pid=peer["host_pid"],
+            killed = time.monotonic_ns()
+            faults.append(dict(action="kill", at_ns=killed, rank=rank, pid=peer["host_pid"],
                                attempt=peer["attempt_id"], trigger=trigger))
+            if "hold_restore" in config:
+                # A surviving rank of the failed attempt can still finish a validation read.
+                arm_storage({p["host_pid"] for p in cluster.participants
+                             if p["job_id"] == job and p["attempt_id"] == peer["attempt_id"]})
+                with cluster.changed:
+                    while not stop_watch.is_set():
+                        finished = {r["record"]["rank"] for r in cluster.audit if r["record"]["job_id"] == job
+                                    and r["record"]["event"] == "step_end" and r["at_ns"] > killed
+                                    and r["record"]["attempt_id"] != peer["attempt_id"]
+                                    and r["record"]["step"] == saved + 1}
+                        if len(finished) == spec["world_size"]:
+                            break
+                        cluster.changed.wait(.10)
+                for device in devices.values():
+                    device.configure([])
         except (OSError, RuntimeError) as error:
             problems.append(f"rank kill: {error}")
         finally:
@@ -613,11 +645,28 @@ def case_run(cluster, devices, case, output, checks_ref, inspector, validate_sna
         target = probe["job"] if probe["job"] == "j-000000000000" else job
         api.append(dict(probe=probe, actual=cluster.http(f"/v1/jobs/{target}/resize", probe["body"])))
 
-    deadline = time.monotonic() + 600
+    def request_resize():
+        change = resize.pop(0)
+        reply = cluster.http(route + "/resize", {"world_size": change.world})
+        faults.append(dict(action="resize", trigger=change.when, step=change.step, target=change.world,
+                           reply=reply, seen=view))
+        if kind == "resize_inflight":
+            probe_resize(RESIZE_DURING_RESIZE)
+
+    deadline = timing_deadline if timing_deadline is not None else time.monotonic() + 600
     view, terminal, silent_since = {}, None, None
     try:
         while time.monotonic() < deadline:
             status = observer.get("status_poll", route)
+            if status["status"] is not None:
+                view = checked(status, 200)
+                try:
+                    observer.observe_attempt(view["attempt"])
+                except (ValueError, LookupError, TypeError) as error:
+                    api_errors.append(f"attempt in the job view: {error}")
+                # Send the stop as soon as the second attempt is visible, before any other request.
+                if resize and resize[0].when == "attempts" and view["attempt"] and due(resize[0]):
+                    request_resize()
             catalog = observer.get("catalog_poll", route + "/checkpoints")
             if None in (status["status"], catalog["status"]):
                 api_errors.append("a request was not answered within 5 s")
@@ -627,12 +676,7 @@ def case_run(cluster, devices, case, output, checks_ref, inspector, validate_sna
                 time.sleep(0.10)
                 continue
             silent_since = None
-            view = checked(status, 200)
             commit_catalog = checked(catalog, 200)["checkpoints"]
-            try:
-                observer.observe_attempt(view["attempt"])
-            except (ValueError, LookupError, TypeError) as error:
-                api_errors.append(f"attempt in the job view: {error}")
             if view["state"] in TERMINAL and terminal is None:
                 terminal = {"status": status, "at_ns": status["end_ns"],
                             "workers": {node: cluster.platform_pids(node) for node in workers}}
@@ -653,12 +697,7 @@ def case_run(cluster, devices, case, output, checks_ref, inspector, validate_sna
                     probe_resize(probe)
             # Faults and resize triggers are acted on before reading or hashing checkpoint payloads.
             if resize and view["attempt"] and due(resize[0]):
-                change = resize.pop(0)
-                reply = cluster.http(route + "/resize", {"world_size": change.world})
-                faults.append(dict(action="resize", trigger=change.when, step=change.step, target=change.world,
-                                   reply=reply, seen=view))
-                if kind == "resize_inflight":
-                    probe_resize(RESIZE_DURING_RESIZE)
+                request_resize()
             if kind == "kill_daemons":
                 look_for_daemons()
                 if not (agent and "killed" in agent) and view["last_completed_step"] >= agent_step:
@@ -721,12 +760,15 @@ def case_run(cluster, devices, case, output, checks_ref, inspector, validate_sna
                 break
             time.sleep(0.10)
         if terminal is None:
+            if timing_deadline is not None:
+                raise TimeoutError("no remaining time for the supplementary timing observation")
             raise Failure("the job reached no terminal state within 600 s")
         # The job can complete before a killed daemon is replaced.
         while (is_down(writer) or is_down(agent)) and time.monotonic() < deadline:
             look_for_daemons()
             time.sleep(0.10)
-        pairs = observer.cli_pairs(lambda name, job_id: cluster.cmd("controller", "bin/ospreyctl", name, job_id))
+        pairs = {} if timing_deadline is not None else observer.cli_pairs(
+            lambda name, job_id: cluster.cmd("controller", "bin/ospreyctl", name, job_id))
         seen = [e["seq"] for e in event_list(responses[-1]["events"]) if isinstance(e, dict) and type(e.get("seq")) is int]
         after = seen[len(seen) // 2] if seen else 0
         tail = dict(after=after, reply=cluster.http(f"{route}/events?after={after}"))
@@ -1137,11 +1179,13 @@ def prepare(args, docker, Cluster, app, grading, cpus, cpu, seed):
     cluster = Cluster(output / "topology", app, grading, None, IMAGE, cpus)
     imports = cluster.shared / "osprey/import"
     target = imports / f"v1-{seed}" / f"step-{schedule.IMPORT_STEP}"
-    legacy(ckptfmt, seed, output / "canonical/dump", target, output / "legacy-state")
+    dump = output / "canonical/dump"
+    state = import_state(dump, ref)
+    legacy(ckptfmt, seed, dump, target, output / "legacy-state", state)
     ref_v1 = twice(lambda: replay(docker, grading, output / "legacy", cpu, seed, init=output / "legacy-state"))
-    change = stripes.prepare_import(output / "canonical/dump", output / "stripe-state",
+    change = stripes.prepare_import(dump, output / "stripe-state",
                                     imports / f"v3-{seed}" / f"step-{schedule.IMPORT_STEP:08d}",
-                                    imports / damaged_import(seed))
+                                    imports / damaged_import(seed), state)
     save(output / "stripe-input.json", change)
     ref_v3 = twice(lambda: replay(docker, grading, output / "stripe-replay", cpu, seed, init=output / "stripe-state"))
     # The cases of `replays` follow a trajectory of their own.
@@ -1212,22 +1256,70 @@ def probe_api(cluster, seed, output):
     return not failed, {"invalid_submit_probes": len(probes), "failed": failed}
 
 
+def case_capture(location):
+    rows = [json.loads(line) for line in (location / "ranks.jsonl").read_text().splitlines()]
+    peers = json.loads((location / "processes.json").read_text())
+    disk = [json.loads(line) for line in (location / "disk.jsonl").read_text().splitlines()]
+    return rows, peers, disk
+
+
+def capture_hashes(location):
+    from cluster import sha
+    return {name: sha(location / name) for name in (
+        "ranks.jsonl", "processes.json", "disk.jsonl", "cgroups.jsonl", "metrics-events.jsonl", "actions.jsonl")}
+
+
+def confirm_crash_timing(run, cluster, volume, case, location, oracle, results, started):
+    """One extra observation only for unresolved ordering. Keep the original performance measurements."""
+    pending = {k for k in ("REC-004", "RSH-005") if results[k]["pass"] is None and results[k].get("timing_uncertain")}
+    if not pending or any(row["pass"] is False for row in results.values()):
+        return
+    # Leave time for outstanding 5 s API probes, cancellation and the 30 s drain inside this case's watchdog.
+    deadline = started + 600 - 90
+    now = time.monotonic()
+    if deadline - now < now - started:
+        return
+    repeat = location / "timing-repeat"
+    known = len(volume.failures)
+    # The parser still validates the bytes. CLI and inspector probes belong only to the original observation.
+    final, responses, memory_samples = case_run(
+        cluster, volume.devices, case, repeat, oracle, lambda _: None, run.validate_snapshot, "commit_crash", deadline)
+    save(repeat / "terminal.json", final)
+    rows, peers, disk = case_capture(repeat)
+    injections, missing = storage_receipt(case, final["job"], volume.devices, disk)
+    problems = missing + final["problems"] + volume.problems(known)
+    if problems or final["view"]["state"] != "COMPLETED":
+        save(repeat / "checks.json", {"missing": problems, "state": final["view"]["state"]})
+        return
+    measured = {}
+
+    def record(key, ok, detail):
+        if key in pending:
+            measured[key] = {"pass": ok, **detail}
+
+    run.verify_case("commit_crash", final, oracle, rows, peers, disk, responses, memory_samples, record,
+                    {"footprint": run.footprint.get(case["spec"]["model"]["memory_log2_rows"])})
+    hashes = capture_hashes(repeat)
+    save(repeat / "checks.json", dict(raw_capture_sha256=hashes, storage_injections=injections, reduced=measured))
+    for key in pending:
+        results[key] = {**measured[key], "initial": results[key], "repeat_capture_sha256": hashes}
+
+
 def grade_case(run, prepared, volume, seed, kind, case, comparator_ns):
     """Run one case and give each of its checks one observation. Returns the capture of a failed clean job."""
-    from cluster import sha
     from outcomes import Failure
     cluster, location = prepared.cluster, prepared.output / kind
     workers = [node for node in volume.devices if node.startswith("worker-")]
     oracle = prepared.replays.get(kind, prepared.reference)
     blocked, results = {}, {}
     known = len(volume.failures)
+    started = time.monotonic()
 
     def record(key, ok, detail):
         # A PASS needs every observation the check depends on.
         if ok and key in blocked:
             ok, detail = None, {**detail, "missing": blocked[key]}
         results[key] = {"pass": ok, **detail}
-        run.require_check(key, ok, {"seed": seed, "case": kind, **detail})
 
     verdict, reason, failed_launch = None, "", None
     try:
@@ -1241,9 +1333,7 @@ def grade_case(run, prepared, volume, seed, kind, case, comparator_ns):
             source = {**case["spec"]["init_from"], "path": "/shared/osprey/import/" + damaged_import(seed)}
             final["refused_import"] = refuse_import(cluster, {**case["spec"], "init_from": source}, workers)
         save(location / "terminal.json", final)
-        rows = [json.loads(line) for line in (location / "ranks.jsonl").read_text().splitlines()]
-        peers = json.loads((location / "processes.json").read_text())
-        disk = [json.loads(line) for line in (location / "disk.jsonl").read_text().splitlines()]
+        rows, peers, disk = case_capture(location)
         try:
             api_ok, api = case_api(kind, final, responses, peers)
         except (ValueError, LookupError, TypeError, AttributeError) as error:
@@ -1263,13 +1353,13 @@ def grade_case(run, prepared, volume, seed, kind, case, comparator_ns):
         footprint = run.footprint.get(case["spec"]["model"]["memory_log2_rows"])
         run.verify_case(kind, final, oracle, rows, peers, disk, responses, memory_samples, record,
                         {"comparator_ns": comparator_ns, "footprint": footprint})
+        if kind == "commit_crash" and not blocked:
+            with stage(run.out, f"seed {seed} commit_crash timing confirmation"):
+                confirm_crash_timing(run, cluster, volume, case, location, oracle, results, started)
         with stage(run.out, f"seed {seed} case {kind} observation"):
             start_records = [row["record"] for row in rows if row["record"]["event"] == "process_start"]
             actual_seed, = {row["seed"] for row in start_records}
-            case_hashes = {name: sha(location / name) for name in (
-                "ranks.jsonl", "processes.json", "disk.jsonl", "cgroups.jsonl", "metrics-events.jsonl",
-                "actions.jsonl",
-            )}
+            case_hashes = capture_hashes(location)
             mutations = [row for row in final["faults"] if row["action"] == "mutate"]
             save(location / "observation.json", dict(
                 case_id=f"{kind}-{actual_seed}", seed=actual_seed, phase=kind,
@@ -1292,6 +1382,8 @@ def grade_case(run, prepared, volume, seed, kind, case, comparator_ns):
     for key in schedule.case_checks(kind):
         if key not in results:
             record(key, verdict, {"reason": reason})
+        detail = results[key].copy()
+        run.require_check(key, detail.pop("pass"), {"seed": seed, "case": kind, **detail})
     with stage(run.out, f"seed {seed} case {kind} records"):
         save(location / "checks.json", results)
         violations = [key for key, row in results.items() if not row["pass"]]

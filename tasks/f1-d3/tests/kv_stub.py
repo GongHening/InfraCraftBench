@@ -91,6 +91,7 @@ class Volume:
         self.quota, self.filler, self.writes, self.fsyncs = 1 << 34, 0, 0, 0
         self.armed: list | None = None              # op, when, and how many of them are left
         self.armed_hit, self.cut = False, threading.Event()
+        self.armed_seen = self.armed_at_ns = 0
 
     # ------------------------------------------------------------ for the server
     @contextmanager
@@ -159,10 +160,12 @@ class Volume:
                 raise Gone
             if self.armed is None or self.armed[:2] != [op, when]:
                 return
+            self.armed_seen += 1
             self.armed[2] -= 1
             if self.armed[2]:
                 return
             self.armed_hit, cut = True, self.cut
+            self.armed_at_ns = time.monotonic_ns()
         cut.wait()
         raise Gone
 
@@ -176,6 +179,7 @@ class Volume:
     def arm(self, op: str, nth: int, when: str) -> None:
         with self.lock:
             self.armed, self.armed_hit = [op, when, nth], False
+            self.armed_seen = self.armed_at_ns = 0
             self._let_go()
 
     def fill(self, size: int) -> None:
@@ -195,7 +199,7 @@ class Volume:
             self.unfinished = self.never_synced = 0
             self.armed = None
             self._let_go()
-        return {"dropped_records": dirty - kept}
+        return {"dropped_records": dirty - kept, **self.stats()}
 
     def _let_go(self) -> None:
         self.cut.set()
@@ -207,7 +211,8 @@ class Volume:
             synced = self._occupied() - dirty
             return {"usage_bytes": synced, "allocated_bytes": synced, "dirty_bytes": dirty + self.never_synced,
                     "quota_bytes": self.quota, "writes": self.writes, "fsyncs": self.fsyncs,
-                    "armed_hit": self.armed_hit}
+                    "armed_hit": self.armed_hit, "armed_at_ns": self.armed_at_ns, "armed_seen": self.armed_seen,
+                    "armed_path": "data" if self.armed_hit else ""}
 
     def du(self) -> str:
         with self.lock:
@@ -291,8 +296,6 @@ class Stub:
             self.ready.set()
             if not self.always:
                 self._in_background(self._sync_later)
-            if "blind sweeper" in self.mistakes:
-                self._in_background(self._sweep)
             self._accept()
 
     # ------------------------------------------------------------ the volume
@@ -301,6 +304,7 @@ class Stub:
         if "room to start" in self.mistakes and not volume.write_snapshot(self, 1):
             raise Gone
         volume.remove_unfinished(self)
+        volume._reach(self, "read", "before")
         end = volume.log.index(None) if None in volume.log else None
         records = volume.log[:end]
         if end is not None and "behind the torn record" not in self.mistakes:
@@ -314,6 +318,7 @@ class Stub:
             now = time.monotonic()
             rows = {key: row for key, row in rows.items() if row.value is not None and not self._over(row, now)}
         self.rows = rows
+        volume._reach(self, "read", "after")
         self.used = sum(len(key) + len(row.value or b"") for key, row in rows.items())
         self.copied = self.used if "files in memory" in self.mistakes else 0
         time.sleep(self.recovery_s)
@@ -370,7 +375,10 @@ class Stub:
 
     def _write_part(self, size: int) -> bool:
         time.sleep(self.snapshot_s / 4)
-        return self.volume.write_snapshot(self, size)
+        self.volume._reach(self, "write", "before")
+        result = self.volume.write_snapshot(self, size)
+        self.volume._reach(self, "write", "after")
+        return result
 
     def snapshot(self) -> tuple[int, dict]:
         """POST /snapshot: the status and the body of the answer."""
@@ -495,7 +503,13 @@ class Stub:
             self.writes += 1
             if self.overload and self.writes % self.overload == 0:
                 return "OVERLOADED", {}
-            row = self._find(fields["Key"], now)
+            key = fields["Key"]
+            # Schedule the stale scan before the replacement and the blind
+            # deletion after it, independent of background thread timing.
+            old = self.rows.get(key)
+            sweep = (name == "PUT" and "blind sweeper" in self.mistakes
+                     and old is not None and self._over(old, now))
+            row = self._find(key, now)
             live = row is not None and row.value is not None
             expected = fields.get("ExpectedVersion")
             if expected is not None and expected != (row.version if live else 0):
@@ -503,7 +517,10 @@ class Stub:
             if name == "PUT":
                 if "old length" not in self.mistakes:
                     length = len(row.value) if live else 0
-                return self._put(fields, row, len(fields["Value"]) - length, now)
+                status, reply = self._put(fields, row, len(fields["Value"]) - length, now)
+                if sweep and status == "OK":
+                    self._blind_sweep(key, now)
+                return status, reply
             if not live:
                 return "NOT_FOUND", {}
             return self._store(fields["Key"], Row(row.version + 1, None, now), -len(row.value))
@@ -584,19 +601,11 @@ class Stub:
                             for key in page],
                 "NextCursor": page[-1] if len(found) > len(page) else b""}
 
-    def _sweep(self) -> None:
-        while not self.dead and self.deadline is None:
-            time.sleep(0.02)
-            with self.lock:
-                now = time.monotonic()
-                over = [key for key, row in self.rows.items() if self._over(row, now)]
-            time.sleep(0.2)
-            with self.lock:
-                for key in over:
-                    row = self.rows.get(key)
-                    if row is not None and row.value is not None:
-                        self.used -= len(row.value)
-                        row.value, row.at = None, time.monotonic()
+    def _blind_sweep(self, key: bytes, now: float) -> None:
+        """Delete the row selected before the PUT without checking whether it changed."""
+        row = self.rows[key]
+        self.used -= len(row.value)
+        row.value, row.at = None, now
 
 
 class Judge:

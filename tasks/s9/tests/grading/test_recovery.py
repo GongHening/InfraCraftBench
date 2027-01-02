@@ -162,6 +162,9 @@ class ControllerCrashTests(Case):
             check,
             lambda obs, p: renamed(obs, 2),  # each controller process makes an event of its own
             lambda obs, p: obs["webhook"][3]["event"].update(event_id="roll-2/started"),
+            lambda obs, p: obs["webhook"][6]["event"].update(root=ROOTS["r1"]),
+            lambda obs, p: obs["webhook"][2]["event"].update(root=ROOTS["r3"]),
+            lambda obs, p: obs["webhook"][0]["event"].update(rollout="unknown"),
             lambda obs, p: obs["webhook"].pop(6),  # the kill came between the 202 and the delivery
             lambda obs, p: obs["webhook"][6].update(t=74),  # an exponential delay that a restart does not shorten
             lambda obs, p: obs["webhook"][3].update(t=19),
@@ -178,6 +181,10 @@ def left(*labels):
     return dict(before=900, after=4096, status=200, releases=[dict(root=ROOTS[x], state="published") for x in labels])
 
 
+def cleanup(t):
+    return dict(at_abort=[], samples=[dict(t=t + dt, status=200, states=[], files=[]) for dt in (9.9, 10.0)])
+
+
 def abort_plan():
     """The operator aborts r2 while three running nodes hold a part of it."""
     dirs = {n: {ROOTS["r1"]: dict(verified=True, first_t=4)} for n in NODES}
@@ -185,7 +192,7 @@ def abort_plan():
     return {"abort": dict(
         nodes=list(NODES), dirs=dirs, releases={"r1": release("r1", ["a1"]), "r2": release("r2", ["o1", "o2", "o3"])},
         rollouts=[rollout(1, "r1", 1, 5), rollout(2, "r2", 10, 23, ["n01"], 3, report=15, abort=22, previous="r1")],
-        probes=dict(leftovers={n: left("r1") for n in NODES[1:]}))}
+        probes=dict(leftovers={n: left("r1") for n in NODES[1:]}, cleanup={n: cleanup(23) for n in NODES[1:]}))}
 
 
 def reuse_plan():
@@ -210,7 +217,7 @@ def reuse_plan():
             tight="n04", damaged="n02", capacity=8 * CHUNK, digest="s1", twice="w", new_bytes=3 * CHUNK,
             kill=dict(t=15, listener_down=True), restart=dict(t_launch=18, t_ready=19),
             before=dict(digest="s1", status=404, ok=False), after=dict(digest="s1", status=200, ok=True)),
-            leftovers={"n04": left("r1", "r5")}))}
+            leftovers={"n04": left("r1", "r5")}, cleanup={"n04": cleanup(20)}))}
 
 
 class ReuseTests(Case):
@@ -235,6 +242,8 @@ class ReuseTests(Case):
             return plans["abort"]["probes"]["leftovers"]["n04"]
         for change in (
                 lambda plans: on(plans).update(after=4 * CHUNK),  # only a restart removes the partial data
+                lambda plans: plans["abort"]["probes"]["cleanup"]["n04"]["samples"][-1].update(files=[{"bytes": 1}]),
+                lambda plans: plans["abort"]["probes"]["cleanup"]["n04"]["samples"][-1].update(states=["downloading"]),
                 lambda plans: on(plans)["releases"].append(dict(root=ROOTS["r2"], state="downloading")),
                 lambda plans: on(plans).update(status=0, releases=None),
                 lambda plans: plans["abort"]["rollouts"][1].update(terminal="completed")):
@@ -242,6 +251,8 @@ class ReuseTests(Case):
         for change in (
                 lambda plans: plans["abort"]["rollouts"][1].update(abort=None, terminal="completed"),  # too early to abort it
                 lambda plans: plans["abort"]["probes"].pop("leftovers"),
+                lambda plans: plans["abort"]["probes"]["cleanup"]["n03"]["samples"].pop(),
+                lambda plans: plans["abort"]["probes"]["cleanup"]["n03"]["samples"][-1].update(t=35),
                 lambda plans: [entry.update({ROOTS["r2"]: dict(verified=True)}) for entry in plans["abort"]["dirs"].values()]):
             self.rejects(check, self.plans, change, "INCONCLUSIVE")
 
@@ -263,6 +274,14 @@ class ReuseTests(Case):
             lambda obs, p: obs["rollouts"][1].update(terminal="completed"),
             lambda obs, p: obs.update(fatal="n04 reports r5 as blocked"))
         self.each(check, lambda obs, p: p.pop("kill"), status="INCONCLUSIVE")
+
+        # A daemon restarted after the rollback has its own ten seconds.
+        obs = self.plans["reuse"]
+        obs["probes"]["reuse"]["restart"] = dict(t_launch=23, t_ready=24)
+        obs["probes"]["cleanup"]["n04"] = cleanup(23)
+        obs["probes"]["cleanup"]["n04"]["samples"][0].update(files=[{"bytes": 1}])
+        self.accepts(check, self.plans)
+        self.each(check, lambda obs, p: obs["probes"]["cleanup"]["n04"]["samples"][-1].update(files=[{"bytes": 1}]))
 
     def test_content_reuse(self):
         check = local_checks.content_reuse
@@ -304,9 +323,13 @@ class ReuseTests(Case):
 
 
 class QuarantineTests(unittest.TestCase):
-    def judge(self, received, asked):
+    def judge(self, received, asked, held=True):
         corrupt = transfer("n02", "b1", received - .2, "n03", corrupted=True, body_sha256="bad")
-        obs = {"probes": {"crash": {"target": "n02", "kills": [{"t": 10}, {"t": 20}]}},
+        obs = {"probes": {"crash": {"target": "n02", "corrupt": "n03",
+                                     "kills": [dict(t=t, listener_down=True) for t in (10, 20)],
+                                     "restarts": [dict(t_launch=t+2, t_ready=t+3) for t in (10, 20)]}},
+               "releases": {"r2": release("r2", ["b1", "b2"]), "r3": release("r3", ["c1"])},
+               "dirs": {"n03": {ROOTS["r2"]: dict(first_t=3, verified=held)}},
                "fabric": [corrupt, transfer("n02", "b2", asked, "n03"), transfer("n02", "b2", 40, "n04"),
                           transfer("n01", "b2", 40, "n03")]}
         return run_predicate(local_checks.quarantine_across_restarts, obs)
@@ -318,7 +341,9 @@ class QuarantineTests(unittest.TestCase):
         for asked in (8, 15, 90):  # in the same process, after the first restart and in the next rollout
             self.assertEqual(self.judge(5, asked)[0], "FAIL")
         # A daemon that was killed right after the corrupt body need not remember it.
-        self.assertEqual(self.judge(9, 15), ("PASS", {}))
+        self.assertEqual(self.judge(9, 15)[0], "INCONCLUSIVE")
+        self.assertEqual(self.judge(21, 22)[0], "INCONCLUSIVE")  # after both kills
+        self.assertEqual(self.judge(5, 6, held=False)[0], "INCONCLUSIVE")
 
 
 class EvaluatorTests(unittest.TestCase):

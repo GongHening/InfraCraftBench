@@ -47,9 +47,9 @@ done
 [[ -n ${CB_F1_KIT:-} ]] || refuse 'CB_F1_KIT does not name the assembled F1 kit'
 selected=$(dirname "$adapter")
 kit=$(realpath "$CB_F1_KIT")
-# Keep the other kit tools alongside the independent paired load generator.
+# Preserve the node agent from the kit and install the paired workload, history checker and virtual volume.
 mkdir "$out/paired-kit"
-"$repo/infrastructure/loadgen/install-paired-idload" "$kit/bin" "$out/paired-kit/bin" ||
+"$repo/infrastructure/loadgen/install-paired-idload" "$kit/bin" "$out/paired-kit/bin" --paired-idfs ||
     refuse 'the paired F1 tools could not be installed or verified'
 (cd "$out/paired-kit" && sha256sum bin/{idnode,idcheck,idfs,idload}) > "$out/paired-tools.sha256"
 read -r -a engine <<< "${CB_DOCKER:-docker}"

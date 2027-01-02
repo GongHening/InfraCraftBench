@@ -86,6 +86,8 @@ def run_case(work, out, interpreter, args, case, cpus):
         result["provisioned"] = True
         if mode == "sut":
             cluster.start()
+            if case["expected_terminal"] != "COMPLETED":
+                cluster.blob.on_manifest_install = observer.capture_installation
         for fault in case["faults"]:
             if fault["kind"] == "manifest_ack":
                 cluster.blob.manifest_window = ManifestWindow(observer, fault)
@@ -116,6 +118,8 @@ def run_case(work, out, interpreter, args, case, cpus):
             terminal = result.setdefault("terminal", {"state": "UNAVAILABLE"})
             result["submitted_ns"] = cluster.submitted_ns
             result["terminal_ns"] = cluster.terminal_ns = time.monotonic_ns()
+            if terminal["state"] == "COMPLETED":
+                result["completion"] = cluster.completion
             observer.settle()
             keep("processing", lambda: verify_processing(cluster, terminal))
             keep("final", lambda: capture_final(cluster))

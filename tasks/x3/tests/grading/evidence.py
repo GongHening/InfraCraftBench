@@ -142,7 +142,7 @@ class Case:
         return self._cache[name]
 
     def audit(self):
-        """Collector records sorted by receive time; each is {at_ns,node,pod,pid,record}."""
+        """Collector records sorted by monotonic receive time, with a paired at_unix_ns for event correlation."""
         if "_audit" not in self._cache:
             records = sorted(self.jsonl("audit"), key=lambda r: (r["at_ns"], r["node"], r["pid"], r["record"]["seq"]))
             self._cache["_audit"] = records

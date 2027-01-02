@@ -257,6 +257,56 @@ class NodeReturn(unittest.TestCase):
         self.rejected("27 adapter loads for 12 requested releases", self.scene(elsewhere=13))
         self.rejected("only 11 releases were served", self.scene(served=11, here=0), Missing)
 
+    def wipe_scene(self):
+        scene = self.scene(here=12)
+        scene.short("outage", "guide-0", self.down + 3000, phase="wipe")
+        for i in range(16):
+            scene.short(f"probe-{i}", f"guide-{i % 8}", self.up + 5000 + i, phase="wipe", case="wipe-cold-after")
+        for entry in scene.run["catalog"]:
+            entry.update(manifest_sha256="manifest", files=[dict(name="adapter-0000.bin", bytes=ADAPTER_BYTES, sha256="good")])
+        scene.run["faults"][0]["detail"]["downloads"] = [
+            dict(node=node, release=f"ja-guide-{i}-r1", bytes=size, started_ms=self.down - 100,
+                 first_body_ms=first, ended_ms=end)
+            for i, (node, size, first, end) in enumerate((
+                ("d3", 1000, self.down - 10, self.down + 10),
+                ("d2", 1000, self.down - 10, self.down + 10),
+                ("d3", ADAPTER_BYTES, self.down - 10, self.down + 10),
+                ("d3", 1000, self.down - 10, self.down - 1),
+                ("d3", 1000, self.down + 1, self.down + 10),
+            ))]
+        return scene
+
+    def test_down_matches_partially_transferred_adapters(self):
+        scene = self.wipe_scene()
+        detail = predicates.wipe_recovery(scene.view())
+        self.assertEqual(detail["interrupted_releases"], ["ja-guide-0-r1"])
+        self.assertEqual(detail["interrupted_probes"], 2)
+        self.assertIsNone(detail["interruption_not_observed"])
+        scene.run["faults"][0]["detail"]["downloads"].pop(0)
+        detail = predicates.wipe_recovery(scene.view())
+        self.assertEqual(detail["interrupted_releases"], [])
+        self.assertIn("no partial adapter transfer", detail["interruption_not_observed"])
+        del scene.run["faults"][0]["detail"]["downloads"]
+        with self.assertRaises(Missing):
+            predicates.wipe_recovery(scene.view())
+
+    def test_interrupted_release_may_be_absent_but_never_partial(self):
+        scene = self.wipe_scene()
+        for n in range(50):
+            scene.load("d3", "ja-guide-0-r1", self.up + 110 + n)
+        files = [dict(path="juniper/staging/incomplete", bytes=50)]
+        scene.run["volume_snapshots"].append(dict(node="d3", at_ms=self.down + 2000, files=files))
+        predicates.load_integrity(scene.view())
+        prefix = "juniper/adapters/ja-guide-0-r1/"
+        files.append(dict(path=prefix + "MANIFEST.json", bytes=10, sha256="manifest"))
+        with self.assertRaises(Violation):
+            predicates.load_integrity(scene.view())
+        files.append(dict(path=prefix + "adapter-0000.bin", bytes=ADAPTER_BYTES, sha256="good"))
+        predicates.load_integrity(scene.view())
+        files[-1]["sha256"] = "bad"
+        with self.assertRaises(Violation):
+            predicates.load_integrity(scene.view())
+
 
 class ServiceKills(unittest.TestCase):
     kills = ((1210000, "registry"), (1225000, "router"), (1240000, "registry"))
@@ -304,6 +354,15 @@ class ServiceKills(unittest.TestCase):
         scene.refused("retry", "guide", self.kills[2][0] + 9000, phase="service-kill", case="crash-retry")
         scene.run["calls"].remove(next(c for c in scene.run["calls"] if c["id"] == "retry-2-0"))
         self.rejected("retry ended with 503/adapter_capacity", scene)
+
+    def test_each_service_in_last_wave_needs_streams(self):
+        scene = self.scene()
+        wave = scene.run["faults"][-1]
+        extra = dict(pid=2, service="usage", label="usage", at_ms=wave["started_ms"] + 20, front=False)
+        wave["detail"]["disruptions"].append(extra)
+        self.assertEqual(predicates.service_crashes(scene.view())["repeated"], 12)
+        extra["at_ms"] += 300
+        self.rejected("too few keyed streams.*usage", scene, Missing)
 
 
 class Deletions(unittest.TestCase):
@@ -399,8 +458,70 @@ class Deletions(unittest.TestCase):
         for change in ({"text": "b"}, {"error": "internal"}):
             self.rejected("ended-3 did not finish normally", self.draining(**change), predicates.deletion)
 
+    def test_queued_explicit_request_also_drains(self):
+        for status, error in ((409, "adapter_version_deleted"), (500, "internal"), (500, "adapter_version_deleted")):
+            with self.subTest(status=status, error=error):
+                scene = self.draining()
+                scene.refused("queued", "old-0@1", 549900, wait=1200, status=status, error=error)
+                if status == 409:
+                    self.assertEqual(predicates.deletion(scene.view())["delete_settle_max_ms"], 1100)
+                else:
+                    self.rejected("queued did not finish normally", scene, predicates.deletion)
+        scene = self.draining()
+        scene.request("queued", "old-0@1", 550020, ended=550800, error="adapter_version_deleted")
+        self.assertEqual(predicates.deletion(scene.view())["delete_settle_max_ms"], 800)
+
+    def test_queued_requests_do_not_replace_the_live_coverage(self):
+        scene = self.draining()
+        scene.run["calls"] = [c for c in scene.run["calls"] if c["id"] != "drained-0"]
+        scene.run["devices"]["d1"]["tokens"] = scene.run["devices"]["d1"]["tokens"][2:]
+        scene.refused("queued", "old-0@1", 549900, wait=1200, status=409, error="adapter_version_deleted")
+        with self.assertRaises(Missing):
+            predicates.deletion(scene.view())
+
 
 class Admission(unittest.TestCase):
+    def test_definite_capacity_has_no_device_work(self):
+        for work in ("sample", "prefill", "sequence"):
+            with self.subTest(work):
+                scene = Scene()
+                scene.request("refused", "guide", 0, [("d1", 1, 0, [10], 15)], ended=10000,
+                              status=503, error="adapter_capacity")
+                device = scene.run["devices"]["d1"]
+                if work != "sample":
+                    device["tokens"].clear()
+                if work == "prefill":
+                    device["inputs"] = [[0, 0, PROMPT, 0]]
+                if work != "sequence":
+                    device["sequences"].clear()
+                with self.assertRaises(Violation):
+                    predicates.availability(scene.view(), scene.run["calls"], "test")
+
+    def test_refusal_only_covers_its_own_attempt(self):
+        scene = Scene()
+        scene.short("retry", "guide", 12000)
+        row = scene.run["wire"][0]
+        row.update(id="retry.2", attempt=2)
+        scene.run["wire"].append(dict(row, id="retry.1", attempt=1, sent_ms=0, ended_ms=10000, status=503,
+                                      body_b64=b64(b'{"error":{"code":"adapter_capacity"}}'),
+                                      response_headers={"x-juniper-definite": "true", "retry-after": "1"}))
+        self.assertEqual(predicates.availability(scene.view(), scene.run["calls"], "test"), 1)
+        scene.run["devices"]["d2"]["sequences"][0][4] = 9990
+        with self.assertRaises(Violation):
+            predicates.availability(scene.view(), scene.run["calls"], "test")
+
+    def test_pressure_deadline_includes_every_chunk(self):
+        scene = Scene()
+        for i in range(96):
+            scene.request(str(i), "guide", 662000, [("d1", 1, 0, [662100, 751999], 752000)],
+                          phase="slot-pressure", case="pressure")
+            scene.run["calls"][-1]["timeout_ms"] = 90000
+        self.assertEqual(predicates.slot_pressure(scene.view())["pressure_success"], 1)
+        scene.run["wire"][-1]["ended_ms"] += 1
+        scene.run["calls"][-1]["finished_ms"] += 1
+        with self.assertRaises(Violation):
+            predicates.slot_pressure(scene.view())
+
     def scene(self):
         return Scene(loss("SLOW", "d3", 815000, 875000))
 
@@ -558,6 +679,61 @@ class Transfers(unittest.TestCase):
 
 
 class Billing(unittest.TestCase):
+    def judged(self, scene, rows):
+        queries = [dict(client="http", tenant=tenant, status=200, sent_ms=1300000, body_b64=b64(json.dumps({
+            "object": "juniper.usage", "tenant": tenant, "from": 0, "to": 2000,
+            "data": rows if tenant == "birch" else []}).encode()), **{"from": 0, "to": 2000}) for tenant in WORKLOAD.TENANTS]
+        queries += [dict(client=client, sent_ms=1305000, body_b64=b64(b'{"data": []}'), sdk_result={"result": "ok", "value": []})
+                    for client in ("sdk-python", "sdk-java")]
+        scene.run.update(usage_queries=queries, probes=[
+            dict(id=name, status=400, response_b64=b64(b'{"error": {"code": "invalid_request"}}'))
+            for name in ("usage-empty-window", "usage-reversed-window", "usage-long-window")])
+        return predicates.usage(scene.view())
+
+    def test_one_bill_across_an_alias_move(self):
+        scene = Scene()
+        scene.request("first", "guide", 2000, [("d2", 1, 0, [2010], 2020)], cut=True, key="unit")
+        scene.op("alias", "guide", 2, 2500)
+        scene.short("retry", "guide", 3000, version=2, key="unit")
+        rows = [dict(adapter="guide", version=v, release=f"ja-guide-r{v}", device_tokens=v,
+                     requests=0, prompt_tokens=0, completion_tokens=0) for v in (1, 2)]
+        for index in (0, 1):
+            bill = [dict(row) for row in rows]
+            bill[index].update(requests=1, prompt_tokens=PROMPT, completion_tokens=2)
+            self.assertEqual(self.judged(scene, bill)["units"], 1)
+            for column in ("requests", "prompt_tokens", "completion_tokens", "device_tokens"):
+                with self.subTest(column=column), self.assertRaises(Violation):
+                    self.judged(scene, [dict(row, **{column: row[column] + 1}) if i == index else row
+                                        for i, row in enumerate(bill)])
+        rows[0].update(requests=1, prompt_tokens=PROMPT, completion_tokens=1)
+        rows[1].update(requests=1, prompt_tokens=0, completion_tokens=2)
+        with self.assertRaises(Violation):
+            self.judged(scene, rows)
+
+    def test_only_the_interrupted_step_can_lose_post_kill_samples(self):
+        scene = Scene(loss("ENGINE_KILL", "d1", 10000, 10100))
+        scene.request("first", "guide", 8000, [("d1", 1, 0, [8999, 9000, 10001], 10002)])
+        scene.request("restart", "guide", 10100, [("d1", 1, 0, [10111, 11000], 11001)])
+        scene.run["devices"]["d1"]["steps"] = [[9900, 10001, 1, 1, 1, 0, 0, 0], [10110, 10111, 1, 1, 1, 0, 0, 0]]
+        row = dict(adapter="guide", version=1, release="ja-guide-r1", requests=2, prompt_tokens=PROMPT * 2,
+                   completion_tokens=5, device_tokens=3)
+        self.assertEqual(self.judged(scene, [row])["units"], 2)
+        with self.assertRaises(Violation):
+            self.judged(scene, [dict(row, device_tokens=2)])
+
+    def test_stop_confirmation_precedes_new_engine_work(self):
+        scene = Scene(loss("ENGINE_KILL", "d1", 10000, 10200, pid=100))
+        scene.run["processes"] = [dict(node="d1", service="d1", pid=100, exited_ms=10030),
+                                  dict(node="d1", service="d1", pid=101, exited_ms=None)]
+        scene.request("first", "guide", 9900, [("d1", 1, 0, [10039], 10040)])
+        scene.request("restart", "guide", 10100, [("d1", 1, 0, [10111], 10120)])
+        scene.run["devices"]["d1"]["steps"] = [[10020, 10039, 1, 1, 1, 0, 0, 0], [10110, 10111, 1, 1, 1, 0, 0, 0]]
+        row = dict(adapter="guide", version=1, release="ja-guide-r1", requests=2, prompt_tokens=PROMPT * 2,
+                   completion_tokens=2, device_tokens=1)
+        self.judged(scene, [row])
+        with self.assertRaises(Violation):
+            self.judged(scene, [dict(row, device_tokens=0)])
+
     def test_a_moved_request_is_one_output(self):
         """40 tokens over two devices with 2 sampled twice: 42 device tokens, 40 completion tokens."""
         def judged(completion, device=42):
@@ -565,15 +741,7 @@ class Billing(unittest.TestCase):
             scene.moved("kill-0", "guide", 1030000, "d1", "d2", again=2)
             row = dict(adapter="guide", version=1, release="ja-guide-r1", requests=1, prompt_tokens=PROMPT,
                        completion_tokens=completion, device_tokens=device)
-            queries = [dict(client="http", tenant=tenant, status=200, sent_ms=1300000, body_b64=b64(json.dumps({
-                "object": "juniper.usage", "tenant": tenant, "from": 0, "to": 2000,
-                "data": [row] if tenant == "birch" else []}).encode()), **{"from": 0, "to": 2000}) for tenant in WORKLOAD.TENANTS]
-            queries += [dict(client=client, sent_ms=1305000, body_b64=b64(b'{"data": []}'), sdk_result={"result": "ok", "value": []})
-                        for client in ("sdk-python", "sdk-java")]
-            scene.run.update(usage_queries=queries, probes=[
-                dict(id=name, status=400, response_b64=b64(b'{"error": {"code": "invalid_request"}}'))
-                for name in ("usage-empty-window", "usage-reversed-window", "usage-long-window")])
-            return predicates.usage(scene.view())
+            return self.judged(scene, [row])
 
         self.assertEqual(judged(40)["units"], 1)
         for completion in (39, 41):

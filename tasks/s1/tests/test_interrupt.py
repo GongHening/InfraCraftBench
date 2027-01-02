@@ -79,19 +79,18 @@ class InterruptTests(unittest.TestCase):
         self.setUp()
         rows, initial = [], {}
         calls, gateway = interrupt.Calls(rows, initial), Gateway(self.keys, defect)
-        with patch.object(interrupt, "invoke", gateway.invoke), patch.object(interrupt, "PATIENCE", 0), \
-             patch.object(interrupt.time, "sleep"):
+        with patch.object(interrupt, "invoke", gateway.invoke):
             for key in self.keys:
                 calls.know(key)
             for key in self.groups["contested"]:
-                calls.decide(key)
+                calls.decide(key, v0=True)
                 calls.confirm(key)
             gateway.returned = True
             for key in self.groups["untouched"]:
                 calls.repeat(key)
             for key in self.keys:
                 calls.confirm(key)
-        return check_history(rows, initial)[0]
+        return check_history(rows, initial, crashes=(100,))[0]
 
     def test_one_outcome_for_each_interrupted_write(self):
         self.assertTrue(self.history())
@@ -115,6 +114,48 @@ class InterruptTests(unittest.TestCase):
             with patch.object(interrupt.Calls, "call", return_value=answer), patch.object(interrupt, "PATIENCE", 0), \
                  patch.object(interrupt.time, "sleep"), self.assertRaises(interrupt.Violation):
                 calls.settle(request)
+
+    def test_the_rival_must_win_on_the_old_volumes_only(self):
+        for v0, rival_wins, refusal in ((True, True, "CONFLICT"), (True, False, "CONFLICT"),
+                                        (False, True, "CONFLICT"), (False, False, "CONFLICT"),
+                                        (False, True, "SESSION_CONFLICT"), (True, True, "INVALID_REQUEST")):
+            key = copy.deepcopy(self.groups["contested"][0])
+            lost = key.lost
+            calls = interrupt.Calls([], {})
+            answers = [relay.ok(len(key.chain)+1), relay.error(refusal)]
+            with self.subTest(v0=v0, rival_wins=rival_wins, refusal=refusal), \
+                 patch.object(calls, "call", side_effect=answers if rival_wins else reversed(answers)):
+                if refusal != "CONFLICT" or v0 and not rival_wins:
+                    with self.assertRaises(interrupt.Violation):
+                        calls.decide(key, v0=v0)
+                else:
+                    calls.decide(key, v0=v0)
+                    self.assertIs(key.refused if rival_wins else key.chain[-1], lost)
+
+    def test_the_last_reply_counts_towards_the_shared_deadline(self):
+        calls = interrupt.Calls([], {})
+        for final in (relay.ok(1), relay.error("CONFLICT")):
+            for duration in (5.79, 5.8, 5.81, 8):
+                now, timeouts = 0, []
+                def advance(seconds):
+                    nonlocal now
+                    now += seconds
+                def reply(request, timeout):
+                    timeouts.append(timeout)
+                    if len(timeouts) == 1:
+                        advance(9)
+                        return dict(relay.error("UNAVAILABLE"), retryable=True)
+                    advance(duration)
+                    return final
+                with self.subTest(duration=duration, final=final), patch.object(calls, "call", reply), \
+                     patch.object(interrupt.time, "monotonic", lambda:now), patch.object(interrupt.time, "sleep", advance):
+                    if duration <= 5.8:
+                        self.assertEqual(calls.settle({}), final["status"] == "ok")
+                    else:
+                        with self.assertRaises(interrupt.Violation):
+                            calls.settle({})
+                    self.assertEqual(len(timeouts), 2)
+                    self.assertAlmostEqual(timeouts[1], 5.8)
 
     def test_a_burst_ends_with_the_first_open_outcome(self):
         key = interrupt.Key(random.Random(3), 1, 0)

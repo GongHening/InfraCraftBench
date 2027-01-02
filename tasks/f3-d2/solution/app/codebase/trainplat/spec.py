@@ -1,17 +1,13 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
-"""Job specification files: strict JSON, or the block-mapping subset of YAML that such files use.
-
-Anything this parser does not understand is INVALID_SPEC; a field is never guessed or coerced.
-Values are never passed to a shell.
-"""
+"""Parse JSON and YAML without discarding duplicate keys or coercing job fields."""
 from __future__ import annotations
 
 import json
-import re
+
+import yaml
 
 FIELDS = ("name", "tenant", "team", "script", "args", "world_size", "max_steps", "seed", "checkpoint",
           "on_checkpoint_error", "priority", "data")
-INT = re.compile(r"-?(0|[1-9][0-9]*)")
 
 
 class InvalidSpec(ValueError):
@@ -29,83 +25,29 @@ def _constant(name):
     raise InvalidSpec("non-finite number")
 
 
-def _scalar(text: str):
-    text = text.strip()
-    if text == "":
-        raise InvalidSpec("empty value")
-    if text[0] in "[{\"":
-        try:
-            return json.loads(text, object_pairs_hook=_pairs, parse_constant=_constant)
-        except ValueError as error:
-            raise InvalidSpec("invalid flow value") from error
-    if text[0] == "'":
-        if len(text) < 2 or text[-1] != "'" or "'" in text[1:-1]:
-            raise InvalidSpec("invalid quoted string")
-        return text[1:-1]
-    if text in ("null", "~"):
-        return None
-    if text in ("true", "false"):
-        return text == "true"
-    if INT.fullmatch(text):
-        return int(text)
-    if re.fullmatch(r"[A-Za-z0-9_./+-][A-Za-z0-9_ ./+-]*", text) and not re.fullmatch(r"[-+.0-9eE]+", text):
-        return text
-    raise InvalidSpec("unsupported YAML scalar")
-
-
-def _yaml(text: str) -> dict:
-    """Block mappings of scalars, nested by two-space indentation. No anchors, tags or sequences."""
-    root: dict = {}
-    stack = [(-1, root)]
-    pending = None  # (indent, mapping, key) awaiting a nested block
-    for number, raw in enumerate(text.splitlines(), 1):
-        if "\t" in raw:
-            raise InvalidSpec("tab in YAML")
-        line = raw.split(" #", 1)[0].rstrip() if not raw.lstrip().startswith("#") else ""
-        if not line.strip() or line.strip() == "---":
-            continue
-        indent = len(line) - len(line.lstrip(" "))
-        match = re.fullmatch(r"( *)([A-Za-z_][A-Za-z0-9_]*):(?: (.*))?", line)
-        if match is None:
-            raise InvalidSpec(f"unsupported YAML on line {number}")
-        key, value = match.group(2), match.group(3)
-        if pending is not None:
-            parent_indent, parent, parent_key = pending
-            if indent > parent_indent:
-                child: dict = {}
-                parent[parent_key] = child
-                stack.append((indent, child))
-            else:
-                raise InvalidSpec("empty mapping value")
-            pending = None
-        while stack[-1][0] > indent:
-            stack.pop()
-        if stack[-1][0] != indent and stack[-1][0] != -1:
-            raise InvalidSpec("inconsistent indentation")
-        if stack[-1][0] == -1 and indent != 0:
-            raise InvalidSpec("unexpected indentation")
-        mapping = stack[-1][1]
-        if key in mapping:
-            raise InvalidSpec("duplicate key")
-        if value is None or value.strip() == "":
-            mapping[key] = None
-            pending = (indent, mapping, key)
-        else:
-            mapping[key] = _scalar(value)
-    if pending is not None:
-        raise InvalidSpec("empty mapping value")
-    return root
+class JobLoader(yaml.SafeLoader):
+    def construct_mapping(self, node, deep=False):
+        # Check each mapping before SafeLoader turns the pairs into a dict.
+        seen = set()
+        for key_node, _ in node.value:
+            key = self.construct_object(key_node, deep=deep)
+            if type(key) is not str:
+                raise InvalidSpec("job keys must be strings")
+            if key in seen:
+                raise InvalidSpec("duplicate key: " + key)
+            seen.add(key)
+        return super().construct_mapping(node, deep=deep)
 
 
 def parse(text: str) -> dict:
-    stripped = text.lstrip()
-    if stripped.startswith("{"):
+    try:
         try:
             value = json.loads(text, object_pairs_hook=_pairs, parse_constant=_constant)
-        except ValueError as error:
-            raise InvalidSpec("invalid JSON: " + str(error)) from error
-    else:
-        value = _yaml(text)
+        except json.JSONDecodeError:
+            # A flow-style YAML document can also begin with "{".
+            value = yaml.load(text, Loader=JobLoader)
+    except (yaml.YAMLError, ValueError, TypeError, OverflowError, RecursionError) as error:
+        raise InvalidSpec(str(error)) from error
     validate(value)
     return value
 

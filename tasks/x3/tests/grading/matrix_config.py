@@ -5,8 +5,8 @@ from copy import deepcopy
 import json
 from pathlib import Path
 
-DEFAULT = "single-host-v8"
-FULL = "single-host-v8-full"
+DEFAULT = "single-host-v9"
+FULL = "single-host-v9-full"
 ALL_SEEDS = (13, 29, 71)
 MODES = {DEFAULT: (29,), FULL: ALL_SEEDS}
 STATIC = {"X3-BLD-001", "X3-DEL-001"}

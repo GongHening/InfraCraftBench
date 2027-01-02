@@ -68,6 +68,8 @@ def _run(ctx, name, workload, rate, thresholds):
     window = ctx.cal.get('fast_load_window_s', 150 if ctx.quick else 600)
     warmup = ctx.cal.get('fast_load_warmup_s', 60)
     args = run_args(ctx, name, workload, rate, window, warmup, thresholds)
+    if workload == 'WL-F1-A':
+        args.append('--verify-keys')
     tool_result(ctx, args, name, 1500)
     summary = json.loads((ctx.out / (name + '.json')).read_text())
     ctx.check(summary['window_s'] == window and summary['warmup_s'] == warmup and summary['rate'] == rate,

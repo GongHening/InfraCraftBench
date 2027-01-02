@@ -110,7 +110,9 @@ point.
   stopped. It neither exits nor responds, while its node, its peers and the network are
   healthy. The deadlines of REQ-F3-REC-003 count from the stop. A rank that waits for
   its peers, for the gang or for free space is not unavailable, nor is one that pauses
-  for less than 10 s. Later rank zero is killed while a checkpoint is being written.
+  for less than 10 s. At a later checkpoint a nonzero rank is killed after the
+  snapshots have been staged but before rank zero publishes. Finally rank zero is
+  killed while writing a checkpoint.
 
 The corruption case injures one job twice, and kills the whole worker cohort each
 time: first it flips one byte in the manifest of the only committed checkpoint, later
@@ -135,8 +137,9 @@ cancels between the two.
 
 A separate W=2 job samples two more failures. During training its two ranks lose TCP
 connectivity to each other for 20 s, and the platform must restart the whole job by
-itself. Later the evaluator cancels that job, damages every committed checkpoint and
-calls `trainctl resume`. The job must then start again at step 0.
+itself. This job has the same budget as other two-fault jobs. Later the evaluator
+cancels that job, damages every committed checkpoint and calls `trainctl resume`.
+The job must then start again at step 0.
 
 The gang cases cover a worker that becomes available 45 s after RUNNING, a worker
 absent for 75 s and insufficient capacity. The late worker's node agent stays
@@ -171,6 +174,8 @@ compares every rank loss/sample digest, scheduled parameter hashes, all committe
 model/optimizer/scheduler/RNG/loader bytes and final model. Final eval loss must
 also be <=1.01 times the independent reference. An actual loader API probe checks
 tensor bytes and exact sample assignment near two epoch boundaries in corpus-v1.
+See the [loader probe deployment](interfaces/deploy.md#loader-probe-deployment)
+for the immutable entrypoint used in this separate run.
 No numerical tolerance substitutes for the frozen CPU/wheel environment.
 
 Same-process audit interference remains a residual risk. Immutable code hashes,

@@ -109,7 +109,7 @@ class InferenceContext:
             self.check(time.monotonic() < deadline, message)
             time.sleep(interval)
 
-    def verify(self, response, *, provenance=True):
+    def verify(self, response, *, productions=None):
         self.check(response.status == 200, f'chat returned {response.status}: {response.raw[:300]!r} {response.error or ""}')
         if not response.scheduled_ns:   # the requests of a scheduled run have the drain bound of that run
             self.check(response.ended_ns-(response.body_sent_ns or response.sent_ns) <= 120e9,
@@ -118,10 +118,8 @@ class InferenceContext:
         release = response.headers.get('x-idd-served-model-version', body['model'])
         if release in ('sim-1b', 'sim-3b', 'sim-7b'):
             release += '-v1'
-        evidence = self.tokens(response.tag) if provenance else []
+        evidence = self.tokens(response.tag) if productions is None else productions[response.tag]
         unseeded = body.get('temperature', 0) not in (None, 0) and body.get('seed') is None
-        if unseeded and not provenance:
-            raise InfraError('unseeded output requires device token evidence')
         if evidence:
             # Continuation may recompute an earlier prefix. The earliest production at each position
             # fixes the output; the HTTP stream still has exactly one event for every position.
@@ -136,22 +134,23 @@ class InferenceContext:
         except ValueError as exc:
             raise TestFailure(str(exc)) from exc
         wire.completion(response, expected, events, depth=self.depth, validate=self.validate)
-        if provenance:
-            n, m = expected['completion_tokens'], expected['prompt_tokens']
-            model_id,adapter_id = self.oracle.release_ids(release)
-            self.check(all((e['model_release'],e['lora_release'])==(model_id,adapter_id) for e in evidence),
-                       'device execution used a different model or adapter release from the HTTP response')
-            self.check(len(ordered) == n, f'device/HTTP token count differs for {response.tag}')
-            self.check([e['position'] for e in ordered] == list(range(m-1, m-1+n)), 'device token positions have gaps')
-            self.check([e['token'] for e in ordered] == expected['tokens'], 'device tokens differ from the oracle')
-            # A DEVICE_ERROR allows the server to sample again what it had, for the requests of the next 30 s too.
-            if self.depth < 6 and not any(response.sent_ns-30e9 <= at <= response.ended_ns for at in self.faults):
-                self.check(len(evidence) == n, 'extra sampled tokens or untagged recomputation')
-            self.check(all(e['produced_ns'] >= response.sent_ns for e in ordered), 'device production predates the request')
-            arrivals = response.event_ns[1:1+n] if body.get('stream') else [response.ended_ns] * n
-            self.check(all(e['produced_ns'] <= t for e, t in zip(ordered, arrivals)), 'reply arrived before device production')
-            if body.get('stream'):
-                response.lag_ns = [t-e['produced_ns'] for e, t in zip(ordered, arrivals)]
+        n, m = expected['completion_tokens'], expected['prompt_tokens']
+        model_id,adapter_id = self.oracle.release_ids(release)
+        self.check(all((e['model_release'],e['lora_release'])==(model_id,adapter_id) for e in evidence),
+                   'device execution used a different model or adapter release from the HTTP response')
+        self.check(len(ordered) == n, f'device/HTTP token count differs for {response.tag}')
+        self.check([e['position'] for e in ordered] == list(range(m-1, m-1+n)), 'device token positions have gaps')
+        self.check([e['token'] for e in ordered] == expected['tokens'], 'device tokens differ from the oracle')
+        # A DEVICE_ERROR allows the server to sample again what it had, for the requests of the next 30 s too.
+        if self.depth < 6 and not any(response.sent_ns-30e9 <= at <= response.ended_ns for at in self.faults):
+            self.check(len(evidence) == n, 'extra sampled tokens or untagged recomputation')
+        self.check(all(e['produced_ns'] >= response.sent_ns for e in ordered), 'device production predates the request')
+        self.check(all(a['produced_ns'] <= b['produced_ns'] for a, b in zip(ordered, ordered[1:])),
+                   'device produced tokens out of order')
+        arrivals = response.event_ns[1:1+n] if body.get('stream') else [response.ended_ns] * n
+        self.check(all(e['produced_ns'] <= t for e, t in zip(ordered, arrivals)), 'reply arrived before device production')
+        if body.get('stream'):
+            response.lag_ns = [t-e['produced_ns'] for e, t in zip(ordered, arrivals)]
         response.expected = expected
         return expected
 

@@ -303,8 +303,9 @@ if and only if `ready` is true.
   (`FAQ.md`, FAQ-08). Afterwards it restarts every service through the node agent with the same
   command and environment, unless the agent has already restarted it (`restart: on-failure`), and
   waits for readiness. The server MUST be ready within 120 s of that restart (REQ-F1-REC-001) or, where
-  REQ-F1-REC-004 allows it, have exited with code 3. For the shorter bound of REQ-F1-REC-002 the grader
-  counts from the moment it kills the processes.
+  REQ-F1-REC-004 allows it, have exited with code 3. For the 1024 MiB recovery scenario of
+  REQ-F1-REC-002 the grader measures 30 s from each process start and polls each node's readiness
+  endpoint directly, with the 200 ms response limit in `admin.yaml`. Leader discovery is separate.
 - Exit code 3 means a server process refused to start because it detected corruption
   (REQ-F1-REC-004); exit code 4 means it stopped after a failed fsync (REQ-F1-DUR-005). The grader
   records both and does not restart a process that exited with code 3. Before the grader changes the

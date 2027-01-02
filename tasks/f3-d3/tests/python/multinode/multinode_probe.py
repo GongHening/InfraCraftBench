@@ -164,7 +164,7 @@ def invalid_jobs(planned, controller, nodes, agents, trace_path):
                 continue
             for job in sorted(set(after_jobs) - set(before_jobs)):
                 try:
-                    cleanup = controller.command(TRAINCTL, "cancel", job, "--json", timeout=15)
+                    cleanup = controller.command(TRAINCTL, "cancel", job, "--json", timeout=30)
                     trace.write(json.dumps({"cleanup": cleanup, "job": job, "probe": row["id"]}) + "\n")
                 except (OSError, subprocess.SubprocessError) as error:
                     trace.write(json.dumps({"cleanup_error": str(error), "job": job, "probe": row["id"]}) + "\n")
@@ -216,54 +216,67 @@ class Submission:
         with self.lock:
             return self.identity
 
-    def running(self):
-        return self.process.poll() is None
-
     def finish(self):
+        deadline = self.at_ns + int(self.timeout * 1e9)
         try:
-            code = self.process.wait(timeout=self.timeout)
-        except subprocess.TimeoutExpired:
-            self.process.kill()
-            self.process.wait()
-            raise
+            code = self.process.wait(timeout=max(0, deadline - time.monotonic_ns()) / 1e9)
+        except subprocess.TimeoutExpired as error:
+            raise SubmissionFailure(f"trainctl submit did not return within {self.timeout} s") from error
+        end_ns = time.monotonic_ns()
+        if end_ns > deadline:
+            raise SubmissionFailure(f"trainctl submit took longer than {self.timeout} s")
         for reader in self.readers:
-            reader.join()
-        return {"at_ns": self.at_ns, "end_ns": time.monotonic_ns(), "exit_code": code,
+            reader.join(timeout=max(0, deadline - time.monotonic_ns()) / 1e9)
+            if reader.is_alive():
+                raise SubmissionFailure(f"trainctl submit did not close its output within {self.timeout} s")
+        return {"at_ns": self.at_ns, "end_ns": end_ns, "exit_code": code,
                 "stdout": self.stdout, "stderr": self.stderr}
 
     def __exit__(self, *exc):
         if self.process.poll() is None:
             self.process.kill()
-            self.process.wait()
+            self.process.wait(timeout=5)
         for reader in self.readers:
             reader.join(timeout=5)
+        for reader, stream in zip(self.readers, (self.process.stdout, self.process.stderr)):
+            if not reader.is_alive():
+                stream.close()
 
 
 def submit_job(controller, argv, origin, nodes, agents, *, timeout=60):
-    """Submit through the public CLI, sampling the acknowledged job's status while the command runs.
+    """Observe early acknowledgment without charging HTTP polling time to the CLI."""
+    rows, errors = [], []
+    done = threading.Event()
 
-    A freshly acknowledged job may leave PENDING before the command returns to the evaluator, so the
-    read API is polled from the moment the acknowledgement names the job.
-    """
-    rows, path = [], None
-    with Submission(controller, argv, timeout) as submission:
-        while True:
-            if path is None:
+    def observe():
+        try:
+            while not done.is_set():
                 identity = submission.announced()
                 if identity:
                     path = "/api/v1/jobs/" + quote(identity, safe="")
-            if path:
-                try:
-                    status, body = http(origin, "GET", path)
-                except OSError:
-                    pass
-                else:
-                    rows.append({"at_ns": time.monotonic_ns(), "http_status": status, "value": body,
-                                 "live_worker_pids": worker_processes(nodes, agents)})
-            if not submission.running():
-                break
-            time.sleep(.01)
-        command = submission.finish()
+                    try:
+                        status, body = http(origin, "GET", path)
+                    except OSError:
+                        pass
+                    else:
+                        rows.append({"at_ns": time.monotonic_ns(), "http_status": status, "value": body,
+                                     "live_worker_pids": worker_processes(nodes, agents)})
+                done.wait(.01)
+        except Exception as error:
+            errors.append(error)
+
+    with Submission(controller, argv, timeout) as submission:
+        observer = threading.Thread(target=observe, daemon=True)
+        observer.start()
+        try:
+            command = submission.finish()
+        finally:
+            done.set()
+            observer.join(timeout=3)
+        if observer.is_alive():
+            raise SubmissionFailure("submit status request did not finish within 3 s")
+        if errors:
+            raise errors[0]
     try:
         accepted = job_identity(command)
     except (ValueError, KeyError, TypeError):
@@ -282,7 +295,8 @@ def protocol_probes(request, controller, origin):
         probes = []
         for row in request["protocol_probes"]:
             argv = [job_id if item == "$JOB" else item for item in row["argv"]]
-            command = controller.command(TRAINCTL, *argv)
+            timeout = {"checkpoints": 10, "cancel": 30, "resume": 30}.get(argv[0], 60)
+            command = controller.command(TRAINCTL, *argv, timeout=timeout)
             probes.append({**command, "id": row["id"], "request": row, "actual_argv": argv})
         http_rows = []
         path = "/api/v1/jobs/" + quote(job_id, safe="")
@@ -294,7 +308,7 @@ def protocol_probes(request, controller, origin):
             status, body = http(origin, "GET", row["path"].replace("$JOB", quote(job_id, safe="")))
             errors.append({"request": row, "status": status, "body": body})
     finally:
-        cleanup = controller.command(TRAINCTL, "cancel", job_id, "--json", timeout=35)
+        cleanup = controller.command(TRAINCTL, "cancel", job_id, "--json", timeout=30)
     return probes, http_rows, errors, {"submit": launch, "job": fixture, "job_id": job_id, "cleanup": cleanup}
 
 
@@ -360,7 +374,7 @@ def mounted_environment(nodes, runtime, lock, dataset, workload):
 
 
 @contextmanager
-def started_nodes(args, root, app, network, runtime, *, directory, gates=(), cpus=None):
+def started_nodes(args, root, app, network, runtime, *, directory, gates=(), cpus=None, power_volumes=False):
     """A running deployment. The gates belong to the view of worker-0, whose rank writes every checkpoint."""
     cpus = cpus or os.environ.get("CB_F3_D3_CPUSET")
     from .multinode_resources import DeploymentResources
@@ -370,6 +384,7 @@ def started_nodes(args, root, app, network, runtime, *, directory, gates=(), cpu
             name: stack.enter_context(Node(root / "nodes", name, network, app, args.canonical_workload,
                                            runtime, args.runtime_lock, args.dataset,
                                            storage.add_proxy(name, gates=gates if name == "worker-0" else ()),
+                                           local_data=storage.add_proxy(name, local=True) if power_volumes else None,
                                            cpuset=topology_cpu_mask(name, cpus)))
             for name in NODE_IDS
         }

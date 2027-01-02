@@ -33,8 +33,8 @@ package main
 //   - --history: the Jepsen-style history of the sent requests (kv-session model of idcheck): invoke
 //     at the first send, one completion at the definite answer (ok for OK, NOT_FOUND and
 //     VERSION_MISMATCH; fail for every other status the status table of kvp.json calls definite; info
-//     for the rest and for no answer). A PUT carries its write id v (the first 8 bytes of the value,
-//     counting up from --value-id-base), client_id and seq.
+//     for the rest and for no answer). A PUT carries its value fingerprint v, client_id and seq.
+//     A successful GET carries the same fingerprint of its entire returned value.
 //   - stdout: the summary (JSON) once the files are complete.
 //
 // The ledger and the history are written by goroutines of their own, from queues that never block a
@@ -60,6 +60,7 @@ package main
 import (
 	"bufio"
 	crand "crypto/rand"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -185,6 +186,11 @@ func (s *stopper) why() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.reason
+}
+
+func (s *stopper) stopOnEOF(r io.Reader) {
+	io.Copy(io.Discard, r)
+	s.stop("stdin")
 }
 
 // ---------------------------------------------------------------- pace
@@ -490,10 +496,7 @@ func cmdClusterLoad(args []string) error {
 		signal.Stop(sig) // the drain can take as long as an operation deadline: a second signal ends the process at once
 	}()
 	if *stdinStop {
-		go func() {
-			io.Copy(io.Discard, os.Stdin) // returns at EOF: the parent closed the pipe, or died
-			st.stop("stdin")
-		}()
+		go st.stopOnEOF(os.Stdin)
 	}
 
 	sum, err := plan.run(hw, lw, st)
@@ -990,13 +993,11 @@ func strictBody(s *kvp.Schema, op string, r *kvp.Response, frame []byte) string 
 	return ""
 }
 
-// be8 reads up to the first 8 bytes of v as a big-endian number.
-func be8(v []byte) uint64 {
-	var x uint64
-	for _, b := range v[:min(8, len(v))] {
-		x = x<<8 | uint64(b)
-	}
-	return x
+// The Python recorder uses the same truncated SHA-256 for the preload and
+// final reads. The write ID alone covers only the first eight bytes.
+func valueFingerprint(v []byte) uint64 {
+	sum := sha256.Sum256(v)
+	return binary.BigEndian.Uint64(sum[:])
 }
 
 // runJob runs one scheduled request to a definite answer or to its deadline (the scheduled time plus
@@ -1025,7 +1026,7 @@ func (c *loadClient) runJob(j *loadJob, proc int64) (ledgerRow, string) {
 		req.Value = v
 		c.seq++
 		req.Session, req.ClientID, req.Seq = true, c.clientID, c.seq
-		val["v"], val["client_id"], val["seq"] = j.id, strconv.FormatUint(c.clientID, 10), c.seq
+		val["v"], val["client_id"], val["seq"] = valueFingerprint(v), strconv.FormatUint(c.clientID, 10), c.seq
 	}
 	row.Call = now()
 	env.hist.push(hevent{Time: row.Call, Process: proc, Type: "invoke", F: f, Key: string(key), Value: val})
@@ -1092,7 +1093,7 @@ func (c *loadClient) runJob(j *loadJob, proc int64) (ledgerRow, string) {
 			ev.Type = "ok"
 			ev.Value["status"], ev.Value["version"] = "OK", r.Version
 			if f == "get" {
-				ev.Value["v"] = be8(r.Value)
+				ev.Value["v"] = valueFingerprint(r.Value)
 			}
 		case r.Status == "NOT_FOUND" || r.Status == "VERSION_MISMATCH":
 			ev.Type = "ok"

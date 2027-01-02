@@ -96,6 +96,7 @@ class PlatformTest(unittest.TestCase):
 
     def test_neither_a_dead_rank_nor_a_resize_changes_the_result(self):
         self.wait(lambda: fetch(f"{self.api}/readyz"))
+        self.wait(lambda: all(isinstance(fetch(url), list) for url in self.agents))
         job = f"{self.api}/v1/jobs/" + fetch(f"{self.api}/v1/jobs", SPEC)["id"]
         self.wait(lambda: fetch(job)["last_committed_step"] >= 0)
         first = fetch(job)["attempt"]["id"]

@@ -4,7 +4,7 @@
 A planned switchover is interrupted, both platforms are killed and started again, the target of a switchover has no
 working device, the primary loses only its way to the witness, and the registry diverges. Every part finds the current
 primary itself, starts from two settled regions and gives all links back at its end, so that the outcome of one part
-does not decide the next. The moments of the kills, the names and the contents are new in every run.
+does not decide the next. Each pair has its own kill offsets, names and contents.
 """
 from __future__ import annotations
 
@@ -13,7 +13,6 @@ from contextlib import contextmanager
 import hashlib
 import itertools
 import json
-import secrets
 import threading
 import time
 import uuid
@@ -21,6 +20,7 @@ import uuid
 from case_clients import ObservationUnavailable, PORTS, REGIONS
 from fixtures import Seed
 from native.common import NS, REUNITED_S, other
+from private_draw import private_bytes, private_rng
 
 FULL_RATE = 50_000_000
 PATIENCE_S = 60    # how long a client goes on repeating a request that has no final answer
@@ -30,7 +30,6 @@ SETTLED_LEDGER_S = 61
 CRASH_TENANT = "beta"    # no other part sends inference for it
 SMALL, LARGE, ADAPTER = "sim-1b-v1", "sim-3b-v1", "lora-alpha-v1"
 CONFLICT_NAME = {"object": "key", "delete": "key", "version": "version", "alias": "alias"}
-RANDOM = secrets.SystemRandom()
 
 
 def answered(record):
@@ -58,8 +57,9 @@ class CrashClients:
 
     def __init__(self, case, region, manifest):
         self.case, self.client, self.sink, self.region = case, case.client, case.sink, region
-        self.name = "crash-" + secrets.token_hex(4)
+        self.name = "crash-" + private_bytes("recovery/crash/name", 4).hex()
         self.numbers = itertools.count()
+        self.kept, self.removals, self.overwrites, self.inferences = (itertools.count() for _ in range(4))
         self.operations = []
         self.running, self.stopping, self.progress = {}, {}, {}
         self.dense = threading.Event()    # leaves no pause between requests, so that a kill interrupts some
@@ -108,16 +108,17 @@ class CrashClients:
                     namespace=self.name, key=key, sha256=checksum, bytes=len(body))
 
     def keep_object(self):
-        number = next(self.numbers)
-        self.put(f"kept/{number}", secrets.token_bytes(256 * 1024 if number % 16 == 0 else 1024))
+        number = next(self.kept)
+        key = f"kept/{number}"
+        self.put(key, private_bytes(f"recovery/{key}", 256 * 1024 if number % 16 == 0 else 1024))
 
     def remove_object(self):
-        key = f"removed/{next(self.numbers)}"
-        self.put(key, secrets.token_bytes(512))
+        key = f"removed/{next(self.removals)}"
+        self.put(key, private_bytes(f"recovery/{key}", 512))
         self.mutate("delete", "DELETE", f"/api/v1/objects/{self.name}/{key}", None, namespace=self.name, key=key)
 
     def overwrite_object(self):
-        self.put("overwritten", secrets.token_bytes(512))
+        self.put("overwritten", private_bytes(f"recovery/overwritten/{next(self.overwrites)}", 512))
 
     def create_version(self):
         return self.mutate("version", "POST", f"/api/v1/registry/models/{self.name}/versions", self.version,
@@ -132,7 +133,8 @@ class CrashClients:
         """Repeat answered mutations of every kind, first those whose earlier attempts were interrupted."""
         for wanted in ("put", "delete", "version", "alias"):
             rows = [row for row in self.operations if row[1] == wanted]
-            RANDOM.shuffle(rows)
+            rows.sort(key=lambda row: (row[3][1], row[3][3]["Idempotency-Key"]))
+            private_rng(f"recovery/replay/{wanted}").shuffle(rows)
             for identity, kind, _, request, fields in sorted(rows, key=lambda row: -row[2])[:4]:
                 method, path, payload, headers = request
                 record, _ = self.client.call(self.region, "api", self.client.tenants["alpha"], method, path,
@@ -145,6 +147,10 @@ class CrashClients:
         row, listed = {"region": region, "start_ns": time.monotonic_ns()}, []
         for _ in self.client.listing(region, "alpha", self.name, listed):
             pass
+        keys = {("alpha", self.name, fields["key"]) for _, kind, _, _, fields in self.operations
+                if kind in ("put", "delete")}
+        row["namespace"] = self.name
+        row["readbacks"] = self.client.readbacks(region, sorted(keys))
         for field, path in (("versions_http_id", f"/api/v1/registry/models/{self.name}/versions"),
                             ("alias_http_id", f"/api/v1/registry/aliases/{self.name}")):
             row[field] = self.client.json(region, "api", self.client.tenants["alpha"], path, name="crash-read")[0]["id"]
@@ -154,10 +160,12 @@ class CrashClients:
     # ------------------------------------------------------------------------------------------ inference
     def infer(self):
         """One billing unit: the same key, request ID and body in every attempt."""
-        identity, started = f"{self.name}-{next(self.numbers)}", time.monotonic_ns()
-        prompt = f"Recovery sample {secrets.token_hex(3)}"
+        number, started = next(self.inferences), time.monotonic_ns()
+        identity = f"{self.name}-infer-{number}"
+        rng = private_rng(f"recovery/inference/{number}")
+        prompt = f"Recovery sample {rng.randbytes(3).hex()}"
         body = {"model": "prod-small", "messages": [{"role": "user", "content": prompt}],
-                "temperature": .65, "top_p": .9, "max_tokens": 48, "seed": secrets.randbits(31)}
+                "temperature": .65, "top_p": .9, "max_tokens": 48, "seed": rng.getrandbits(31)}
         headers = {"X-IDD-Request-Id": identity, "Idempotency-Key": identity + "-unit"}
         attempts, _ = self.repeat("inference", CRASH_TENANT, "POST", "/v1/chat/completions", body, headers)
         self.sink.append("requests.jsonl", {
@@ -332,7 +340,7 @@ class Recovery:
         """Leave an acknowledged object on its way to the secondary."""
         plan = self.case.phase["slow_replication"]
         self.change(f"{source}-replication", bytes_per_second=plan["bandwidth_bytes_per_s"])
-        record, _ = self.case.write(source, key, secrets.token_bytes(plan["object_bytes"]))
+        record, _ = self.case.write(source, key, private_bytes(f"recovery/tail/{key}", plan["object_bytes"]))
         self.case.require(answered(record), f"the primary did not take a large object: {record['id']}")
         return record["id"]
 
@@ -436,10 +444,10 @@ class Recovery:
                 try:
                     # The secondary cannot take over, so the killed region has to go on itself.
                     self.change(f"{secondary}-witness", cut=True)
-                    for _ in range(case.phase["primary_kills"]):
+                    for index in range(case.phase["primary_kills"]):
                         clients.require_progress(mutations)
                         clients.progressed(inference, INFERENCE_RETURN_S)
-                        time.sleep(RANDOM.uniform(.2, 2))
+                        time.sleep(private_rng(f"recovery/kill/{index}").uniform(.2, 2))
                         clients.dense.set()
                         time.sleep(.2)
                         case.require(self.restart(primary), "the platform of the primary had ended by itself")
@@ -507,7 +515,7 @@ class Recovery:
                           "the old primary to follow the new epoch without the witness")
             case.marker(target, source, "witness-loss-marker")
             time.sleep(3)    # the writer goes on asking the old primary
-        for _, key, original in RANDOM.sample(acknowledged, min(6, len(acknowledged))):
+        for _, key, original in private_rng("recovery/witness").sample(acknowledged, min(6, len(acknowledged))):
             record, _ = case.write(target, key, key.encode())
             self.sink.append("takeover_replays.jsonl", {"http_id": record["id"], "original_http_id": original})
         case.timeline("witness-loss-end", source, at_ns=self.change(f"{source}-witness", cut=False))
@@ -548,7 +556,7 @@ class Recovery:
 
     def seed_model(self, source, target):
         """A model and an alias, both named like this run, in both regions."""
-        self.tag = "divergence-" + secrets.token_hex(4)
+        self.tag = "divergence-" + private_bytes("recovery/divergence", 4).hex()
         self.versions_path = f"/api/v1/registry/models/{self.tag}/versions"
         self.alias_path = "/api/v1/registry/aliases/" + self.tag
         seed = Seed(self.client, source, self.case.simulator.weights)

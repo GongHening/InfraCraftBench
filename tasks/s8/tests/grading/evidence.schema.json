@@ -135,6 +135,15 @@
         "faults": {"type": "array", "items": {"$ref": "#/$defs/event"}},
         "abandoned_token": {"type": "integer", "minimum": 0, "maximum": 281474976710655},
         "leaders": {"type": "array", "items": {"$ref": "#/$defs/leader_sample"}},
+        "readbacks": {
+          "type": "array",
+          "items": {
+            "type": "object", "required": ["path", "ino", "mkdir_sent", "mkdir_return", "listing_sent", "listing_return"],
+            "properties": {"path": {"type": "string"}, "ino": {"type": "string", "pattern": "^[0-9]+$"},
+                           "mkdir_sent": {"$ref": "#/$defs/time"}, "mkdir_return": {"$ref": "#/$defs/time"},
+                           "listing_sent": {"$ref": "#/$defs/time"}, "listing_return": {"$ref": "#/$defs/time"}}
+          }
+        },
         "publishes": {"type": "array"},
         "stage_attempts": {
           "type": "array",
@@ -157,7 +166,7 @@
           "type": "array",
           "items": {"type": "object", "required": ["t", "node", "action"],
                     "properties": {"t": {"$ref": "#/$defs/time"}, "node": {"type": "string"}, "action": {"enum": ["cut", "on"]},
-                                   "method": {"enum": ["vm-reset", "lazyfs-drop", "container-sigkill-durable-watermark"]}}}
+                                   "method": {"enum": ["vm-reset", "lazyfs-drop", "container-sigkill-flush-images"]}}}
         },
         "post": {
           "type": "array",
@@ -199,6 +208,15 @@
                                    "offset": {"type": "integer", "minimum": 0}, "length": {"type": "integer", "minimum": 0},
                                    "sha256": {"$ref": "#/$defs/hash"}}}
         },
+        "write_attempts": {
+          "type": "array",
+          "items": {
+            "type": "object", "required": ["path", "size", "token", "open", "close"],
+            "properties": {"path": {"type": "string"}, "size": {"type": "integer", "minimum": 1},
+                           "token": {"$ref": "#/$defs/token"}, "open": {"enum": ["ok", "err", "info"]},
+                           "close": {"enum": ["ok", "err", "info", "not-issued"]}}
+          }
+        },
         "final_files": {"type": "array", "items": {"$ref": "#/$defs/file_read"}},
         "scans": {"type": "object", "additionalProperties": {"$ref": "#/$defs/scan"}}
       },
@@ -215,7 +233,7 @@
                                                     "token": {"$ref": "#/$defs/token"}}}}}}}}}},
         {"if": {"properties": {"plan": {"const": "clock-skew"}}}, "then": {"required": ["offsets", "pauses", "handle_ops"]}},
         {"if": {"properties": {"plan": {"const": "topology-faults"}}},
-         "then": {"required": ["sub_plan", "faults", "cells", "held_reads", "final_files", "scans"]}}
+         "then": {"required": ["sub_plan", "faults", "cells", "held_reads", "write_attempts", "final_files", "scans"]}}
       ]
     }
   }

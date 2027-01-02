@@ -168,6 +168,12 @@ or run the mixed workload WL-F2-MIX (`task/workload/`) at a fixed concurrency. T
 and of disconnects run while the device is idle, during a single request, or under a fixed number of
 concurrent requests, which may be long (max_tokens up to 2048) or requests of WL-F2-MIX. Apart from
 the overload bursts, these tests keep at most 32 chat completion requests in flight.
+In graded tests that inject DEVICE_ERROR, the outstanding chat requests also fit in the device's
+KV cache together. Throughout such a test, including requests waiting to run and those sent after
+the fault, the sum of ⌈(prompt_tokens + max_tokens) / 16⌉ over outstanding requests is at most
+1344 blocks. In disconnect and unread-response tests outside overload bursts, the same bound
+applies to the requests whose clients stay connected and read their responses. These bounds
+describe the grader's load. The server's in-flight limit remains 256.
 
 ## 6. Functional requirements
 

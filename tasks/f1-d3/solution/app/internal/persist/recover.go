@@ -219,7 +219,7 @@ func recoverState(dir string, eng *engine.Engine) (w *WAL, snapLSN uint64, logge
 			}
 		}
 	}
-	eng.SortTombQueue()
+	eng.FinishRecovery()
 	w.nextLSN = lastLSN + 1
 	w.durable.Store(lastLSN)
 	w.appended.Store(lastLSN)

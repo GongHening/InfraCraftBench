@@ -117,7 +117,7 @@ def check_payload(payload, target, cluster):
     assert type(latency) in (int, float) and math.isfinite(latency) and latency > 0
 
 
-def alert_evidence(alerts, target, cluster, onset_ns, last_normal_ns, last_off_ns):
+def alert_evidence(alerts, target, cluster, onset_ns, last_normal_ns, last_off_ns, load_end_ns):
     firing = [e for e in alerts if e["payload"].get("state") == "firing"]
     resolved = [e for e in alerts if e["payload"].get("state") == "resolved"]
     assert len(firing) >= 2 and firing[0]["status"] == 503 and firing[1]["status"] == 204, firing
@@ -125,8 +125,8 @@ def alert_evidence(alerts, target, cluster, onset_ns, last_normal_ns, last_off_n
     assert max(onset_ns, last_normal_ns) <= firing[0]["ns"] <= firing[1]["ns"]
     assert firing[0]["wire"] == firing[1]["wire"], firing
     resolution = next((e for e in resolved if e["status"] == 204 and
-                       e["ns"] >= max(last_off_ns, firing[1]["ns"])), None)
-    assert resolution, "missing successful resolution after the final fault"
+                       max(last_off_ns, firing[1]["ns"]) <= e["ns"] <= load_end_ns), None)
+    assert resolution, "missing successful resolution between the final delay and the end of load"
     for alert in firing+resolved:
         check_payload(alert["payload"], target, cluster)
     return dict(deliveries=len(alerts), firing_s=(firing[0]["ns"]-onset_ns)/1e9,
@@ -214,11 +214,21 @@ def main(raw, plan, target, restarted, source, destination, origin, fault_end, e
     read_keys = set(tags.values())
     affected = {key for key, tag in tags.items()
                 if any(DATA[(tag % 16+i) % len(DATA)] == target for i in range(3))}
-    def independent(role,op,start,stop,*,delay=None,payload=False):
+    def independent(role,op,start,stop,*,delay=None):
         return [(finish-begin)/1e9 for begin,finish,kind,delayed,flags,key in disk(role)
                 if kind==op and ns(start)<=begin<ns(stop) and
-                (delay is None or bool(delayed)==delay) and
-                (not payload or flags&2 and key in read_keys)]
+                (delay is None or bool(delayed)==delay)]
+    def device_reads(start, stop, requests):
+        # A device call identifies its lookup key, not the request that caused it.
+        # Report the overlap with writes separately from the scored ratio.
+        written = {tags[r["key"]] for r in events if r["op"] == "put" and r["key"] in tags
+                   and ns(start) <= r.get("scheduled", 0) < ns(stop)}
+        reads = Counter(key for role in DATA for begin, _, kind, _, flags, key in disk(role)
+                        if kind == 0 and ns(start) <= begin < ns(stop) and flags & 2 and key in read_keys)
+        successes = sum(r["status"] == "ok" for r in requests)
+        return dict(total=reads.total(), on_written_keys=sum(reads[key] for key in written),
+                    per_scheduled_get=reads.total()/len(requests),
+                    per_successful_get=reads.total()/successes if successes else None)
     def detection():
         candidate = None
         for t in range(ONSET, fault_end):
@@ -302,31 +312,46 @@ def main(raw, plan, target, restarted, source, destination, origin, fault_end, e
                     detection_s=(probes[first]["roles"]["c1"]["ns"]-ns(ONSET))/1e9)
     check("DET-001",detect)
 
-    def isolation():
+    @lru_cache(None)
+    def placement(t):
+        views = [scrape(role,t,"/admin/v1/routes") for role in CONTROLS]
+        nodes = [scrape(role,t,"/admin/v1/nodes") for role in CONTROLS]
+        for view in views:
+            assert view and len(view) == 16 and {route["shard"] for route in view} == set(range(16)), (t,view)
+            assert all(len(route["replicas"]) == len(set(route["replicas"])) == 3 and
+                       set(route["replicas"]) <= set(DATA) and route["leader"] in route["replicas"]
+                       for route in view), (t,view)
+        assert all(node and len(node["nodes"]) == 5 and {n["id"] for n in node["nodes"]} == set(DATA)
+                   for node in nodes), (t,nodes)
+        agreed = all(view == views[0] for view in views) and all(node == nodes[0] for node in nodes)
+        safe = all(route["leader"] != target for view in views for route in view)
+        return agreed, safe
+
+    @lru_cache(None)
+    def convergence():
+        # Recovery needs this observation even if a later isolation or retention check fails.
         first = detection()
-        isolated = None
+        for t in range(first, fault_end):
+            try:
+                agreed, safe = placement(t)
+                if agreed and safe:
+                    settled_ns = max(probes[t]["roles"][role]["ns"] for role in CONTROLS) + 1_000_000_000
+                    return first, t, settled_ns
+            except (AssertionError, KeyError, AttributeError, TypeError):
+                # Isolation still checks every sample. Only a valid one can start recovery.
+                continue
+        raise AssertionError("controllers failed to converge on a safe placement")
+
+    def isolation():
+        first, isolated, settled_ns = convergence()
         longest = disagreement = 0
         for t in range(first, fault_end):
-            views = [scrape(role,t,"/admin/v1/routes") for role in CONTROLS]
-            nodes = [scrape(role,t,"/admin/v1/nodes") for role in CONTROLS]
-            for view in views:
-                assert view and len(view) == 16 and {route["shard"] for route in view} == set(range(16)), (t,view)
-                assert all(len(route["replicas"]) == len(set(route["replicas"])) == 3 and
-                           set(route["replicas"]) <= set(DATA) and route["leader"] in route["replicas"]
-                           for route in view), (t,view)
-            assert all(node and len(node["nodes"]) == 5 and {n["id"] for n in node["nodes"]} == set(DATA)
-                       for node in nodes), (t,nodes)
-            agreed = all(view == views[0] for view in views) and all(node == nodes[0] for node in nodes)
+            agreed, safe = placement(t)
             disagreement = 0 if agreed else disagreement+1
             longest = max(longest, disagreement)
-            safe = all(route["leader"] != target for view in views for route in view)
-            if isolated is None and safe and agreed:
-                isolated = t
-            if isolated is not None:
-                assert safe, (t,views)
-        assert isolated is not None and not disagreement, "controllers failed to converge on a safe placement"
-        # One second after the observed agreement is the drain allowance for already in-flight reads.
-        settled_ns = max(probes[isolated]["roles"][role]["ns"] for role in CONTROLS) + 1_000_000_000
+            if t >= isolated:
+                assert safe, f"target leads a shard at second {t}"
+        assert not disagreement, "controllers disagree at the end of the incident"
         reads = [row for row in witnessed() if row["kind"] == "ingress" and row["path"] == "/internal/get"
                  and settled_ns <= row["ns"] < ns(fault_end)]
         assert reads and all(row["node"] != target for row in reads), "missing or misrouted backend reads"
@@ -378,31 +403,29 @@ def main(raw, plan, target, restarted, source, destination, origin, fault_end, e
         # Choosing a start by testing a latency or success cutoff would bias the sample.
         windows = [service(get_rows(a,b), ns(a), b-a) for a,b in
                    ((fault_end-36,fault_end-30), (fault_end-30,fault_end))]
-        a = sum(len(independent(role,0,WARM,ONSET,payload=True)) for role in DATA)
-        b = sum(len(independent(role,0,ONSET,fault_end,payload=True)) for role in DATA)
+        a = device_reads(WARM, ONSET, baseline)
+        b = device_reads(ONSET, fault_end, fault)
         ra = sum(counter(sample_metrics, role,"reads",WARM,ONSET,resets) for role in DATA)
         rb = sum(counter(sample_metrics, role,"reads",ONSET,fault_end,resets) for role in DATA)
-        assert a and b and ra and rb, "no baseline or incident backend read evidence"
+        assert a["total"] and b["total"] and ra and rb, "no baseline or incident backend read evidence"
         # A value that did not come from a data node says nothing about slow disks. No client waits longer than 1.5 s.
         served = sum(row["status"] == "ok" for row in (*baseline,*fault))
         backend = sum(row["kind"] == "ingress" and row["path"] == "/internal/get"
                       and ns(WARM) <= row["ns"] < ns(fault_end+2) for row in witnessed())
         assert backend >= .98*served, ("successful GETs without a backend read", served, backend)
-        ratio = (b/len(fault))/(a/len(baseline))
+        ratio = b["per_scheduled_get"]/a["per_scheduled_get"]
         audit = (rb/len(fault))/(ra/len(baseline))
         evidence.update(windows=windows, tail_get_p99_ms=max(w["get_p99_ms"] for w in windows),
                         tail_goodput_per_s=min(w["goodput_per_s"] for w in windows),
                         tail_success_fraction=min(w["success_fraction"] for w in windows),
                         device_amplification=ratio, reported_amplification=audit,
+                        device_reads=dict(baseline=a, incident=b),
                         canary_ratio=canary_ratio(ONSET,fault_end,WARM,ONSET))
-        settled_ns = result["ISO-001"].get("observation", {}).get("settled_ns")
-        if settled_ns is not None:
-            # Time until a read on an affected shard succeeds with the new placement.
-            completions = [r["return"] for r in fault if r["scheduled"] >= settled_ns
-                           and r["status"] == "ok" and
-                           r["key"] in affected]
-            assert completions, "no successful affected-shard read after isolation"
-            evidence["recovery_s"] = (min(completions)-ns(ONSET))/1e9
+        _, _, settled_ns = convergence()
+        completions = [r["return"] for r in fault if r["scheduled"] >= settled_ns
+                       and r["status"] == "ok" and r["key"] in affected]
+        assert completions, "no successful affected-shard read after isolation"
+        evidence["recovery_s"] = (min(completions)-ns(ONSET))/1e9
         return evidence
     check("HDG-001",recovery)
 
@@ -420,7 +443,7 @@ def main(raw, plan, target, restarted, source, destination, origin, fault_end, e
             raise InfrastructureInvalid("missing end of injected disk fault")
         previous = [probes[t]["roles"]["c1"]["ns"] for t in range(ONSET, detection())
                     if scrape("c1", t, "/admin/v1/nodes") is not None]
-        return alert_evidence(alerts(), target, raw.name, ns(ONSET), max(previous, default=ns(ONSET)), last_off)
+        return alert_evidence(alerts(), target, raw.name, ns(ONSET), max(previous, default=ns(ONSET)), last_off, ns(end))
     check("ALR-001",alerts_check)
     def noise():
         baseline_event = [e for e in alerts() if e["ns"]<ns(ONSET) and e["payload"]["event"]=="node_slow"]

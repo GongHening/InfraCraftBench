@@ -220,6 +220,8 @@ class StepTests(unittest.TestCase):
         self.assertEqual(self.failing("regionloss", early_failback=refuse), {"X5-FBK-003"})
         self.assertEqual(self.failing("regionloss", resolution=refuse), {"X5-FBK-002"})
         self.assertEqual(self.failing("partition", region_loss_drill=refuse), {"X5-OPS-003"})
+        self.assertEqual(self.failing("partition", early_failback=refuse), {"X5-FBK-003"})
+        self.assertEqual(self.failing("partition", failback=refuse), {"X5-FBK-003"})
         self.assertEqual(self.failing("partition", partition_catchup=refuse), {"X5-REP-004", "X5-BIL-004"})
         self.assertEqual(self.failing("upgrade", same_process=refuse), {"X5-DEP-001", "X5-VER-001"})
 

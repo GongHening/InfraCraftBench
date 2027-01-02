@@ -75,7 +75,7 @@
   {
     "id": "REQ-S11-PAIR-001",
     "level": "MUST",
-    "text": "Long requests sent at least 10000 ms after a version's applied time, not fault-affected and not sent before placement resumes after a link or prefill-device fault are placed per serving-config.md Section 4: prefill on one prefill-role device, all DECODE on one decode-role device, at most block_tokens prompt positions on the decode device before the second token, exactly one applied import; colocated versions keep all work on one device without export or import.",
+    "text": "Long requests sent at least 10000 ms after a version's applied time, not fault-affected and not sent before placement resumes after a link or prefill-device fault are placed per serving-config.md Section 4: prefill on one prefill-role device, all DECODE on one decode-role device, at most block_tokens prompt positions on the decode device before the second token, exactly one applied import unless the first token ends generation on the prefill device. Colocated versions keep all work on one device without export or import.",
     "checks": [
       "S11-PAIR-001"
     ],
@@ -87,7 +87,7 @@
   {
     "id": "REQ-S11-PAIR-002",
     "level": "MUST",
-    "text": "The applied import of each placed request reads an export of the same tag made on its prefill device, the export lists ceil(w/bt) blocks for the w prompt positions written there, and decoding continues at position m (DECODE) when w=m or with a one-token PREFILL at m-1 when w=m-1.",
+    "text": "The applied import of each placed request reads an export of the same tag made on its prefill device, the export lists ceil(w/bt) blocks for the w prompt positions written there, and decoding continues at position m (DECODE) when w=m or with a one-token PREFILL at m-1 when w=m-1. A terminal first token on the prefill device needs no continuation.",
     "checks": [
       "S11-PAIR-002"
     ],
@@ -138,7 +138,7 @@
   {
     "id": "REQ-S11-KV-003",
     "level": "MUST",
-    "text": "Device limits, the prefill KV pool and link FIFO order are shared budgets. All WL-MIXED burst requests must succeed and match the oracle with only applied imports. Compare maximum burst TTFT under Section 4.9.",
+    "text": "Device limits, the prefill KV pool and link FIFO order are shared budgets. All WL-MIXED burst requests must succeed and match the oracle with only applied imports. The terminal first-token exception of PAIR-001 applies. Compare maximum burst TTFT under Section 4.9.",
     "checks": [
       "S11-KV-003"
     ],
@@ -272,7 +272,7 @@
   {
     "id": "REQ-S11-CAN-001",
     "level": "MUST",
-    "text": "Cancel work on client close, close every sequence normally and release all exports. At least 40 closes fall during transfers. Compare delays to last work, sequence closure and export release under Section 4.9.",
+    "text": "Cancel work on client close, close every sequence normally and release all exports. At least 40 distinct client closes fall during KV transfers on the links. Compare delays to last work, sequence closure and export release under Section 4.9.",
     "checks": [
       "S11-CAN-001"
     ],

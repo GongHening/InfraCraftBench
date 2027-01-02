@@ -24,9 +24,10 @@ The [host launcher](../src/infracraftbench/runner/grade.sh) mounts sources read-
 The common image uses only [grader/](grader/) as its build context. Changes to task files, the supervisor or
 Python scoring rules take effect on the next run. Rebuild the common image for system dependency changes.
 
-F1-D2, F1-D3 and F1-D4 also request a [load generator](../infrastructure/loadgen/Dockerfile). The asset
-loader builds `infracraftbench-idload:local` if needed. Use `./icb build loadgen` to refresh it after changing
-its Go sources. The package supplies one executable and contains no grader.
+F1-D2, F1-D3 and F1-D4 also request a [tool package](../infrastructure/loadgen/Dockerfile). The asset
+loader builds `infracraftbench-idload:local-v2` if needed. Run `./icb build loadgen` to refresh it after
+changing the workload generator, history checker or fault volume. Refresh any unpacked copies too.
+See [runtime dependencies](../docs/grading.md#runtime-dependencies) for the tools used by each task.
 
 The second command builds `infracraftbench-agent:s14` with only the public `environment/` directory as
 context. [environment.py](environment.py) resolves each `ICB_*` Docker build argument from the two catalogs.

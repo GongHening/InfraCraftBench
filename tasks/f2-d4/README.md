@@ -44,7 +44,8 @@ external fault observations. Their local stream checks cannot certify device att
    `resolved-profile.json` and prepares the three synthetic traces with [corpus.py](tests/corpus.py).
    For a reference run it also assembles the reference and its offline Go modules.
 3. [The native grader](tests/native_grader/grade.py) stages the submission and runs
-   `bash ./deploy.sh build` in the offline build container. [cluster.py](tests/cluster.py)
+   `./deploy.sh build` in the offline build container. Build and deployment use the executable's
+   interpreter, with Bash as a fallback for scripts without an executable bit. [cluster.py](tests/cluster.py)
    creates a fresh deployment per case on an internal Docker network. The deployer calls the
    submission's inventory-based deployment commands. Each node runs `idnode` and its own service
    processes. The three simulator daemons are isolated in separate containers. Each device node
@@ -57,13 +58,17 @@ external fault observations. Their local stream checks cannot certify device att
 
 ## Coverage and evidence
 
-Profile `single-host-v2-paired-compact1` has 75 cases and 75 checks. All 74 mandatory checks contribute
+Profile `single-host-v3-paired` has 75 cases and 75 checks. All 74 mandatory checks contribute
 to the [rubric](tests/rubric.json). `F2-D4-LEAF-008` diagnoses the SHOULD rule for unpaired
 surrogates. Each check has one case named `<check-id>:<seed>`. Its seed is 1000 plus the CRC-32 of
 the check ID modulo 997. Each planned case needs its own observation.
 COMP-015 checks one pair at each prefix length of 1024, 1500, 2048 and 2999 tokens,
 with idle intervals of 2, 28, 2 and 28 seconds respectively. All four pairs must pass.
-COMP-017 and E2E-007 exercise the 24-client preemption workload.
+COMP-017 and E2E-007 exercise the 24-client preemption workload. As in COMP-013,
+a reopened sequence whose first Step rewrites old positions must start with a non-sampling prefill.
+COMP-011 counts early chat replies completed before the first model load, even if the pre-load
+window was shorter than the 1000 ms response allowance. It also checks every probe whose deadline
+elapsed by the first load. A missed observation triggers a fresh collection attempt.
 
 | Suite | Checks | Principal evidence |
 | --- | ---: | --- |
@@ -86,16 +91,25 @@ The following observations depend on both client and device evidence.
 | --- | --- | --- |
 | PRE-003 | SUB-002, E2E-011 | Small streams start within two seconds while long prompts compete for space. A bounded generation finishes within 30 seconds of its last predecessor ending, even as new requests arrive. |
 | PFX-004 | COMP-016, E2E-012 | A cohort of 24 requests shares a prefix. The device prefill total includes disconnected clients. Every connected stream must start within five seconds and match the oracle. |
-| RTR-005 | FLT-022, FLT-023 | A stream active on the stopped node makes progress on a peer. New short streams meet their deadline. After resumption the grader examines Step starts, including steps without sampling, for work that must stay on the peer. |
+| RTR-005 | FLT-022, FLT-023 | Streams at surviving addresses continue and new short streams meet their deadline. After resumption the grader examines Step starts, including steps without sampling, for work that must stay on the peer. |
 | RTR-006 | FLT-024 | Every service group on one active device node gets SIGTERM. Check each exit code and 20-second budget, the redeployment, the other endpoints' in-flight and new requests, and their token gaps. |
+
+The grader prefers a replica serving streams at another node's address. At an ingress with a
+device, the simultaneous prompts exceed one device's capacity to encourage remote work. If the
+ingress keeps serving locally, the grader interrupts a different replica and checks continuity
+at the surviving address. `interrupted_streams` identifies requests that actually depended on
+the target. For a pause or outage these require evidence of progress on a peer.
 
 For a pause, the node agent signals service groups and their descendants. The grader observes
 the service threads in the node's PID namespace both after STOP and before CONT. The node agent,
 its network and the device stay available. For a node loss the grader removes the node container,
 holds its address and wipes that device. For a process kill it leaves the device state in place.
-The grader checks the returning replica's share of a subsequent MIX workload. The separate
-`OPS-001` and `OPS-006` cases signal the entire deployment in opposite orders and check admission
-and readiness through shutdown.
+FLT-002 and the idle path of FLT-020 also accept a device error detected through polling when
+the simulator records that Reset ended that fault and the device is ready in a new epoch.
+FLT-003 checks MIX shares from 30 seconds after the first reset with the model available, before
+the second injection. The grader also checks returning replicas after node and process faults.
+The separate `OPS-001` and `OPS-006` cases signal the entire deployment in opposite orders
+and check admission and readiness through shutdown.
 
 Inspect `native/tests.json` for case IDs, observations and failures. In pause cases,
 `node_events` preserves the signal acknowledgments and both thread observations. If collection
@@ -107,12 +121,22 @@ contains the adapter result. Use the supervisor's `result.json` for the final sc
 `CB_F2_BOOTSTRAP_TESTS` and `CB_F2_REPLAY_CASES` filters support diagnosis only. They do not produce
 complete grades.
 
+OPS-003 counts requests first sent completely during the 12-second overload phase that
+ultimately succeed. Its notes separate this rate from completions within the window and record
+drain time, peak concurrency at each address, requests waiting over 100 ms for a first sequence,
+and observed recomputations. Admission delay alone cannot establish a shortage of device memory.
+Reaching an address's in-flight limit is required evidence in FLT-006 only.
+
 ## Paired speed
 
 [The nine measurements](tests/performance.json) belong to five scored checks. `SLO-001` through
 `SLO-004` separately compare maximum normalized time to first token and time per output token.
 Only responses with at least 16 completion tokens contribute to the latter. `SLO-005` compares
-the pooled p99 gap between events of short streams that overlap long requests. The supervisor
+the pooled p99 gap between events of all measured short streams once long and short requests
+overlap. The separate `longmix_prefill` diagnostic counts short requests per long prompt and
+prefill device. It records first-token waits and same-device or other-device token production
+from the first to last prefill Step, plus the longest event gap intersecting any such Step.
+These observations do not affect the paired comparison. The supervisor
 runs the [live reference plan](../../docs/grading.md#qualified-reference-measurements) on the same host for eligible comparisons. For each lower-is-better
 metric the rule is `95 × submission ≤ 100 × reference`. A zero reference requires zero, and a
 missing submission value fails. Every applicable measurement and the owning check's functional

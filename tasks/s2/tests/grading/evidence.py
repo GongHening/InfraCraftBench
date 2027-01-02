@@ -13,6 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 SEEDS = (82021,)
+CHANNELS = ("wire", "sequences", "faults", "usage_queries", "ledger_snapshots", "calls", "settlement_attempts")
 PLAN_DOCUMENT = json.loads((ROOT / "oracle/plans.json").read_text())
 PLANS = tuple(row["id"] for row in PLAN_DOCUMENT["mandatory"])
 spec = importlib.util.spec_from_file_location("s2_frozen_workload", ROOT / "oracle/generate.py")
@@ -173,7 +174,7 @@ def validate(run):
     require(len(devices) == 5, "five device nodes required")
     require(all(n["simaccel_version"] == "0.3" and n["hbm_bytes"] == 25769803776 for n in nodes if n["name"] in devices), "device ABI/HBM mismatch")
     require(run["capture_begin_ms"] <= 0 and run["capture_end_ms"] >= run["duration_ms"], "capture does not cover trial")
-    for name in ("wire", "sequences", "faults", "usage_queries", "ledger_snapshots", "calls"):
+    for name in CHANNELS:
         rows = run[name]
         require(isinstance(rows, list), "missing channel " + name)
         seal = run["channel_seals"][name]
@@ -185,6 +186,8 @@ def validate(run):
     require(all(c["scheduled_ms"] <= c["started_ms"] <= c["finished_ms"] <= run["capture_end_ms"] for c in calls.values()), "logical timestamp order")
     require(all(len(c["oracle"]["token_ids"]) == len(c["oracle"]["token_events"]) for c in calls.values()), "oracle token/text cardinality mismatch")
     wire = {w["id"]: w for w in run["wire"]}
+    for row in run["settlement_attempts"]:
+        require(row["sent_ms"] <= row["ended_ms"] <= run["capture_end_ms"], "invalid settlement times")
     require(len(wire) == len(run["wire"]), "duplicate wire ID")
     for attempt in wire.values():
         require(attempt["sent_ms"] <= attempt["ended_ms"] <= run["capture_end_ms"], "wire timestamp order")

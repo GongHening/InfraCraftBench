@@ -1,6 +1,6 @@
 {
   "task": "S3",
-  "profile": "juniper-single-host-v6",
+  "profile": "juniper-single-host-v7",
   "seeds": [
     31,
     73,

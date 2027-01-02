@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -12,17 +14,16 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/hanwen/go-fuse/v2/fuse"
 )
 
-// control serves the gate endpoints the way the volume's control socket does, without a mount.
+// control serves the volume's control endpoints without a mount.
 func control(t *testing.T) *httptest.Server {
 	t.Helper()
 	g = newVolume("/backing", 0)
 	gate = gateState{}
-	mux := http.NewServeMux()
-	registerGate(mux, func(h http.HandlerFunc) http.HandlerFunc { return h },
-		func(w http.ResponseWriter, v any) { json.NewEncoder(w).Encode(v) })
-	server := httptest.NewServer(mux)
+	server := httptest.NewServer(g.controlHandler("test"))
 	t.Cleanup(server.Close)
 	return server
 }
@@ -34,6 +35,7 @@ func call(t *testing.T, server *httptest.Server, method, path string, body any) 
 		json.NewEncoder(&payload).Encode(body)
 	}
 	request, _ := http.NewRequest(method, server.URL+path, &payload)
+	request.Header.Set("Authorization", "Bearer test")
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		t.Fatal(err)
@@ -45,6 +47,97 @@ func call(t *testing.T, server *httptest.Server, method, path string, body any) 
 	var out map[string]any
 	json.NewDecoder(response.Body).Decode(&out)
 	return out
+}
+
+func waitForHit(t *testing.T, server *httptest.Server) map[string]any {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		s := call(t, server, "GET", "/stats", nil)
+		if s["armed_hit"] == true {
+			return s
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("checkpoint not reached: %v", s)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestCrashCheckpointEvidence(t *testing.T) {
+	server := control(t)
+	g.backing = t.TempDir()
+	path := filepath.Join(g.backing, "log")
+	h := opened(t, path, nil)
+	defer closed(h)
+	status := func() map[string]any { return call(t, server, "GET", "/stats", nil) }
+	call(t, server, "POST", "/arm", map[string]any{
+		"op": "fsync", "path_substr": "/log", "when": "after", "nth": 2})
+	g.checkpoint("fsync", path, "before")
+	g.checkpoint("fsync", filepath.Join(g.backing, "other"), "after")
+	if s := status(); s["armed_seen"] != float64(0) {
+		t.Fatalf("counted an unrelated operation: %v", s)
+	}
+	g.checkpoint("fsync", path, "after")
+	if s := status(); s["armed_seen"] != float64(1) || s["armed_hit"] != false || s["armed_at_ns"] != float64(0) {
+		t.Fatalf("one matching operation: %v", s)
+	}
+	start := monoNS()
+	done := make(chan syscall.Errno, 1)
+	go func() { done <- h.Fsync(context.Background(), 0) }()
+	s := waitForHit(t, server)
+	at, _ := s["armed_at_ns"].(float64)
+	if s["armed_hit"] != true || s["armed_seen"] != float64(2) || s["armed_path"] != path ||
+		at < float64(start) || at > float64(monoNS()) {
+		t.Fatalf("checkpoint evidence: %v", s)
+	}
+	// The crash needs the same flush lock as truncation. The held fsync must
+	// have released it before stopping at the checkpoint.
+	crash := call(t, server, "POST", "/crash", map[string]any{"mode": "drop"})
+	if <-done != syscall.EIO || crash["armed_seen"] != s["armed_seen"] || crash["armed_at_ns"] != at {
+		t.Fatalf("crash evidence %v differs from %v", crash, s)
+	}
+	if s := status(); s["armed_seen"] != float64(0) || s["armed_at_ns"] != float64(0) || s["armed_hit"] != false {
+		t.Fatalf("stale evidence after crash: %v", s)
+	}
+}
+
+func TestCrashDuringDataOperation(t *testing.T) {
+	for _, op := range []string{"read", "write"} {
+		for _, when := range []string{"before", "after"} {
+			t.Run(op+"/"+when, func(t *testing.T) {
+				server := control(t)
+				g.backing, g.quota = t.TempDir(), 1024
+				path := filepath.Join(g.backing, "log")
+				if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				h := opened(t, path, nil)
+				defer closed(h)
+				call(t, server, "POST", "/arm", map[string]any{"op": op, "when": when})
+				done := make(chan syscall.Errno, 1)
+				go func() {
+					if op == "read" {
+						_, errno := h.Read(context.Background(), make([]byte, 3), 0)
+						done <- errno
+					} else {
+						_, errno := h.Write(context.Background(), []byte("NEW"), 0)
+						done <- errno
+					}
+				}()
+				status := waitForHit(t, server)
+				want := float64(0)
+				if op == "write" && when == "after" {
+					want = 3
+				}
+				cut := call(t, server, "POST", "/crash", map[string]any{"mode": "drop"})
+				if errno := <-done; errno != syscall.EIO || status["armed_path"] != path ||
+					status["dirty_bytes"] != want || cut["dropped_bytes"] != want {
+					t.Fatalf("held operation: %v, status %v, crash %v", errno, status, cut)
+				}
+			})
+		}
+	}
 }
 
 // held runs one traced operation in the background and reports when it returned and with what.
@@ -142,7 +235,9 @@ func TestGateExclusionAndRearming(t *testing.T) {
 
 func TestDelayAppliesToChosenOperationsForALimitedTime(t *testing.T) {
 	server := control(t)
-	call(t, server, "POST", "/delay", map[string]any{"ops": []string{"fsync"}, "ms": 120, "duration_ms": 10000})
+	h := opened(t, filepath.Join(t.TempDir(), "a"), nil)
+	defer closed(h)
+	call(t, server, "POST", "/delay", map[string]any{"ops": []string{"fsync", "read"}, "ms": 120, "duration_ms": 10000})
 	started := time.Now()
 	pass(context.Background(), "write", "/backing/a", "before")
 	if time.Since(started) > 60*time.Millisecond {
@@ -153,6 +248,10 @@ func TestDelayAppliesToChosenOperationsForALimitedTime(t *testing.T) {
 	if time.Since(started) < 100*time.Millisecond {
 		t.Fatal("the chosen operation was not delayed")
 	}
+	started = time.Now()
+	if _, errno := h.Read(context.Background(), make([]byte, 1), 0); errno != 0 || time.Since(started) < 100*time.Millisecond {
+		t.Fatalf("expected a delayed read, got %v after %s", errno, time.Since(started))
+	}
 	call(t, server, "POST", "/delay", map[string]any{"ops": []string{}, "ms": 0, "duration_ms": 0})
 	started = time.Now()
 	pass(context.Background(), "fsync", "/backing/a", "before")
@@ -161,7 +260,47 @@ func TestDelayAppliesToChosenOperationsForALimitedTime(t *testing.T) {
 	}
 }
 
-func TestOperationLogRecordsVolumePathsInOrder(t *testing.T) {
+func TestBoundedSpaceErrorAndFill(t *testing.T) {
+	server := control(t)
+	g.backing, g.quota = t.TempDir(), 1024
+	h := opened(t, filepath.Join(g.backing, "log"), nil)
+	defer closed(h)
+	ctx := context.Background()
+	write := func(off int64, want syscall.Errno) {
+		t.Helper()
+		if _, errno := h.Write(ctx, []byte("x"), off); errno != want {
+			t.Fatalf("write at %d: got %v, want %v", off, errno, want)
+		}
+	}
+	set := func(attempts, ms int) {
+		t.Helper()
+		out := call(t, server, "POST", "/space-error", map[string]int{"attempts": attempts, "duration_ms": ms})
+		if out["attempts"] != float64(attempts) || out["duration_ms"] != float64(ms) {
+			t.Fatalf("space error not confirmed: %v", out)
+		}
+	}
+	write(0, 0)
+	set(2, 60000)
+	write(0, 0) // no growth
+	write(1, syscall.ENOSPC)
+	if errno := h.Allocate(ctx, 0, 16, 0); errno != syscall.ENOSPC {
+		t.Fatalf("allocation returned %v", errno)
+	}
+	write(1, 0) // both attempts consumed
+	if s := call(t, server, "GET", "/stats", nil); s["enospc"] != float64(2) || s["filler_bytes"] != float64(0) {
+		t.Fatalf("bounded error accounting: %v", s)
+	}
+	set(1024, 60000)
+	set(0, 0)
+	write(2, 0)
+	call(t, server, "POST", "/fill", map[string]int{"bytes": -1})
+	write(3, syscall.ENOSPC)
+	call(t, server, "POST", "/fill", map[string]int{"bytes": 0})
+	write(3, 0)
+}
+
+func startOperationLog(t *testing.T) {
+	t.Helper()
 	control(t)
 	path := filepath.Join(t.TempDir(), "oplog.jsonl")
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
@@ -170,10 +309,14 @@ func TestOperationLogRecordsVolumePathsInOrder(t *testing.T) {
 	}
 	ops = &opLog{file: file}
 	t.Cleanup(func() { ops = nil; file.Close() })
-	record(context.Background(), "rename", "/backing/ckpt/j/.s", 0, "to", "/ckpt/j/24", "ino", uint64(7))
-	record(context.Background(), "write", "/backing/ckpt/j/25/model", 28)
-	record(context.Background(), "fsyncdir", "/backing", 0)
-	data, _ := os.ReadFile(path)
+}
+
+func operationRows(t *testing.T) []map[string]any {
+	t.Helper()
+	data, err := os.ReadFile(ops.file.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
 	var rows []map[string]any
 	scanner := bufio.NewScanner(bytes.NewReader(data))
 	for scanner.Scan() {
@@ -183,6 +326,34 @@ func TestOperationLogRecordsVolumePathsInOrder(t *testing.T) {
 		}
 		rows = append(rows, row)
 	}
+	return rows
+}
+
+func TestWriteHashesRequireOptInAndSuccess(t *testing.T) {
+	startOperationLog(t)
+	g.backing, g.quota = t.TempDir(), 8
+	h := opened(t, filepath.Join(g.backing, "file"), nil)
+	defer closed(h)
+	ctx := context.Background()
+	h.Write(ctx, []byte("skip"), 0)
+	ops.writeHashes = true
+	h.Write(ctx, []byte("data"), 3)
+	h.Write(ctx, []byte("full"), 7)
+	rows := operationRows(t)
+	digest := sha256.Sum256([]byte("data"))
+	if len(rows) != 3 || rows[0]["sha256"] != nil || rows[1]["sha256"] != hex.EncodeToString(digest[:]) ||
+		rows[1]["off"] != float64(3) || rows[1]["len"] != float64(4) ||
+		rows[2]["errno"] != float64(syscall.ENOSPC) || rows[2]["sha256"] != nil {
+		t.Fatalf("unexpected write records: %v", rows)
+	}
+}
+
+func TestOperationLogRecordsVolumePathsInOrder(t *testing.T) {
+	startOperationLog(t)
+	record(context.Background(), "rename", "/backing/ckpt/j/.s", 0, "to", "/ckpt/j/24", "ino", uint64(7))
+	record(context.Background(), "write", "/backing/ckpt/j/25/model", 28)
+	record(context.Background(), "fsyncdir", "/backing", 0)
+	rows := operationRows(t)
 	if len(rows) != 3 {
 		t.Fatalf("%d records", len(rows))
 	}
@@ -286,7 +457,12 @@ func TestCrashNeverWritesIntoTheFileThatTookOverAPath(t *testing.T) {
 // opened creates (or opens) a real file and attaches a descriptor to it the way node.open does.
 func opened(t *testing.T, path string, last *fileState) *handle {
 	t.Helper()
-	fd, err := syscall.Open(path, syscall.O_RDWR|syscall.O_CREAT, 0o600)
+	return openedWithFlags(t, path, last, 0)
+}
+
+func openedWithFlags(t *testing.T, path string, last *fileState, flags int) *handle {
+	t.Helper()
+	fd, err := syscall.Open(path, syscall.O_RDWR|syscall.O_CREAT|flags, 0o600)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -294,7 +470,7 @@ func opened(t *testing.T, path string, last *fileState) *handle {
 	if err := syscall.Fstat(fd, &s); err != nil {
 		t.Fatal(err)
 	}
-	h := &handle{fd: fd}
+	h := &handle{fd: fd, sync: flags&(syscall.O_SYNC|syscall.O_DSYNC) != 0}
 	g.attach(h, s.Ino, path, nil, last)
 	return h
 }
@@ -308,6 +484,144 @@ func onBooks() int64 {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.extraLocked()
+}
+
+func TestSynchronousOverwritePreservesPendingWrites(t *testing.T) {
+	for _, mode := range []string{"flush", "drop", "torn"} {
+		t.Run(mode, func(t *testing.T) {
+			control(t)
+			g.backing, g.quota = t.TempDir(), 1<<20
+			path := filepath.Join(g.backing, "log")
+			if err := os.WriteFile(path, []byte("........."), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			buffered := opened(t, path, nil)
+			defer closed(buffered)
+			durable := openedWithFlags(t, path, nil, syscall.O_DSYNC)
+			defer closed(durable)
+			ctx := context.Background()
+			write := func(h *handle, data string, off int64) {
+				t.Helper()
+				if n, errno := h.Write(ctx, []byte(data), off); int(n) != len(data) || errno != 0 {
+					t.Fatalf("write %q at %d: %d %v", data, off, n, errno)
+				}
+			}
+			write(buffered, "abcdefghi", 0)
+			write(buffered, "123", 2)
+			write(buffered, "old", 3)
+			write(buffered, "XY", 6)
+			write(durable, "NEW", 3)
+			for _, h := range []*handle{buffered, durable} {
+				result, errno := h.Read(ctx, make([]byte, 16), 0)
+				if errno != 0 {
+					t.Fatal(errno)
+				}
+				data, status := result.Bytes(nil)
+				if !status.Ok() || string(data) != "ab1NEWXYi" {
+					t.Errorf("read after synchronous write: %q %v", data, status)
+				}
+				result.Done()
+			}
+			if dirty := buffered.st.dirty; dirty != 9 {
+				t.Errorf("got %d pending bytes, want 9", dirty)
+			}
+			want := []byte("...NEW...")
+			if data, err := os.ReadFile(path); err != nil || !bytes.Equal(data, want) {
+				t.Fatalf("before %s: backing %q, %v", mode, data, err)
+			}
+			if mode == "flush" {
+				if errno := buffered.Fsync(ctx, 0); errno != 0 {
+					t.Fatal(errno)
+				}
+				want = []byte("ab1NEWXYi")
+			} else {
+				out := g.crash(mode, 3)
+				kept := out["torn_kept_bytes"].(int64)
+				if kept+out["dropped_bytes"].(int64) != 9 || (mode == "drop" && kept != 0) {
+					t.Fatalf("unexpected crash accounting: %v", out)
+				}
+				// Keep a prefix of the remaining bytes in their original write order.
+				for i, off := range []int{0, 1, 2, 6, 7, 8, 2, 6, 7}[:kept] {
+					want[off] = "abcghi1XY"[i]
+				}
+			}
+			if data, err := os.ReadFile(path); err != nil || !bytes.Equal(data, want) || buffered.st.dirty != 0 {
+				t.Fatalf("after %s: backing %q, %v, want %q, dirty %d", mode, data, err, want, buffered.st.dirty)
+			}
+		})
+	}
+}
+
+func TestSynchronousOverwriteRacingFlush(t *testing.T) {
+	control(t)
+	g.backing, g.quota = t.TempDir(), 1<<20
+	path := filepath.Join(g.backing, "log")
+	buffered := opened(t, path, nil)
+	defer closed(buffered)
+	durable := openedWithFlags(t, path, nil, syscall.O_SYNC)
+	defer closed(durable)
+	ctx := context.Background()
+	for i := range 64 {
+		if _, errno := buffered.Write(ctx, []byte("old"), int64(3*i)); errno != 0 {
+			t.Fatal(errno)
+		}
+	}
+	// Whichever operation goes first, the synchronous overwrite wins.
+	done := make(chan syscall.Errno, 1)
+	go func() { done <- buffered.Fsync(ctx, 0) }()
+	_, writeErr := durable.Write(ctx, []byte("NEW"), 3*63)
+	if errno := <-done; errno != 0 || writeErr != 0 {
+		t.Fatalf("fsync: %v, synchronous write: %v", errno, writeErr)
+	}
+	want := append(bytes.Repeat([]byte("old"), 63), "NEW"...)
+	if data, err := os.ReadFile(path); err != nil || !bytes.Equal(data, want) || buffered.st.dirty != 0 {
+		t.Fatalf("backing %q, %v, dirty %d", data, err, buffered.st.dirty)
+	}
+}
+
+func TestTruncateRacingFlush(t *testing.T) {
+	for _, op := range []string{"setattr", "open"} {
+		t.Run(op, func(t *testing.T) {
+			control(t)
+			g.backing, g.quota = t.TempDir(), 1<<20
+			path := filepath.Join(g.backing, "log")
+			h := opened(t, path, nil)
+			defer closed(h)
+			ctx := context.Background()
+			for i := range 128 {
+				if _, errno := h.Write(ctx, []byte("abc"), int64(i*3)); errno != 0 {
+					t.Fatal(errno)
+				}
+			}
+			// A failed truncating open must leave the pending records intact.
+			if _, err := g.openBacking(path, syscall.O_TRUNC|syscall.O_CREAT|syscall.O_EXCL|syscall.O_RDWR, 0o600); err != syscall.EEXIST || h.st.dirty != 384 {
+				t.Fatalf("exclusive open: %v, dirty %d", err, h.st.dirty)
+			}
+			done := make(chan syscall.Errno, 1)
+			go func() { done <- h.Fsync(ctx, 0) }()
+			want := ""
+			if op == "open" {
+				fd, err := g.openBacking(path, syscall.O_TRUNC|syscall.O_RDWR, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				syscall.Close(fd)
+			} else {
+				want = "ab"
+				in := &fuse.SetAttrIn{}
+				in.Valid, in.Size = fuse.FATTR_SIZE, uint64(len(want))
+				if errno := (&node{}).Setattr(ctx, h, in, &fuse.AttrOut{}); errno != 0 {
+					t.Fatal(errno)
+				}
+			}
+			if errno := <-done; errno != 0 {
+				t.Fatal(errno)
+			}
+			if data, err := os.ReadFile(path); err != nil || string(data) != want || h.st.dirty != 0 || h.st.size != int64(len(want)) {
+				t.Fatalf("backing %q, %v, size %d, dirty %d", data, err, h.st.size, h.st.dirty)
+			}
+		})
+	}
 }
 
 func TestNamelessFileCountsWhileItIsOpen(t *testing.T) {

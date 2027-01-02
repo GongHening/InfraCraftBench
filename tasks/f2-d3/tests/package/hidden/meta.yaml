@@ -457,8 +457,9 @@ thresholds:
   event_lag_ms: the lag contains no device time; only a server that holds tokens back needs 250 ms
   resume_ms: after the DEVICE_ERROR of FLT-022 the KV of about 4000 tokens has to be written again, 0.3 s of device
     time; to generate the 700 tokens of each answer again takes more than 6 s
-  over_goodput: 42 requests are sent in the 8 s of the overload phase. A server that admits as many as REQ-F2-ERR-001
-    asks for completes at least 32 of them, 4 per second
+  over_goodput: Of 42 scheduled requests, 16 sent during the first 8 s must eventually succeed. The
+    in-flight limit already requires admission of the first 32 when sent on time. Completion counts
+    within each phase and the time to drain are diagnostic.
 forbidden:
 - inference engines and inference servers (vLLM, SGLang, TGI, TensorRT-LLM, llama.cpp server, Ray Serve LLM and
   similar)

@@ -70,6 +70,61 @@ def buffered_write(writer, reader, path):
     ok(writer.call("close", fd))
 
 
+def interleaved_handles(writer, reader, path, rng):
+    """Two write handles in one session must preserve each other's committed bytes."""
+    def read_committed():
+        seen = ok(reader.call("open", path, "r")).values[0]
+        data = ok(reader.call("hexread", seen, 0, len(old) + 1)).values[0]
+        ok(reader.call("close", seen))
+        return data
+
+    for first, second in ((0, 1), (1, 0)):
+        old = rng.randbytes(64)
+        fd = ok(writer.call("open", path, "w")).values[0]
+        ok(writer.call("hexwrite", fd, 0, old.hex()))
+        ok(writer.call("close", fd))
+        handles = [ok(writer.call("open", path, "rw")).values[0] for _ in range(2)]
+        offsets = rng.sample(range(len(old)), 2)
+        both = bytearray(old)
+        for handle, pos in zip(handles, offsets):
+            both[pos] ^= 255
+            ok(writer.call("hexwrite", handle, pos, f"{both[pos]:02x}"))
+        require(read_committed() == old.hex(), "disjoint writes visible before the first fsync")
+        ok(writer.call("fsync", handles[first]))
+        # The contract requires the flushed handle's change. It also permits
+        # syncing the same session's other write to this inode in that flush.
+        one = bytearray(old)
+        one[offsets[first]] ^= 255
+        require(read_committed() in (one.hex(), both.hex()), "incorrect committed bytes after the first fsync")
+        ok(writer.call("fsync", handles[second]))
+        require(read_committed() == both.hex(), "disjoint writes did not survive both fsync calls")
+        for handle in handles:
+            ok(writer.call("close", handle))
+    ok(writer.call("unlink", path))
+
+
+def sparse_draft(writer, reader, path, rng):
+    """Sparse writes spanning many chunks remain private until an explicit flush."""
+    fd = ok(writer.call("open", path, "x")).values[0]
+    values = rng.randbytes(rng.randint(33, 40))
+    for i, byte in enumerate(values):
+        ok(writer.call("hexwrite", fd, i * CHUNK, f"{byte:02x}"))
+    require(int(ok(reader.call("stat", path)).values[3]) == 0, "unflushed sparse writes changed the public size")
+    seen = ok(reader.call("open", path, "r")).values[0]
+    require(ok(reader.call("hexread", seen, 0, 1)).values == ["-"], "unflushed sparse writes are readable")
+    ok(writer.call("fsync", fd))
+    size = (len(values) - 1) * CHUNK + 1
+    require(int(ok(reader.call("stat", path)).values[3]) == size, "sparse size wrong after fsync")
+    for i, byte in enumerate(values):
+        expected = bytes([byte]) + (b"\0" if i + 1 < len(values) else b"")
+        require(ok(reader.call("hexread", seen, i * CHUNK, 2)).values == [expected.hex()],
+                f"sparse data or hole changed after fsync at chunk {i}")
+    ok(reader.call("close", seen))
+    ok(writer.call("close", fd))
+    ok(writer.call("unlink", path))
+    return len(values)
+
+
 def close_to_open(ctx):
     c = ctx.cluster
     rng = ctx.rng_for("c2o")
@@ -100,9 +155,11 @@ def close_to_open(ctx):
             if victim is not None:
                 c.restart(victim)
     buffered_write(writer, reader, f"{base}/buffered")
+    interleaved_handles(writer, reader, f"{base}/handles", rng)
+    sparse = sparse_draft(writer, reader, f"{base}/draft", rng)
     writer.close()
     reader.close()
-    return {"rounds": 40}
+    return {"rounds": 40, "sync_orders": 2, "draft_chunks": sparse}
 
 
 # ---------------------------------------------------------------- open-unlink
@@ -1074,7 +1131,7 @@ def run_fsck(ctx, label, timeout=900):
     # The candidate's fsck writes into the directory that driver/native.py creates for the candidate's UID.
     report = ctx.work / "candidate-reports" / f"fsck-{label}.json"
     started = time.monotonic()
-    rc = run(["python3", "ops/latgc/latgc", "fsck", "--inventory", str(c.inventory_path), "--out", str(report), "--deep"],
+    rc = run(["ops/latgc/latgc", "fsck", "--inventory", str(c.inventory_path), "--out", str(report), "--deep"],
              ctx.src, ctx.env, ctx.work / f"fsck-{label}.log", timeout)
     elapsed = time.monotonic() - started
     try:

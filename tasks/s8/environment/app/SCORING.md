@@ -59,13 +59,30 @@ plans and during a chunk-server outage. The development workloads in
   metadata process afterwards.
 * `S8-NS-006` lists a directory of several thousand entries while other clients
   rename and create entries at both ends of the listing. One order of all
-  listings and changes must explain every reply.
+  listings and changes must explain every reply. The evaluator needs at least
+  10 distinct listings. If the first 15 seconds yield fewer, it collects one
+  additional 15-second window and checks the combined history.
+* `S8-IO-001` checks disjoint writes to one file through two handles of
+  the same session. A second client sees neither change before the first fsync.
+  That fsync must commit its handle's change and may commit both. The second
+  fsync must leave both changes visible in either sync order.
 * `S8-IO-002` damages replica files, some of them while the chunk servers are
   stopped. It reads through both client interfaces, updates and clones the files,
   scans the volumes, and repeats this for chunks that have no valid replica left.
 
 These checks need real interleavings, such as calls in flight at the moment of the
 fault. A run in which the clients complete too little work to produce them does not pass.
+The evaluator times each large listing and each operation in the stall scenario
+at the testee pipe boundary. It allows the 10-second deadline plus the 1.5-second
+return margin of `task/interfaces/errno.md`, including for successful replies.
+For the retry check, the evaluator verifies that all three metadata processes
+have stopped before it issues each mutation.
+
+In the mkdir phase of `S8-TXN-001`, the 12% threshold in §6.1 uses the change
+in total regular-file lengths under a shard's three data directories. This
+includes transaction logs and receipts. In-place writes to preallocated files
+can leave the measured length unchanged. The evaluator has no public mapping
+from individual inodes to shards.
 
 ## Incremental checkpoint gates
 
@@ -79,7 +96,13 @@ at the points in `task/spec.md` §6.13. Equal content tags alone cannot
 identify the patched versions. `S8-CLONE-003` clones files that other clients
 change at the same time, publishes and removes the clones, and kills one stage owner.
 One order of all clones and changes must explain what each clone holds, and only the
-chunks of the surviving versions may remain.
+chunks of the surviving versions may remain. In the 30-second run, at least
+50 clones must succeed and at least 10 attempts must overlap a change. The
+overlap count includes legal `ENOENT` and `EBUSY` responses. Successful overlaps
+are reported separately. If either sample count is short when the collector
+pause starts, the clients make additional clone attempts during the same run,
+preferring sources with a change in progress. Missing either sample minimum
+leaves the check inconclusive and earns no points.
 
 ## Performance and resources
 
@@ -91,6 +114,17 @@ Errors and timeouts reduce the measured success fraction. See
 `task/spec.md` §§5.4–5.5 and 6.10 for the complete metric list.
 A reference with missing performance data retains its correctness verdict.
 Unobserved measurements cannot establish a successful comparison.
+
+For `S8-CLONE-002`, the compared publish duration ends with the first reply,
+whatever its outcome. The evaluator separately reports the time from the first
+invocation through recovery, retries and a verified complete read. This diagnostic
+includes the scheduled fault and the read itself.
+
+For `S8-PERF-002`, the successor observation in §6.10 is the first sampled
+`leader` role of a different replica on the selected shard. The evaluator polls
+at approximately one-second intervals. It reports the sample gap and separately
+matches a scheduled successful mkdir to a later listing of the same name and
+inode. This readback is a namespace diagnostic. Clients cannot select a KV shard.
 
 The configured SDK timeout and lease semantics, workload coverage,
 replica counts and physical storage bounds remain correctness requirements.

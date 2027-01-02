@@ -59,11 +59,21 @@ class PerformanceTests(unittest.TestCase):
                        observed_p99_seconds=.25, state="firing")
         alerts = [dict(payload=payload, status=503, ns=25_000_000_000, wire="one"),
                   dict(payload=payload, status=204, ns=32_000_000_000, wire="one"),
-                  dict(payload=dict(payload, state="resolved"), status=204, ns=110_000_000_000)]
-        def measure():
-            return score.alert_evidence(alerts, "d1", "trial", 0, 4_000_000_000, 75_000_000_000)
+                  dict(payload=dict(payload, state="resolved"), status=204, ns=101_000_000_000)]
+        def measure(last_off=75):
+            return score.alert_evidence(alerts, "d1", "trial", 0, 4_000_000_000, last_off*10**9, 101_000_000_000)
         self.assertEqual(measure()["retry_s"], 7)
-        self.assertEqual(measure()["resolve_s"], 35)
+        self.assertEqual(measure()["resolve_s"], 26)
+        self.assertEqual(measure(last_off=69)["resolve_s"], 32)
+        alerts[2]["ns"] += 1
+        for last_off in (69, 75):
+            with self.assertRaises(AssertionError):
+                measure(last_off)
+        alerts[2]["ns"] = 72_000_000_000
+        self.assertEqual(measure(last_off=69)["resolve_s"], 3)
+        with self.assertRaises(AssertionError):
+            measure()
+        alerts[2]["ns"] = 100_000_000_000
         alerts[1]["wire"] = "different"
         with self.assertRaises(AssertionError):
             measure()

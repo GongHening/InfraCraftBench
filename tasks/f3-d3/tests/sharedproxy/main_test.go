@@ -142,7 +142,7 @@ func TestModelRequestIdentity(t *testing.T) {
 		tail := &phaseGate{op: "model_tail"}
 		offset := int64(len(first))
 		if tail.modelRequest(path, 26, 0, first[:10]) || tail.modelRequest(path, 26, offset, make([]byte, 8)) {
-			t.Fatal("only complete first headers can be candidates")
+			t.Fatal("a gap in a file header cannot establish the tensor layout")
 		}
 		if tail.modelRequest(path, 26, 0, first) || tail.modelRequest(path, 26, offset, make([]byte, 4)) ||
 			tail.modelRequest(path, 27, offset, make([]byte, 8)) ||
@@ -166,7 +166,7 @@ func TestGateBindsFileHandle(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := &fuse.Context{Caller: fuse.Caller{Pid: 42}}
-	if _, errno := gate.pause(ctx, "fsync", "manifest.json", 0, nil, fs.NewLoopbackFile(fd)); errno != 0 {
+	if errno := gate.pause(ctx, "fsync", "manifest.json", 0, nil, fs.NewLoopbackFile(fd)); errno != 0 {
 		t.Fatal(errno)
 	}
 	var witness struct{ Inode uint64 }
@@ -176,5 +176,109 @@ func TestGateBindsFileHandle(t *testing.T) {
 	var st syscall.Stat_t
 	if err := syscall.Stat(path, &st); err != nil || witness.Inode != st.Ino {
 		t.Fatalf("inode %d, want %d, err=%v", witness.Inode, st.Ino, err)
+	}
+}
+
+func TestSplitModelHeader(t *testing.T) {
+	header := []byte(`{"tokens.weight":{"dtype":"F32","shape":[3],"data_offsets":[0,12]}}`)
+	body := make([]byte, 8)
+	binary.LittleEndian.PutUint64(body, uint64(len(header)))
+	body = append(append(body, header...), make([]byte, 12)...)
+	for _, width := range []int{1, 3, 8, 9, 30, 72, len(body)} {
+		gate := &phaseGate{op: "model_tail"}
+		for offset := 0; offset < len(body); offset += width {
+			end := min(len(body), offset+width)
+			got := gate.modelRequest(".tmpA", 26, int64(offset), body[offset:end])
+			if got != (end == len(body)) {
+				t.Fatalf("width %d, offset %d: selected=%t", width, offset, got)
+			}
+		}
+	}
+}
+
+func TestManifestFlushAfterPartialSyncs(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "manifest.json")
+	file, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	server, observer := gateLink(t)
+	gate := &phaseGate{link: server, op: "manifest_flush", path: regexp.MustCompile("manifest.json$")}
+	ctx := &fuse.Context{Caller: fuse.Caller{Pid: 42}}
+	handle := fs.NewLoopbackFile(int(file.Fd()))
+	if _, err := observer.Write([]byte{1}); err != nil {
+		t.Fatal(err)
+	}
+	var offset int64
+	chunks := []string{"", "{\"files\":[", "{\"path\":\"x\"}", "]}", "\n"}
+	for index, chunk := range chunks {
+		if chunk != "" {
+			if errno := gate.pause(ctx, "write", path, offset, []byte(chunk), handle); errno != 0 {
+				t.Fatal(errno)
+			}
+			if _, err := file.WriteString(chunk); err != nil {
+				t.Fatal(err)
+			}
+			offset += int64(len(chunk))
+		}
+		if index == 3 {
+			continue
+		}
+		if errno := gate.pause(ctx, "fsync", path, 0, nil, handle); errno != 0 {
+			t.Fatal(errno)
+		}
+		if gate.used.Load() != (index == len(chunks)-1) {
+			t.Fatalf("wrong flush selected after chunk %d", index)
+		}
+	}
+}
+
+func TestExtraWriteBoundaries(t *testing.T) {
+	body := []byte(`{"completed_step":49,"t":"}","other":[{"s":"\\\"}"}]}`)
+	if !json.Valid(body) {
+		t.Fatal("bad test body")
+	}
+	for _, width := range []int{1, 3, 8, 19, 128} {
+		path := filepath.Join(t.TempDir(), "extra.json")
+		file, err := os.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer file.Close()
+		server, observer := gateLink(t)
+		gate := &phaseGate{link: server, op: "json_tail", path: regexp.MustCompile("extra.json$"), payload: true}
+		ctx := &fuse.Context{Caller: fuse.Caller{Pid: 42}}
+		if _, err := observer.Write([]byte{2, 1}); err != nil {
+			t.Fatal(err)
+		}
+		for offset := 0; offset < len(body); offset += width {
+			end := min(len(body), offset+width)
+			chunk := body[offset:end]
+			errno := gate.pause(ctx, "write", path, int64(offset), chunk, fs.NewLoopbackFile(int(file.Fd())))
+			if end < len(body) {
+				if errno != 0 || gate.used.Load() {
+					t.Fatal("incomplete JSON selected")
+				}
+				if _, err := file.Write(chunk); err != nil {
+					t.Fatal(err)
+				}
+				continue
+			}
+			if errno != syscall.ENOSPC {
+				t.Fatalf("width %d got %v, expected ENOSPC", width, errno)
+			}
+			var witness struct {
+				Offset  int
+				Payload []byte
+			}
+			if err := json.NewDecoder(observer).Decode(&witness); err != nil {
+				t.Fatal(err)
+			}
+			prefix, err := os.ReadFile(path)
+			if err != nil || witness.Offset != len(prefix) || string(append(prefix, witness.Payload...)) != string(body) {
+				t.Fatalf("width %d: wrong snapshot", width)
+			}
+		}
 	}
 }

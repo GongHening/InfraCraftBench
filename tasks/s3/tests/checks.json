@@ -37,7 +37,7 @@
     ],
     "gate": true,
     "description": "Atomic durable publication and fencing",
-    "procedure": "Match each captured manifest/file to inode-generation fsync and BlobStore raw object version; compare concurrent API catalog snapshots with commits and deletions, and obsolete cohort lifetimes. Compare manifest identity, roles and padding ranges with the schema, and epoch grants with the start of each cohort.",
+    "procedure": "Join each manifest transfer with its write epoch, all 16 preceding local inode syncs and installed remote shards. Verify both copies, identity, roles, padding ranges, epoch grants and live catalog snapshots. Use the installation capture for an interrupted job with no publication report.",
     "expected": "Every advertised generation has both-tier durability and correct bytes before first visibility and is no longer listed once its removal has begun; no failed/old writer publication. Completed jobs commit every due step. Every cohort holds its write epoch before its ranks start. The live catalog answers.",
     "seeds": [
       31,
@@ -53,7 +53,7 @@
     ],
     "gate": true,
     "description": "Final checkpoint and final-model drain",
-    "procedure": "Read final model and terminal checkpoint, compare replay, join process_end, worker exit, metadata publication and status observations.",
+    "procedure": "At the first completion response, poll the training pidfds and capture the local final model. Match the remote installation time, both digests, terminal checkpoint, numerical replay, process_end and worker status.",
     "expected": "Complete final state is durable before completion and all four ranks have ended. Compare the median terminal drain time with the bundled solution.",
     "seeds": [
       31,
@@ -147,7 +147,7 @@
     "gate": true,
     "description": "Hard decimal-byte quota",
     "procedure": "Record the bytes of the shared volume, BlobStore objects, incomplete uploads, I/O transaction metadata and other node files beyond 4 MiB per node, every 100 ms and at the all_files_synced_before_manifest and manifest_durable events. At each reservation event add the declared two-tier bytes and the metadata allowance to the resident bytes, and add replacement uploads seen in the BlobStore log.",
-    "expected": "The recorded peak and the reservation upper bound are both <=floor(quota_gb*1e9). Every local shard open matches a declared length.",
+    "expected": "The recorded peak and the reservation upper bound are both <=floor(quota_gb*1e9). Each opened, synced and published shard matches its reservation. Every reservation contributes to the maximum, including retries.",
     "seeds": [
       31,
       73,
@@ -161,7 +161,7 @@
     ],
     "gate": true,
     "description": "Retention and recovery-reader protection",
-    "procedure": "List retained local directories and remote objects after shutdown and compare with the live catalog captured before stop. Hash the retained files of both tiers. Compare the deletions during the run with the installed manifests.",
+    "procedure": "List retained local directories and remote objects after shutdown and compare with the live catalog captured before stop. Verify all 17 files of each retained generation in both tiers. A timeout without a commit cannot demonstrate retention. Compare the deletions during the run with the installed manifests.",
     "expected": "Keep the newest keep_last valid commits in both tiers and preserve pinned sources. A completed job never deletes an object of the newest valid commit. Failed or cancelled jobs may retain a matching subset. Retained bytes equal those captured at publication.",
     "seeds": [
       31,
@@ -236,7 +236,7 @@
     ],
     "gate": true,
     "description": "Retry/fail and last-good preservation",
-    "procedure": "Inspect raw ENOSPC/BlobStore failures and I/O-service kills, subsequent owned checkpoint contents, job state/process exits and independently copied pre/post last-good files.",
+    "procedure": "Inspect ENOSPC and BlobStore failures, I/O-service kills, checkpoint contents, process exits and independently captured last-good files. Match the truncated upload and its epoch to the four-rank snapshot and committing cohort, including in mixed runs.",
     "expected": "Retry commits the same snapshot after release without corrupting old state. Fail policy stops the job and preserves the prior checkpoint. Compare the median time from ENOSPC to FAILED with the bundled solution. The attempt that met a transient fault commits that step itself.",
     "seeds": [
       31,

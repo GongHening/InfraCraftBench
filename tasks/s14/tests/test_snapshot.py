@@ -77,7 +77,8 @@ class SnapshotTests(unittest.TestCase):
                 if not shared:
                     private.add((tenant, name))
                 p0 = shared + cached
-                observed[rid] = dict(tag=tag, device="d1", p0=p0, shared=shared, tokens=[17])
+                observed[rid] = dict(tag=tag, device="d1", p0=p0, shared=shared, tokens=[17], productions=[
+                    dict(tag=tag, produced_ns=time.monotonic_ns(), token=17, pos_last=m - 1)])
                 rates = policy["prices_nano"]
                 charge = ((m - p0) * rates["input"] + cached * rates["cached"]
                           + shared * rates["shared_cached"] + rates["output"])
@@ -89,14 +90,15 @@ class SnapshotTests(unittest.TestCase):
                                       ts_ms=stamp, hit_tokens=shared))
                 usage = dict(prompt_tokens=m, completion_tokens=1, total_tokens=m + 1,
                              prompt_tokens_details=dict(cached_tokens=p0, shared_cached_tokens=shared))
-                events = [dict(choices=[dict(delta=dict(content="ok"))]),
-                          dict(choices=[dict(finish_reason="stop")]), dict(choices=[], usage=usage)]
+                events = [dict(choices=[dict(delta=dict(role="assistant"))]), dict(choices=[dict(delta=dict(content="ok"))]),
+                          dict(choices=[dict(finish_reason="stop", delta={})]), dict(choices=[], usage=usage)]
                 raw = "".join("data: " + json.dumps(e) + "\n\n" for e in events) + "data: [DONE]\n\n"
             return dict(request_id=rid, role=role, status=status, raw=raw, body=body, unix_ms=stamp,
+                        chunks=[[time.monotonic_ns(), line] for line in raw.splitlines() if line.startswith("data: ")],
                         started_ns=start, ended_ns=time.monotonic_ns())
 
         ev.request = request
-        with tempfile.TemporaryDirectory() as root:
+        with tempfile.TemporaryDirectory() as root, patch.object(evaluator, "token_events", return_value=["ok"]):
             holds = Path(root) / "holds"
             traces = Path(root) / "dispatch"
             holds.mkdir()

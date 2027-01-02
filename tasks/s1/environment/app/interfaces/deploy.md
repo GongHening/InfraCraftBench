@@ -78,6 +78,12 @@ must complete and retain the four newer objects on that node. The restart overla
 kills a different node 16 s after onset and starts it again after 3 s. The last 36 s
 of the incident are measured in consecutive 6 s and 30 s windows.
 
+For REQ-S1-SAF-001 the ledger window runs from second 12 inclusive to second
+73 exclusive by scheduled time. During this window every twentieth operation
+is a PUT to a distinct new key. This gives 60 opportunities in mixed warm-up
+and another 550 in the baseline. The crash audit checks the record and session
+receipts of acknowledged writes throughout the load, including overwrites.
+
 With `S1_DETECTOR_WINDOW=1s`, use 1 s device windows. Jitter allows at most two
 changes of isolation state in any 120 s interval.
 

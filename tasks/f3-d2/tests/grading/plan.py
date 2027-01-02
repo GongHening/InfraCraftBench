@@ -1,6 +1,7 @@
 """Deterministic evaluator requests. No services or training run on import."""
 from __future__ import annotations
 from copy import deepcopy
+import json
 
 SEEDS = [17]
 CHECKPOINT_INTERVAL = 10
@@ -67,6 +68,19 @@ def cases():
     return result
 
 
+def yaml_probe():
+    """A complete job with a quoted name and a flow mapping using YAML keys."""
+    value = dict(job(), name="trial #2")
+    lines = []
+    for key, field in value.items():
+        if key == "checkpoint":
+            rendered = "{" + ", ".join(f"{k}: {v}" for k, v in field.items()) + "}"
+        else:
+            rendered = json.dumps(field)
+        lines.append(f"{key}: {rendered}\n")
+    return {"raw": "".join(lines), "job": value}
+
+
 def invalid_jobs():
     result = []
     baseline = job()
@@ -87,7 +101,7 @@ def invalid_jobs():
     value = deepcopy(baseline)
     value["unknown"] = 1
     result.extend([{"id": "unknown-field", "job": value}, {"id": "bad-json", "raw": "{broken"},
-                   {"id": "duplicate-yaml-key", "raw": "name: one\nname: two\n"}])
+                   {"id": "duplicate-yaml-key", "raw": yaml_probe()["raw"] + "name: duplicate\n"}])
     return result
 
 
@@ -112,6 +126,6 @@ def http_error_probes():
 
 def request():
     return {"protocol": "f3-d2-driver-v1", "task": "F3-D2", "seeds": SEEDS, "cases": cases(),
-            "invalid_jobs": invalid_jobs(), "protocol_probes": protocol_probes(),
+            "invalid_jobs": invalid_jobs(), "valid_yaml": yaml_probe(), "protocol_probes": protocol_probes(),
             "http_error_probes": http_error_probes(), "readiness_seconds": 30, "selftest_seconds": 300, "case_timeout_seconds": CASE_TIMEOUT,
             "extra_seconds_per_fault": FAULT_EXTENSION, "resource_limits": {"cpus": 2, "memory_bytes": 8 * 1024**3}}

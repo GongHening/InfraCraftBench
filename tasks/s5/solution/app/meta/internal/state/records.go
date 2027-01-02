@@ -14,11 +14,13 @@ const (
 	RecMigration    uint32 = 7
 	RecAccessBatch  uint32 = 8
 	RecUploadExpire uint32 = 9
+	RecRiskEpisode  uint32 = 10
+	RecChunkStored  uint32 = 11
 )
 
 // Known reports whether this version can apply a record type. An unknown type stops a
 // standby: skipping it would leave a member that looks complete and is not.
-func Known(typ uint32) bool { return typ >= RecUploadBegin && typ <= RecUploadExpire }
+func Known(typ uint32) bool { return typ >= RecUploadBegin && typ <= RecChunkStored }
 
 // KnownTo14 reports whether a 1.4 member may receive a record type. It would apply a
 // LAYOUT_SET with the semantics of the prototype and skip every later type.
@@ -26,9 +28,20 @@ func KnownTo14(typ uint32) bool { return typ <= RecNodeState || typ == RecEpoch 
 
 // ChunkPlan is the replica placement chosen when an upload begins.
 type ChunkPlan struct {
+	Index     uint32   `json:"index"`
+	Length    uint64   `json:"length"`
+	Replicas  []string `json:"replicas"`
+	StoredCRC string   `json:"-"` // set by RecChunkStored after durable fan-out
+}
+
+// ChunkStored records the upload coordinator's confirmation of all three writes.
+type ChunkStored struct {
+	UploadID uint64   `json:"upload_id,string"`
+	ObjectID uint64   `json:"object_id,string"`
+	Size     uint64   `json:"size,string"`
 	Index    uint32   `json:"index"`
-	Length   uint64   `json:"length"`
-	Replicas []string `json:"replicas"`
+	CRC32C   string   `json:"crc32c"`
+	Nodes    []string `json:"nodes"`
 }
 
 // UploadBegin reserves an upload id and an object id for a client token.
@@ -118,3 +131,13 @@ type Epoch struct {
 
 // AccessBatch preserves read timestamps used by the coldness and hot-read policies.
 type AccessBatch map[uint64][]int64
+
+// RiskEpisode keeps the identity and delivery state of a durability alert across promotions.
+type RiskEpisode struct {
+	SinceNS  int64    `json:"since_ns"`
+	EventID  string   `json:"event_id"`
+	Chunks   uint64   `json:"chunks,string"`
+	Nodes    []string `json:"nodes"`
+	Pending  string   `json:"pending"`
+	Attempts int      `json:"attempts"`
+}

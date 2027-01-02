@@ -16,7 +16,8 @@ PY
     ;;
   start|status|stop)
     cd "$root/codebase"
-    exec python3 -B -m trainplat.deploy "$1"
+    # The runtime pins PyYAML in the frozen environment used by the job parser.
+    exec /opt/infracraftbench/torch-venv/bin/python -B -m trainplat.deploy "$1"
     ;;
   *) printf '%s\n' 'usage: ./deploy.sh {build|start|status|stop}' >&2; exit 2 ;;
 esac

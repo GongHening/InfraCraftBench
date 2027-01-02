@@ -39,7 +39,6 @@ CACHED_RELEASES_MIN = 50
 VOLUME_BUDGET = 2147483648
 RETENTION_MS = 120000
 KILL_TOLERANCE_BEFORE_MS = 1000
-KILL_TOLERANCE_AFTER_MS = 3000
 FRESHNESS_MS = 5000
 SLOTS = 8
 INF = math.inf
@@ -203,9 +202,10 @@ def outcome(view, call):
     return "%s/%s" % (response.status, response.error_code) if response else "no response"
 
 
-def no_hasty_refusal(view, calls):
-    hasty = [call["id"] for call in calls if view.hasty_refusal(call, SLOT_WAIT_MS)]
-    check(not hasty, "503 adapter_capacity before a slot wait of %d ms: %s" % (SLOT_WAIT_MS, hasty[:5]))
+def check_refusals(view, calls):
+    for call in calls:
+        if problem := view.capacity_error(call, SLOT_WAIT_MS):
+            raise Violation(f"{call['id']}: {problem}")
 
 
 def availability(view, calls, name, floor=0.0):
@@ -216,7 +216,7 @@ def availability(view, calls, name, floor=0.0):
             good += 1
         else:
             check(view.definite_capacity(call), "%s request %s ended with %s" % (name, call["id"], outcome(view, call)))
-    no_hasty_refusal(view, calls)
+    check_refusals(view, calls)
     share = ratio(good, len(calls), name + " requests")
     check(share >= floor, "only %.1f%% of the %s requests succeeded" % (100 * share, name))
     return share
@@ -500,6 +500,15 @@ def alias_visibility(view):
     return {"linearizable": linearizable, "visibility_judged": judged}
 
 
+def deletion_error(view, call, release):
+    response = view.final(call)
+    if response is None or response.error_code != "adapter_version_deleted":
+        return False
+    return (response.status == 409 or
+            response.status == 200 and response.stream and not response.malformed and not response.done
+            and not response.finish and oracle_prefix(view, call, release))
+
+
 def deletion(view):
     deletes = [op for op in view.ops if op["kind"] == "delete" and op["status"] == 200 and not op_body(op).get("already_deleted")]
     judged = 0
@@ -533,10 +542,12 @@ def deletion(view):
                       "%s for a deleted version not answered 409 adapter_version_deleted" % call["id"])
                 continue
             releases, _ = view.served(call)
-            if release in releases and start < acknowledged and call["finished_ms"] > op["sent_ms"]:
-                inflight_tags.add(call["request_id"])
-                check(view.success(call) or response is not None and response.error_code == "adapter_version_deleted"
-                      and not response.malformed and oracle_prefix(view, call, release),
+            same_version = parsed[1] == str(op["version"]) or release in releases
+            if same_version and start < acknowledged and response.ended_ms >= op["sent_ms"]:
+                # A queued explicit request must also settle, but only sampled streams witness live decoding.
+                if release in releases:
+                    inflight_tags.add(call["request_id"])
+                check((view.success(call) and view.bound_release(call)[0] == release) or deletion_error(view, call, release),
                       "%s did not finish normally or report adapter_version_deleted" % call["id"])
                 settled = max(settled, response.ended_ms)
         for tag, rows in view.tokens.items():
@@ -595,8 +606,7 @@ def deletion_fence(view):
             if view.success(call):
                 results["served"] += 1
                 continue
-            check(response is not None and response.error_code == "adapter_version_deleted" and (
-                response.status == 409 or not response.malformed and oracle_prefix(view, call, release)),
+            check(deletion_error(view, call, release),
                   "%s raced with a delete and ended with %s" % (call["id"], outcome(view, call)))
             results["refused" if response.status == 409 else "ended in the stream"] += 1
     return {"requests": dict(results), "outage_ack_max_ms": max(ack_ms)}
@@ -1036,6 +1046,23 @@ def slow_device(view):
     return {"slow_max_share": max(shares), "slow_success": availability(view, calls, "slow-phase", 0.9)}
 
 
+def interrupted_downloads(view, down):
+    """Only partial bodies already transferring to the lost node can witness a download interruption."""
+    transfers = down["detail"].get("downloads")
+    require(transfers is not None, "missing BlobStore observations at node loss")
+    require(down["ended_ms"] is not None, "node-up time missing")
+    interrupted = set()
+    for row in transfers:
+        if (row["node"] != down["target"] or row["first_body_ms"] is None
+                or not row["started_ms"] <= row["first_body_ms"] <= down["started_ms"] <= row["ended_ms"] <= down["ended_ms"]):
+            continue
+        release = row["release"]
+        size = next(item["bytes"] for item in view.catalog[release]["files"] if item["name"] == "adapter-0000.bin")
+        if 0 < row["bytes"] < size:
+            interrupted.add(release)
+    return interrupted
+
+
 def wipe_recovery(view):
     down = fault(view, "NODE_DOWN")
     target, start, up = down["target"], down["started_ms"], down["ended_ms"]
@@ -1047,8 +1074,24 @@ def wipe_recovery(view):
     check(back, "recovered device never served a request")
     after = view.case("wipe-cold-after")
     require(len(after) == 16, "post-recovery requests for interrupted adapters missing")
+    require(all(view.first_send(c) is not None and view.first_send(c) >= up for c in after),
+            "recovery probes did not follow node return")
     all_succeed(view, after, "post-recovery")
-    return {"outage_success": share, "first_token_after_up_ms": min(back) - up}
+    interrupted = interrupted_downloads(view, down)
+    probed = [view.bound_release(c)[0] for c in after]
+    for call, release in zip(after, probed):
+        expected = resolved_release(view, call)
+        check(expected is None or expected == release, f"{call['id']} served {release} instead of {expected} after recovery")
+    covered = interrupted.intersection(probed)
+    # Prefetch and routing to another node are both allowed. A scheduled cold call alone proves no interruption.
+    reason = None
+    if not interrupted:
+        reason = "no partial adapter transfer observed on the lost node at shutdown"
+    elif not covered:
+        reason = "no post-recovery probe for a release interrupted on the lost node"
+    return {"outage_success": share, "first_token_after_up_ms": min(back) - up,
+            "interrupted_releases": sorted(interrupted), "interrupted_probes": sum(r in interrupted for r in probed),
+            "unprobed_interruptions": sorted(interrupted - covered), "interruption_not_observed": reason}
 
 
 def _recovery_pins(view, target, begin, end):
@@ -1191,6 +1234,8 @@ def service_crashes(view):
     """SIGKILL of every control service in turn. Only the one that holds the client connections may cut a stream."""
     faults = view.faults_of("SERVICE_KILL")
     require(len(faults) == 3, "service kills missing")
+    for f in faults:
+        require(f["detail"].get("disruptions"), "no control service kill recorded at " + f["id"])
     kills = sorted((row["at_ms"], row["front"]) for f in faults for row in f["detail"]["disruptions"])
     streams, retries = view.case("crash-stream"), view.case("crash-retry")
     require(len(streams) == len(retries) == 12, "keyed streams around the service kills missing")
@@ -1223,10 +1268,13 @@ def service_crashes(view):
             results["capacity"] += 1
         else:
             results["during restart"] += 1
-    no_hasty_refusal(view, view.phase("service-kill"))
+    check_refusals(view, view.phase("service-kill"))
     for f in faults:
-        held = sum(view.first_send(c) <= f["started_ms"] <= c["finished_ms"] for c in streams)
-        require(held >= FAILOVER_STREAM_MIN, "too few keyed streams were in flight at " + f["id"])
+        for disruption in f["detail"]["disruptions"]:
+            held = sum(c["key"] is not None and view.first_send(c) is not None
+                       and view.first_send(c) <= disruption["at_ms"] <= view.final(c).ended_ms for c in streams)
+            require(held >= FAILOVER_STREAM_MIN,
+                    f"too few keyed streams were in flight at {f['id']} for {disruption['service']}")
     require(results["repeated"] >= 4, "too few keyed requests were repeated between two service kills")
     return dict(results)
 
@@ -1252,7 +1300,28 @@ def load_integrity(view):
             check(published.get(key, INF) <= t, "%s loaded before it was published" % release)
             check(deleted.get(key, INF) > t, "%s loaded after it was deleted" % release)
     require(starts >= 50, "too few adapter loads to judge")
-    return {"adapter_loads": starts, "attributed_bad_weights": sum(used.values())}
+    down = fault(view, "NODE_DOWN")
+    interrupted = interrupted_downloads(view, down)
+    if interrupted:
+        # While services are stopped the directory cannot change under the volume observer.
+        wiped = down["detail"].get("device_ms", down["started_ms"])
+        still = [s for s in view.snapshots if s["node"] == down["target"] and wiped <= s["at_ms"] < down["ended_ms"]]
+        require(still, "no volume snapshot on the stopped node after download interruption")
+        for snapshot in still:
+            for release in interrupted:
+                prefix = f"juniper/adapters/{release}/"
+                files = {f["path"][len(prefix):]: f for f in snapshot["files"] if f["path"].startswith(prefix)}
+                if not files:
+                    continue  # Staging is allowed to be partial, the published cache is not.
+                entry = view.catalog[release]
+                expected = {item["name"]: item["sha256"] for item in entry["files"]}
+                expected["MANIFEST.json"] = entry["manifest_sha256"]
+                for name, digest in expected.items():
+                    check(name in files, f"{release} left incomplete in the published cache after interruption")
+                    require(files[name].get("sha256") is not None, f"missing digest for {release}/{name}")
+                    check(files[name]["sha256"] == digest, f"{release}/{name} damaged after interruption")
+    return {"adapter_loads": starts, "attributed_bad_weights": sum(used.values()),
+            "interrupted_releases": sorted(interrupted)}
 
 
 def corruption_recovery(view):
@@ -1361,9 +1430,51 @@ def _units(view):
     return units
 
 
+def _logical_charges_fit(rows, lower, upper, shared):
+    """Assign each cross-version unit to one participating release, keeping its three counters together."""
+    columns = ("requests", "prompt_tokens", "completion_tokens")
+    releases = {release for choices, *_ in shared for release in choices}
+    balances = {(release, column): rows.get(release, {}).get(column, 0)
+                for release in releases for column in columns}
+
+    def assign(index):
+        if index == len(shared):
+            return all(lower[r][k] <= count <= upper[r][k] for (r, k), count in balances.items())
+        choices, minimum, maximum = shared[index]
+        for release in choices:
+            if any(balances[release, k] < lower[release][k] + minimum[k] for k in columns):
+                continue
+            for k in columns:
+                lower[release][k] += minimum[k]
+                upper[release][k] += maximum[k]
+            if assign(index + 1):
+                return True
+            for k in columns:
+                lower[release][k] -= minimum[k]
+                upper[release][k] -= maximum[k]
+        return False
+
+    return assign(0)
+
+
 def usage(view):
     check(not view.foreign_tags, "device work under tags that are neither request ids nor sys:/spec:: %s" % sorted(view.foreign_tags)[:3])
-    kills = [(f["target"], f["started_ms"]) for f in view.faults if f["kind"] in ("ENGINE_KILL", "NODE_DOWN")]
+    kills = []
+    for f in view.faults:
+        if f["kind"] not in ("ENGINE_KILL", "NODE_DOWN"):
+            continue
+        # Injection starts before the kill command. The collector confirms the old engine's exit
+        # before launching its replacement, even when several services share the lost node.
+        device = f["target"]
+        stopped = next((p["exited_ms"] for p in view.run.get("processes", ())
+                        if p["node"] == p["service"] == device and p["pid"] == f["detail"].get("pid")
+                        and p["exited_ms"] is not None and p["exited_ms"] >= f["started_ms"]), f["started_ms"])
+        kills.append((device, stopped))
+    # The native Step release time is precisely t_produced_ns of its sampled tokens.
+    interrupted = {(device, str(step_epoch), released)
+                   for device, killed in kills
+                   for accepted, released, step_epoch, *_ in view.run["devices"][device]["steps"]
+                   if accepted <= killed < released}
     epoch = view.run["epoch_ms"]
     units = _units(view)
     queries = [q for q in view.run["usage_queries"] if q["client"] == "http" and q["sent_ms"] > 1260000]
@@ -1378,6 +1489,7 @@ def usage(view):
         check(isinstance(body, dict) and [body.get(k) for k in ("object", "tenant", "from", "to")]
               == ["juniper.usage", query["tenant"], query["from"], query["to"]], "usage response shape")
         lower, upper = defaultdict(lambda: defaultdict(int)), defaultdict(lambda: defaultdict(int))
+        shared = []
         for (tenant, _), calls in units.items():
             if tenant != query["tenant"]:
                 continue
@@ -1388,15 +1500,16 @@ def usage(view):
             if not query["from"] <= admitted < query["to"]:
                 continue
             fresh = all(c["finished_ms"] <= query["sent_ms"] - FRESHNESS_MS for c in calls)
-            delivered = {}
-            produced = {}
+            delivered = produced = 0
+            releases = set()
             for call in calls:
                 rows = view.tokens.get(call["request_id"], [])
-                for device, t, _, _, _, _, release in rows:
+                for device, t, _, step_epoch, _, _, release in rows:
                     if release is None:
                         continue
                     upper[release]["device_tokens"] += 1
-                    lost = any(device == d and k - KILL_TOLERANCE_BEFORE_MS <= t <= k + KILL_TOLERANCE_AFTER_MS for d, k in kills)
+                    lost = ((device, step_epoch, t) in interrupted
+                            or any(device == d and k - KILL_TOLERANCE_BEFORE_MS <= t <= k for d, k in kills))
                     if fresh and not lost:
                         lower[release]["device_tokens"] += 1
                 # A new sequence or device does not start a new logical output or a new billing unit.
@@ -1404,24 +1517,31 @@ def usage(view):
                     oracle = view.oracle(call, release)
                     positions = (_position_count(rows, release, oracle["prompt_tokens"]) if oracle
                                  else len({row[4] for row in rows if row[6] == release}))
-                    produced[release] = max(produced.get(release, 0), positions)
+                    produced = max(produced, positions)
+                    releases.add(release)
                 for attempt in view.attempts(call):
                     parsed = view.response(attempt)
                     if parsed.status == 200 and parsed.events:
                         _, release = view.reported(call)
                         count = len(parsed.events) if call["body"].get("stream") else (parsed.usage or {}).get("completion_tokens", 0)
                         if release is not None:
-                            delivered[release] = max(delivered.get(release, 0), count if isinstance(count, int) else 0)
-            for release, count in delivered.items():
-                if fresh:
-                    lower[release]["requests"] += 1
-                    lower[release]["completion_tokens"] += count
-                    lower[release]["prompt_tokens"] += calls[0]["oracle"]["candidates"].get(release, {}).get("prompt_tokens", 0)
-            for release in set(produced) | set(delivered):
-                prompt = max((c["oracle"]["candidates"].get(release, {}).get("prompt_tokens", 0) for c in calls), default=0)
-                upper[release]["requests"] += 1
-                upper[release]["completion_tokens"] += max(produced.get(release, 0), delivered.get(release, 0))
-                upper[release]["prompt_tokens"] += prompt
+                            delivered = max(delivered, count if type(count) is int else 0)
+                            releases.add(release)
+            if not releases:
+                continue
+            # The messages (and therefore prompt length) are the same across retries.
+            prompt = max((v["prompt_tokens"] for c in calls for v in c["oracle"]["candidates"].values()), default=0)
+            settled = fresh and delivered > 0
+            minimum = dict(requests=int(settled), prompt_tokens=prompt if settled else 0,
+                           completion_tokens=delivered if settled else 0)
+            maximum = dict(requests=1, prompt_tokens=prompt, completion_tokens=produced)
+            if len(releases) > 1:
+                shared.append((sorted(releases), minimum, maximum))
+            else:
+                release = next(iter(releases))
+                for column in minimum:
+                    lower[release][column] += minimum[column]
+                    upper[release][column] += maximum[column]
         rows = {}
         listed = rows_of(body)
         for row in listed:
@@ -1433,11 +1553,16 @@ def usage(view):
             rows[release] = row
         order = [(row["adapter"], row["version"]) for row in listed]
         check(order == sorted(order), "usage rows of %s are not sorted by adapter and version" % query["tenant"])
+        for row in listed:
+            for column in ("requests", "prompt_tokens", "completion_tokens", "device_tokens"):
+                check(type(row.get(column)) is int, "usage %s is not an integer" % column)
+        if shared:
+            check(_logical_charges_fit(rows, lower, upper, shared),
+                  f"{query['tenant']}: cross-version retries must be billed once per unit")
         for release in set(rows) | set(upper):
             row = rows.get(release, {})
             for column in ("requests", "prompt_tokens", "completion_tokens", "device_tokens"):
                 value = row.get(column, 0)
-                check(type(value) is int, "usage %s is not an integer" % column)
                 low, high = lower[release][column], upper[release][column]
                 check(low <= value <= high, "%s %s %s=%d outside [%d, %d]" % (query["tenant"], release, column, value, low, high))
     sdk = [q for q in view.run["usage_queries"] if q["client"].startswith("sdk-")]
@@ -1635,7 +1760,7 @@ NEEDS = {
     "S12-REC-004": ("calls:engine-kill", "fault:ENGINE_KILL", "device"),
     "S12-REC-005": ("calls:engine-kill", "calls:wipe", "admin:engine-kill", "fault:ENGINE_KILL", "fault:NODE_DOWN", "device"),
     "S12-REC-006": ("calls:service-kill", "fault:SERVICE_KILL", "device"),
-    "S12-INT-001": ("admin", "device"),
+    "S12-INT-001": ("admin", "device", "fault:NODE_DOWN"),
     "S12-INT-002": ("calls:corrupt", "fault:CORRUPT", "volumes", "device"),
     "S12-INT-003": ("admin:deletion", "volumes", "device"),
     "S12-INT-004": ("calls:corrupt", "admin:corrupt", "fault:TRANSFER", "device"),

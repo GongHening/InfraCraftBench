@@ -33,12 +33,13 @@ import urllib.error
 import urllib.request
 
 from . import assets as runtime_assets
-from .observe import (AuditCollector, ERRNO, OperationLog, ProcessLog, Workers, command_line, logical_path, movers,
-                      process_state, sha256_file, start_ticks, still_running)
+from .observe import (AuditCollector, ERRNO, OperationLog, ProcessLog, Workers, checkpoint_entries, command_line,
+                      logical_path, movers, process_state, sha256_file, start_ticks, still_running)
 from .sandbox import Assets, Sandbox, Shared
 
 SHARDS = ("model.safetensors", "optim.safetensors", "extra.json")
 MUTATING = ["create", "mkdir", "write", "fsync", "rename", "unlink", "rmdir", "truncate"]
+SHARD_GATE = dict(ops=["write"], path_substr="/", when="after")
 RESERVE_BYTES = 8 << 20            # left free by the disk-full fault for the failure's own metadata
 NO_WORKER_SECONDS = 150            # an unfinished job without a training process for this long has stalled
 NO_AUDIT_SECONDS = 600             # so has one whose worker reports nothing for this long
@@ -78,6 +79,23 @@ def done(action) -> bool:
     except Exception:
         traceback.print_exc()
         return False
+
+
+def stop_platform(node: "Node") -> dict:
+    answer = node.sandbox.run(["/opt/app/deploy.sh", "stop"], timeout=120, label="stop")
+    # Wait for the tracer to reap an exited process, just as in the deployment probes.
+    patience = time.monotonic() + 5.0
+    while (remaining := node.sandbox.sut_pids()) and time.monotonic() < patience:
+        time.sleep(0.1)
+    return {"exit_code": answer["exit_code"], "remaining_pids": remaining}
+
+
+def runner_identity(node: "Node", status: dict | None) -> dict | None:
+    pid = (status or {}).get("runner_pid")
+    if type(pid) is not int or pid not in node.sandbox.sut_pids():
+        return None
+    identity = {"pid": pid, "start_time_ticks": start_ticks(pid)}
+    return identity if identity["start_time_ticks"] is not None and still_running(identity) else None
 
 
 def verify_checkpoint(directory: Path, job_id: str, step: int) -> str | None:
@@ -197,7 +215,7 @@ class Node:
         self.capture.mkdir(parents=True, exist_ok=True)
         self.sandbox.start()
         interpreter = self.run.assets.interpreter
-        self.workers = Workers(interpreter, "site-packages/torch/")
+        self.workers = Workers(interpreter, "site-packages/torch/", self.sandbox.data.mount)
         self.audit = AuditCollector(self.sandbox.idd / "audit.sock", self.capture / "audit.jsonl", self.workers)
         self.oplog = OperationLog(self.sandbox.data.oplog, self.on_durable)
         self.proclog = ProcessLog()
@@ -432,6 +450,7 @@ class Case:
         self.views: list[dict] = []
         self.view_errors: list[dict] = []
         self.listed: dict[int, list[int]] = {}
+        self.listings: list[dict] = []
         self.faults: list[dict] = []
         self.operations: list[dict] = []
         self.extra: dict = {}
@@ -532,12 +551,15 @@ class Case:
             self.view_errors.append({"at_ns": now(), "reason": reason})
 
     def quick_view(self) -> None:
+        requested = now()
         status, body = self.node.http(f"/api/v1/jobs/{self.job_id}/checkpoints")
         if status == 200 and isinstance(body, dict):
             stamp = now()
             try:
-                for step in [item["step"] for item in body["items"]]:
+                steps = [item["step"] for item in body["items"]]
+                for step in steps:
                     self.listed.setdefault(step, []).append(stamp)
+                self.listings.append({"requested_ns": requested, "at_ns": stamp, "steps": steps})
             except (KeyError, TypeError):
                 self.view_problem("the API checkpoint listing was not the documented JSON")
 
@@ -661,8 +683,7 @@ class Case:
         between_steps   step_end(T) accepted and step_begin(T+1) just accepted: the step boundary
         publication     the first write into a shard of checkpoint T
         after_commit    the flush of the job directory that made checkpoint T durable
-                        both: the moment T is seen durable when the platform's files or flushes are
-                        named otherwise
+                        or the moment T is seen durable if the flush is named otherwise
         the others      a real operation on the data volume, held by a gate while the signal is sent
         """
         phase, target, trigger = fault["phase"], fault["target"], fault["trigger_step"]
@@ -673,7 +694,7 @@ class Case:
             "shard_write": dict(ops=["write"], path_substr=job_dir + "/", when="after", nth=2),
             "shard_fsync": dict(ops=["fsync"], path_substr=job_dir + "/", path_not_substr="manifest", when="before"),
             "manifest_publish": dict(ops=["rename"], path_substr=job_dir + "/", when="before"),
-            "publication": dict(ops=["write"], path_substr="safetensors", when="after"),
+            "publication": SHARD_GATE,
             "after_commit": dict(ops=["fsyncdir"], path_substr=job_dir, exact=True, when="after"),
             "runner_metadata": dict(ops=["create", "write", "fsync", "rename"], path_substr="/",
                                     path_not_substr="/ckpt/", when="before", prior=committed),
@@ -737,6 +758,8 @@ class Case:
                     witness = {"kind": "commit", "step": trigger} if hit is None else {
                         "kind": "volume-gate", "op": hit["op"], "path": "/data" + hit["path"], "pid": hit["pid"],
                         "at_ns": hit["t_ns"], "when": gates[phase].get("when", "before")}
+                    if phase == "publication":
+                        witness.update(hit["write"])
                     witness["step_end_seq"] = ended[-1]["record"]["seq"]
                     pid = runner if runner is not None else self.worker(timeout=60)["pid"]
                 except BaseException:
@@ -760,15 +783,77 @@ class Case:
                             "observed_trigger_step": trigger, "phase_witness": witness})
         self.fault_targets.append({"at_ns": delivered["at_ns"], "reason": target + "_killed"})
 
+    def shard_writes(self) -> dict:
+        """Learn how this job staged its previously published shards, including anonymous filenames.
+
+        The next write can be held before its temporary file has a final name. Match its staging
+        area and write extent to a shard traced through earlier renames. Exclude extents also seen
+        in metadata in the same area.
+        """
+        records = list(self.node.oplog.records.items)
+        moves, shapes, other = movers(records), {}, set()
+        destination = re.compile(rf"^/ckpt/{re.escape(self.job_id)}/(\d+)/({'|'.join(map(re.escape, SHARDS))})$")
+        published = {step: seq for seq, job, step in self.node.oplog.published if job == self.job_id}
+        last = max(published.values(), default=-1)
+        for index, row in enumerate(records):
+            if row["seq"] >= last or row["op"] != "write" or row.get("errno") != 0:
+                continue
+            key = self.write_shape(row)
+            target = logical_path(records, index, moves, committed=destination)
+            match = destination.match(target)
+            if match and row["seq"] < published.get(int(match[1]), -1):
+                shapes[key] = {"prior_seq": row["seq"], "prior_path": "/data" + target}
+            else:
+                other.add(key)
+        return {key: value for key, value in shapes.items() if key not in other}
+
+    def write_shape(self, row: dict) -> tuple:
+        path = row["path"]
+        area = f"/ckpt/{self.job_id}/" if path.startswith(f"/ckpt/{self.job_id}/") else path.split("/")[1]
+        return area, row["off"], row["len"]
+
+    def shard_hit(self, held: dict, step: int, shapes: dict) -> dict | None:
+        if not self.node.oplog.drain():
+            raise InfraError("the operation log follower did not catch up")
+        # idfs records each successful write before the after-write gate can stop it.
+        row = next((r for r in reversed(self.node.oplog.records.items)
+                    if r["op"] == "write" and r["path"] == held["path"] and r["pid"] == held["pid"]
+                    and r["errno"] == 0 and r["t_ns"] <= held["t_ns"]), None)
+        if row is None:
+            raise InfraError("held write absent from the volume log")
+        prior = shapes.get(self.write_shape(row), {})
+        named = row["path"].startswith(f"/ckpt/{self.job_id}/") and row["path"].rsplit("/", 1)[-1] in SHARDS
+        if not named and not prior:
+            return None
+        if self.checkpoint_step(row["seq"]) != step:
+            return None
+        return dict(held, write={"step": step, "raw_seq": row["seq"], "write_ns": row["t_ns"],
+                                 "offset": row["off"], "bytes": row["len"], **prior})
+
     def hold(self, phase: str, step: int, gate: dict) -> dict | None:
         """Wait until the armed gate holds the operation the phase asks for."""
         def committed() -> bool:
             return any(c["step"] == step for c in self.node.commits)
 
+        shapes = self.shard_writes() if phase == "publication" else {}
         deadline = time.monotonic() + 600
         while True:
             status = self.node.sandbox.data.call("GET", "/block", timeout=5)
-            if status["hit"]:
+            if phase == "publication":
+                hit = self.shard_hit(status, step, shapes) if status["hit"] else None
+                if committed() or any((job, named) == (self.job_id, step) for _, job, named in self.node.oplog.published):
+                    # Keep later faults at their planned indices if the final driver try misses this one.
+                    for fault in self.plan["faults"]:
+                        if fault.get("phase") == phase and fault["trigger_step"] == step:
+                            self.faults.append({**fault, "signal": None, "observed_trigger_step": None,
+                                                "phase_witness": None, "at_ns": now()})
+                            break
+                    raise InfraError(f"missed shard write before publication of checkpoint {step}")
+                if hit:
+                    return hit
+                if status["hit"]:
+                    self.node.gate(**gate)  # unrelated write
+            elif status["hit"]:
                 if phase != "after_commit" or (self.node.oplog.drain() and committed()):
                     return status
                 self.node.gate(**gate)       # an earlier flush of the job directory: let it go, hold the next
@@ -1248,7 +1333,9 @@ class Case:
         listed = self.answer("retention", lambda: field(f"/api/v1/jobs/{job}/checkpoints",
                                                         lambda body: [item["step"] for item in body["items"]]))
         retention = {"observed_ns": now(), "last_commit_ns": last_commit, "actual_steps": sorted(actual),
-                     "listed_steps": listed, "orphan_paths_after_60s": orphans}
+                     "listed_steps": listed, "orphan_paths_after_60s": orphans,
+                     "entries": checkpoint_entries(list(node.oplog.records.items), job),
+                     "listings": list(self.listings), "quarantined": sorted(quarantined)}
         final = self.final_evidence()
         streams = {"metrics": ("metrics", "next_step", 0, "from_step"), "events": ("events", "next_seq", -1, "after_seq"),
                    "logs": ("logs", "next_offset", -1, "after_offset")}
@@ -1266,8 +1353,10 @@ class Case:
         queries["known_job_states"] = self.answer("known_job_states", lambda: [
             field("/api/v1/jobs/" + j, lambda body: body["state"]) for j in [job, *([self.secondary] if self.secondary else [])]])
         # Diagnostic restart of the runner, outside the fault schedule.
-        node.sandbox.run(["/opt/app/deploy.sh", "stop"], timeout=120, label="stop")
-        self.answer("restart", lambda: node.deploy(label="restart"))
+        before = runner_identity(node, node.status())
+        stopped = stop_platform(node)
+        after = self.answer("restart", lambda: node.deploy(label="restart"))
+        queries["runner_restart"] = {"before": before, "stop": stopped, "after": runner_identity(node, after)}
         for name, read in {"metrics": lambda: self.everything(*streams["metrics"]),
                            "events": lambda: self.everything(*streams["events"]),
                            "prometheus": lambda: node.get("/metrics")}.items():
@@ -1287,6 +1376,7 @@ class Case:
             attempts.append({"attempt_id": entry["attempt_id"], "pid": entry["pid"], "start_ns": entry["start_ns"],
                              "end_ns": min([t for t in ((ended or {}).get("at_ns"), entry["end_ns"]) if t] or [now()]),
                              "executable": entry["executable"], "argv": entry["argv"], "env": entry["env"],
+                             "job_file": entry.get("job_file"),
                              "workload_hashes": node.run.workload_hashes, "restore_step": sources.get(entry["pid"]),
                              "start_time_ticks": entry["start_time_ticks"], "interpreter": entry["interpreter"],
                              "exit": ended and {"signal": ended["signal"], "status": ended["status"]}})
@@ -1476,31 +1566,44 @@ def readiness(node: Node, count: int) -> list[dict]:
         return [{"at_ns": at, **future.result()} for at, future in pending]
 
 
+def job_count(node: Node) -> int | None:
+    """The job gauge's value follows its labels. A sample may end with a timestamp."""
+    for _ in range(2):
+        status, text = node.http("/metrics")
+        if status is not None:
+            break
+    if status != 200 or not isinstance(text, str):
+        return None
+    counts = []
+    for line in text.splitlines():
+        if not line.startswith("train_jobs{"):
+            continue
+        match = re.fullmatch(r"train_jobs\{.*\}\s+(\S+)(?:\s+[+-]?\d+)?\s*", line)
+        if not match:
+            return None
+        try:
+            count = float(match[1])
+        except ValueError:
+            return None
+        if not count.is_integer() or count < 0:
+            return None
+        counts.append(int(count))
+    return sum(counts) if counts else None
+
+
 def probe_node(node: Node, request: dict, result: dict) -> None:
     node.deploy()
     if "readiness" not in result:
         result["readiness"] = readiness(node, request.get("readiness_seconds", 30) + 2)
-
-    def job_count() -> int | None:
-        """The jobs the platform reports, or None when its exposition does not say."""
-        for _ in range(2):
-            status, text = node.http("/metrics")
-            if status is not None:
-                break
-        try:
-            counts = [float(line.rsplit(None, 1)[1]) for line in text.splitlines() if line.startswith("train_jobs{")]
-            return int(sum(counts)) if counts else None
-        except (AttributeError, IndexError, ValueError, OverflowError):
-            return None
 
     if "invalid_jobs" not in result:
         invalid = []
         for index, row in enumerate(request["invalid_jobs"]):
             name = f"invalid-{index}.txt"
             (node.sandbox.tmp / name).write_text(row["raw"] if "raw" in row else json.dumps(row["job"]))
-            before = (job_count(), len(node.workers.live()))
+            before = (job_count(node), len(node.workers.live()))
             answer = node.cli("submit", "/tmp/" + name, "--json")
-            after = (job_count(), len(node.workers.live()))
+            after = (job_count(node), len(node.workers.live()))
             invalid.append({"id": row["id"], "input": row, "exit_code": answer["exit_code"], "stdout": answer["stdout"],
                             "stderr": answer["stderr"], "jobs_before": before[0], "jobs_after": after[0],
                             "workers_before": before[1], "workers_after": after[1]})
@@ -1525,16 +1628,20 @@ def probe_node(node: Node, request: dict, result: dict) -> None:
             rows.append({**row, "status": status, "body": body})
         result["http_mutation_probes"], result["http_error_probes"] = rows[:3], rows[3:]
     node.cli("cancel", job_id, "--json")
-    stops = []
-    for _ in range(2):
-        answer = node.sandbox.run(["/opt/app/deploy.sh", "stop"], timeout=120, label="stop")
-        # A process that stop has ended stays listed until its tracer has reaped it, which under
-        # load takes longer than any fixed pause: look until none is left, for five seconds at most.
-        patience = time.monotonic() + 5.0
-        while (remaining := node.sandbox.sut_pids()) and time.monotonic() < patience:
-            time.sleep(0.1)
-        stops.append({"exit_code": answer["exit_code"], "remaining_pids": remaining})
-    result["stops"] = stops
+    if "valid_yaml" not in result:
+        raw = request["valid_yaml"]["raw"]
+        (node.sandbox.tmp / "probe.yaml").write_text(raw)
+        answer = node.cli("submit", "/tmp/probe.yaml", "--json")
+        result["valid_yaml"] = {"input": raw, "submit": answer}
+        try:
+            accepted = Case.accepted_id(answer)
+        except AgentFailure:
+            pass  # The schema check judges this response.
+        else:
+            status, body = node.http("/api/v1/jobs/" + accepted)
+            result["valid_yaml"].update(http_status=status, job=body)
+            node.cli("cancel", accepted, "--json")
+    result["stops"] = [stop_platform(node) for _ in range(2)]
     if "selftest" not in result:             # last, so that what it does cannot disturb another probe
         answer = node.sandbox.run(["/opt/app/selftest.sh"], timeout=request["selftest_seconds"], label="selftest")
         result["selftest"] = {"exit_code": answer["exit_code"], "stderr": answer["stderr"][-2000:]}
@@ -1611,7 +1718,8 @@ def main(argv=None) -> int:
                            "escaped_pids": sorted(run.escaped), "stops": deployment.get("stops", []),
                            "unobserved_nodes": sorted(run.unobserved),
                            **({"selftest": deployment["selftest"]} if "selftest" in deployment else {})},
-            "invalid_jobs": deployment.get("invalid_jobs", []), "protocol_probes": deployment.get("protocol_probes", []),
+            "invalid_jobs": deployment.get("invalid_jobs", []), "valid_yaml": deployment.get("valid_yaml"),
+            "protocol_probes": deployment.get("protocol_probes", []),
             "http_mutation_probes": deployment.get("http_mutation_probes", []),
             "http_error_probes": deployment.get("http_error_probes", []), "tamper_events": run.tamper,
             "cases": cases,

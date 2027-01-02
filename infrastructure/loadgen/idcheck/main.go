@@ -33,14 +33,21 @@ import (
 const reclaimNs = int64(60 * time.Second)
 
 type event struct {
-	Index   int64          `json:"index"`
-	Time    int64          `json:"time"`
-	Process int64          `json:"process"`
-	Type    string         `json:"type"`
-	F       string         `json:"f"`
-	Key     string         `json:"key"`
-	Value   map[string]any `json:"value"`
-	Error   string         `json:"error"`
+	Index   int64  `json:"index"`
+	Time    int64  `json:"time"`
+	Process int64  `json:"process"`
+	Type    string `json:"type"`
+	F       string `json:"f"`
+	Key     string `json:"key"`
+	// Full-value fingerprints and versions use all 64 bits. Decoding a
+	// generic JSON object through float64 would round distinct values together.
+	Value struct {
+		V        uint64  `json:"v"`
+		Version  uint64  `json:"version"`
+		Expected *uint64 `json:"expected"`
+		Status   string  `json:"status"`
+	} `json:"value"`
+	Error string `json:"error"`
 }
 
 type input struct {
@@ -70,7 +77,8 @@ type state struct {
 	Ver          uint64
 	Val          uint64
 	NonLiveSince int64
-	Next         int // interchangeable indeterminate puts linearized so far (input.Rank)
+	At           int64 // earliest possible time of this prefix of the linearization
+	Next         int   // interchangeable indeterminate puts linearized so far (input.Rank)
 }
 
 func main() {
@@ -168,17 +176,6 @@ func fail(err error) {
 
 type loadStats struct{ keys, info, fail int }
 
-func num(v any) uint64 {
-	switch x := v.(type) {
-	case float64:
-		return uint64(x)
-	case json.Number:
-		n, _ := x.Int64()
-		return uint64(n)
-	}
-	return 0
-}
-
 func load(path string) ([]porcupine.Operation, loadStats, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -210,12 +207,9 @@ func load(path string) ([]porcupine.Operation, loadStats, error) {
 		}
 		switch e.Type {
 		case "invoke":
-			in := input{Op: e.F, Key: e.Key, Call: e.Time}
-			if e.Value != nil {
-				in.Val = num(e.Value["v"])
-				if x, ok := e.Value["expected"]; ok {
-					in.Cond, in.Exp = true, num(x)
-				}
+			in := input{Op: e.F, Key: e.Key, Call: e.Time, Val: e.Value.V}
+			if e.Value.Expected != nil {
+				in.Cond, in.Exp = true, *e.Value.Expected
 			}
 			cid, ok := clients[e.Process]
 			if !ok {
@@ -237,12 +231,10 @@ func load(path string) ([]porcupine.Operation, loadStats, error) {
 			case "info":
 				st.info++
 				ops = append(ops, porcupine.Operation{ClientId: p.cid, Input: p.in, Call: p.in.Call,
-					Output: output{Status: "UNKNOWN", Ret: math.MaxInt64 / 2}, Return: -1})
+					Output: output{Status: "UNKNOWN"}, Return: -1})
 				continue
 			}
-			o := output{Status: fmt.Sprint(e.Value["status"]), Ret: e.Time}
-			o.Ver = num(e.Value["version"])
-			o.Val = num(e.Value["v"])
+			o := output{Status: e.Value.Status, Ret: e.Time, Ver: e.Value.Version, Val: e.Value.V}
 			ops = append(ops, porcupine.Operation{ClientId: p.cid, Input: p.in, Call: p.in.Call, Output: o, Return: e.Time})
 		}
 	}
@@ -252,12 +244,13 @@ func load(path string) ([]porcupine.Operation, loadStats, error) {
 	for _, p := range pending { // invoked but never completed: unknown outcome
 		st.info++
 		ops = append(ops, porcupine.Operation{ClientId: p.cid, Input: p.in, Call: p.in.Call,
-			Output: output{Status: "UNKNOWN", Ret: math.MaxInt64 / 2}, Return: -1})
+			Output: output{Status: "UNKNOWN"}, Return: -1})
 	}
 	// Unknown operations stay open until after the last event.
 	for i := range ops {
 		if ops[i].Return == -1 {
 			ops[i].Return = maxTime + 1
+			ops[i].Output = output{Status: "UNKNOWN", Ret: ops[i].Return}
 		}
 	}
 	st.keys = len(keys)
@@ -291,7 +284,7 @@ func kvModel() porcupine.NondeterministicModel {
 		Hash: func(s interface{}) uint64 {
 			x := s.(state)
 			h := fnv.New64a()
-			fmt.Fprintf(h, "%v|%d|%d|%d|%d", x.Live, x.Ver, x.Val, x.NonLiveSince, x.Next)
+			fmt.Fprintf(h, "%v|%d|%d|%d|%d|%d", x.Live, x.Ver, x.Val, x.NonLiveSince, x.At, x.Next)
 			return h.Sum64()
 		},
 		DescribeOperation: func(i, o interface{}) string {
@@ -322,6 +315,13 @@ func kvModel() porcupine.NondeterministicModel {
 }
 
 func step(st state, in input, out output) []interface{} {
+	// Reclaiming a tombstone can force a write to take effect later than
+	// its invocation. Every operation placed after it (including a GET that
+	// first sees an unacknowledged write) must still fit before its reply.
+	st.At = max(st.At, in.Call)
+	if st.At > out.Ret {
+		return nil
+	}
 	match := uint64(0)
 	if st.Live {
 		match = st.Ver
@@ -350,9 +350,10 @@ func step(st state, in input, out output) []interface{} {
 			}
 			return nil
 		}
-		cands := []uint64{st.Ver + 1}
+		cands := []state{{Live: true, Ver: st.Ver + 1, Val: in.Val, At: st.At, Next: st.Next}}
 		if !st.Live && st.Ver > 0 && out.Ret-st.NonLiveSince >= reclaimNs {
-			cands = append(cands, 1)
+			cands = append(cands, state{Live: true, Ver: 1, Val: in.Val, Next: st.Next,
+				At: max(st.At, st.NonLiveSince+reclaimNs)})
 		}
 		if unknown {
 			// interchangeable puts take effect in a fixed order (unknown.go)
@@ -365,9 +366,10 @@ func step(st state, in input, out output) []interface{} {
 			if !in.Applied {
 				res = append(res, st)
 			}
-			for _, v := range cands {
-				if inOrder && (in.Pin == 0 || in.Pin == v) && !in.Taken.has(v) {
-					res = append(res, state{Live: true, Ver: v, Val: in.Val, Next: next})
+			for _, cand := range cands {
+				if inOrder && (in.Pin == 0 || in.Pin == cand.Ver) && !in.Taken.has(cand.Ver) {
+					cand.Next = next
+					res = append(res, cand)
 				}
 			}
 			return res
@@ -375,9 +377,9 @@ func step(st state, in input, out output) []interface{} {
 		if out.Status != "OK" {
 			return nil
 		}
-		for _, v := range cands {
-			if out.Ver == v {
-				return []interface{}{state{Live: true, Ver: v, Val: in.Val, Next: st.Next}}
+		for _, cand := range cands {
+			if out.Ver == cand.Ver {
+				return []interface{}{cand}
 			}
 		}
 		return nil
@@ -394,7 +396,7 @@ func step(st state, in input, out output) []interface{} {
 			}
 			return nil
 		}
-		next := state{Live: false, Ver: st.Ver + 1, NonLiveSince: in.Call, Next: st.Next}
+		next := state{Live: false, Ver: st.Ver + 1, NonLiveSince: st.At, At: st.At, Next: st.Next}
 		if unknown {
 			if in.Applied {
 				return []interface{}{next}

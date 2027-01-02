@@ -17,6 +17,9 @@ def b64(value):
     require(base64.b64encode(result).decode()==value,'noncanonical base64')
     return result
 
+INDEFINITE = {"UNAVAILABLE", "TIMEOUT", "INTERNAL"}
+
+
 def check_history(history, initial=None, budget=2_000_000):
     if not history:raise Incomplete('empty operation history')
     initial=initial or {}; by_key={}; ids=set(); tokens={}
@@ -45,7 +48,13 @@ def check_history(history, initial=None, budget=2_000_000):
         for op in ops:
             mask=0
             for j,other in enumerate(ops):
-                if other['end_ns']<op['start_ns']:mask|=1<<j
+                # An indefinite write may commit after the reply or disconnect.
+                # Keep the invocation bound. A later definite session retry
+                # still fixes the result and forbids a second application.
+                if other['op'] != 'GET' and other['status'] in INDEFINITE:
+                    continue
+                if other['end_ns'] < op['start_ns']:
+                    mask |= 1 << j
             predecessors.append(mask)
         visits=0;all_done=(1<<len(ops))-1
         def result_for(o,v,val):
@@ -68,7 +77,7 @@ def check_history(history, initial=None, budget=2_000_000):
                 saved=cache.get(token) if token else None
                 ideal=saved if saved is not None else result_for(o,v,val)[:3]
                 nextv,nextval=(v,val) if saved is not None else result_for(o,v,val)[3:]
-                if observed in ('UNAVAILABLE','TIMEOUT','INTERNAL'):
+                if observed in INDEFINITE:
                     if visit(done|bit,v,val,stored):return True
                     if o['op']=='GET':continue
                     new=dict(cache)

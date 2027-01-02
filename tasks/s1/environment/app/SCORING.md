@@ -45,6 +45,11 @@ The three load plans use a scheduled 200 operations/s and measure the following.
   For each measure use the worse of the two observations. Recovery is the
   first successful GET completion on an affected shard for a request scheduled
   after converged isolation and the in-flight drain interval.
+* Normalized device read amplification divides device reads per scheduled GET
+  during the incident by the baseline rate per scheduled GET. The virtual disk
+  counts table reads inside RocksDB lookups of scheduled GET keys. A write
+  that looks up the same key can contribute to that count. The per-window
+  counts and reads per successful GET are diagnostic.
 * GET latency includes all scheduled requests including failures, measured from
   scheduled time through completion. The load client waits at most 1.5 s for each
   response and then records TIMEOUT. Goodput divides successes by window length

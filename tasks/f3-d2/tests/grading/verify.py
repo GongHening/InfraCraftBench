@@ -10,7 +10,7 @@ import math
 import re
 import struct
 from artifacts import beneath, final_quality, model_digest, sha256, state_digests, verify_manifest
-from plan import cases, http_error_probes, invalid_jobs, protocol_probes
+from plan import cases, http_error_probes, invalid_jobs, protocol_probes, yaml_probe
 
 
 class Failure(Exception):
@@ -173,6 +173,23 @@ def _delivered(e, case, index):
             and owe(e, fault["observed_trigger_step"] == plan["trigger_step"] and bool(fault["phase_witness"]),
                     what + " lacks its observed phase")):
         return None
+    if plan["phase"] == "publication":
+        witness, step = fault["phase_witness"], plan["trigger_step"]
+        prefix = f"/data/ckpt/{case['job_id']}/"
+        path = witness.get("path", "")
+        shard_names = ("model.safetensors", "optim.safetensors", "extra.json")
+        named = path.startswith(prefix) and path.rsplit("/", 1)[-1] in shard_names
+        prior = witness.get("prior_path", "")
+        traced = (prior.startswith(prefix) and prior.rsplit("/", 1)[-1] in shard_names
+                  and 0 <= witness["prior_seq"] < witness["raw_seq"])
+        held = (witness.get("kind") == "volume-gate" and witness.get("op") == "write"
+                and witness.get("when") == "after" and witness.get("step") == step
+                and (named or traced) and witness["offset"] >= 0
+                and 0 <= witness["write_ns"] <= witness["at_ns"] <= fault["at_ns"]
+                and witness["bytes"] > 0 and witness["raw_seq"] >= 0)
+        if not owe(e, held and all(c["publish_ns"] > fault["at_ns"] for c in need(case, "commits")
+                                   if c["step"] == step), what + " missed the shard-write window"):
+            return None
     if plan["target"] == "node":
         ended = bool(fault["killed"]) and fault["volume"]["mode"] == "torn"
     else:
@@ -479,6 +496,15 @@ def check_schema(e):
         require(retryable is False and stdout == "", "invalid job response malformed")
         require(observed[0] is not None, "train_jobs is not exposed")
         require(observed[0] == observed[1] and observed[2] == observed[3], "invalid job created state/worker")
+    probe, expected = e.runtime().get("valid_yaml"), yaml_probe()
+    if owe(e, probe and probe.get("input") == expected["raw"], "valid YAML probe absent or changed"):
+        job_id, _ = _submit_response(need(probe, "submit"))
+        require(isinstance(job_id, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,96}", job_id),
+                "YAML submission returned an invalid job ID")
+        require(need(probe, "http_status") == 200, "accepted YAML job cannot be queried")
+        body = need(probe, "job")
+        with submitted("YAML job status"):
+            require(body["job_id"] == job_id and body["name"] == expected["job"]["name"], "YAML job name changed")
     for case in e.all_cases("single"):
         with e.case(case):
             job_id, _ = _submit_response(need(case, "submit"))
@@ -501,6 +527,18 @@ def _submit_response(submit):
         return answer["job_id"], answer["state"]
 
 
+def _runner_restart(case):
+    observation = need(case, "runner_restart")
+    stop = need(observation, "stop")
+    require(need(stop, "exit_code") == 0 and need(stop, "remaining_pids") == [], "diagnostic stop did not complete")
+    identities = []
+    for phase in ("before", "after"):
+        runner = need(observation, phase)
+        require(runner is not None, f"no live runner {phase} diagnostic restart")
+        identities.append((need(runner, "pid"), need(runner, "start_time_ticks")))
+    require(identities[0] != identities[1], "same runner answered across diagnostic restart")
+
+
 def _durable_admission(case, validator):
     # A worker may already be RUNNING at acknowledgement. Check the transition
     # against ordered events and the independent post-restart query in either case.
@@ -515,6 +553,7 @@ def _durable_admission(case, validator):
     require(transitions[:2] == ["submitted", "running"] and transitions.count("submitted") == 1,
             "missing or inconsistent submitted-to-running transition")
     require(events == need(case, "events_after_runner_restart"), "event history not durable")
+    _runner_restart(case)
 
 
 @predicate
@@ -747,6 +786,69 @@ def _check_restore_reads(e, case, fs):
                         and read["open_ns"] <= row["at_ns"] <= read["close_ns"] for row in fs), "retention deleted active restore source")
 
 
+def _check_cleanup_deadlines(e, case, observation):
+    """Check each deadline against the volume timeline and requests sent after the deadline."""
+    entries = need(observation, "entries")
+    listings = need(observation, "listings")
+    observed = need(observation, "observed_ns")
+    commits = sorted((c for c in need(case, "commits") if c["durable_ns"] <= observed),
+                     key=lambda c: c["durable_ns"])
+    keep = case["config"]["checkpoint"]["keep_last"]
+
+    def live(at):
+        return [row for row in entries if row["start_ns"] <= at and (row["end_ns"] is None or at < row["end_ns"])]
+
+    def valid(at):
+        return {c["step"]: c["durable_ns"] for c in commits if c["durable_ns"] <= at
+                and not any(m["step"] == c["step"] and c["durable_ns"] <= m["at_ns"] <= at
+                            for m in case.get("mutations", []))}
+
+    expired = set()
+    for commit in commits:
+        at = commit["durable_ns"]
+        versions = valid(at)
+        for step in sorted(versions)[:-keep]:
+            version = versions[step]
+            if (step, version) in expired:
+                continue
+            expired.add((step, version))
+            deadline = at + 10_000_000_000
+            # Only the time the source was pinned may delay cleanup. Count overlapping reads once.
+            free_from = at
+            for read in sorted(need(case, "restore_reads"), key=lambda r: r["open_ns"]):
+                if read["step"] == step and read["open_ns"] <= deadline:
+                    deadline += max(0, read["close_ns"] - max(free_from, read["open_ns"]))
+                    free_from = max(free_from, read["close_ns"])
+            if deadline > observed:
+                continue
+            original = [row["origin"] for row in live(version) if row["name"] == str(step)]
+            if owe(e, original, f"{case['id']}: no volume entry for checkpoint {step}"):
+                require(not any(row["origin"] in original for row in live(deadline)),
+                        f"keep_last cleanup late for checkpoint {step}")
+            # A request sent before the deadline can legally return an older view.
+            next_version = min((c["publish_ns"] for c in commits if c["step"] == step and c["durable_ns"] > version),
+                               default=NEVER_NS)
+            require(not any(step in row["steps"] for row in listings
+                            if deadline <= row["requested_ns"] and row["at_ns"] < next_version),
+                    f"keep_last listing still includes expired checkpoint {step}")
+
+    for recovery in need(case, "recoveries"):
+        start = recovery["started_ns"]
+        deadline = start + 60_000_000_000
+        if not owe(e, deadline <= observed, case["id"] + ": recovery cleanup checked too early"):
+            continue
+        already_present = {row["origin"] for row in live(start)}
+        # A quarantined directory can move or disappear before the terminal inventory.
+        damaged = {row["origin"] for m in case.get("mutations", []) if m["at_ns"] <= deadline
+                   for row in live(m["at_ns"]) if row["name"] == str(m["step"])}
+        allowed = {str(step) for step in valid(deadline)} | {"final.safetensors"}
+        for row in live(deadline):
+            if row["origin"] in already_present - damaged and row["name"] not in allowed:
+                path = f"/ckpt/{case['job_id']}/{row['name']}"
+                require(path in need(observation, "quarantined"),
+                        f"incomplete checkpoint artifact still present 60s after recovery: {path}")
+
+
 def _check_retention(e, case):
     """What is left of the checkpoints of a finished job: the newest ones and nothing incomplete."""
     terminal = need(case, "retention")
@@ -755,6 +857,7 @@ def _check_retention(e, case):
         latest = sorted({c["step"] for c in need(case, "commits")})[-case["config"]["checkpoint"]["keep_last"]:]
         require(terminal["actual_steps"] == latest and terminal["listed_steps"] == latest, "keep_last not enforced")
     require(terminal["orphan_paths_after_60s"] == [], "incomplete checkpoint artifacts not cleaned")
+    _check_cleanup_deadlines(e, case, terminal)
 
 
 def _check_checkpoint_case(e, case):
@@ -802,9 +905,28 @@ def check_trajectory(e):
     for case in e.all_cases(every=False):
         with e.case(case):
             _check_trajectory_case(e, case, immutable)
-            undisturbed |= finished(case) and not recovered(case)
+            undisturbed |= e.expected[case["id"]]["kind"] == "single" and finished(case) and not recovered(case)
             resumed |= finished(case) and bool(recovered(case))
     owe(e, undisturbed and resumed, "no finished undisturbed job or no finished recovered job")
+
+
+def _check_worker_job(case, attempt):
+    path = f"/data/jobs/{case['job_id']}/job.json"
+    require(need(attempt, "argv") == ["/opt/infracraftbench/torch-venv/bin/python", "/opt/idd/train/train.py",
+                                     "--job", path], "worker command differs from deployment contract")
+    raw = need(attempt, "job_file")
+    require(isinstance(raw, str), "worker job file missing or unreadable")
+
+    def mapping(pairs):
+        values = dict(pairs)
+        require(len(values) == len(pairs), "worker job file repeats a key")
+        return values
+
+    with submitted("worker job file"):
+        value = json.loads(raw, object_pairs_hook=mapping)
+        # JSON booleans, integers and floats compare equal in Python for 0 and 1.
+        require(json.dumps(value, sort_keys=True, allow_nan=False) == json.dumps(case["config"], sort_keys=True),
+                "worker job file differs from accepted configuration")
 
 
 def _check_trajectory_case(e, case, immutable):
@@ -851,7 +973,8 @@ def _check_trajectory_case(e, case, immutable):
         require(set(e.last_steps(case)) == set(range(case["config"]["max_steps"])), "final trajectory incomplete")
     for attempt in case["attempts"]:
         require(attempt["executable"] == "/opt/infracraftbench/torch-venv/bin/python", "wrong worker interpreter")
-        require(attempt["argv"][1] == "/opt/idd/train/train.py" and attempt["env"] == ENV, "worker launch semantics changed")
+        _check_worker_job(case, attempt)
+        require(attempt["env"] == ENV, "worker launch semantics changed")
         require(attempt["workload_hashes"] == {p.split("/")[-1]: h for p, h in immutable.items() if p.startswith("codebase/workload/")}, "loaded workload modules changed")
         attempt_rows = [r for r in rows if r["record"]["attempt_id"] == attempt["attempt_id"]]
         if attempt_rows:
@@ -1053,12 +1176,19 @@ def _check_corruption_case(e, case):
     for fault, r in zip(planned, recoveries):
         source = _latest_valid(case, need(r, "started_ns"))
         first = 0 if source is None else source + 1
+        attempt = need(r, "attempt_id")
         require(need(r, "source_step") == source and need(r, "first_step") == first, "wrong corruption fallback")
         with submitted("job event rows (corruption)"):
+            # A new job may also announce (None, 0). For job-level events without
+            # an attempt ID, use the damaged publication to bound this recovery.
+            published = max(min((row["seq"] for row in events if row["type"] == "checkpoint_committed"
+                                 and row["details"].get("step") == step), default=-1) for step in fault["steps"])
             decided = [row["seq"] for row in events if row["type"] == "recovery"
+                       and (row["attempt_id"] == attempt or row["attempt_id"] is None and row["seq"] > published)
                        and row["details"]["from_step"] == source and row["details"]["next_step"] == first]
             announced = {row["details"].get("step"): row["seq"] for row in reversed(events)
-                         if row["type"] == "checkpoint_corrupt" and row["details"].get("reason") == "CHECKSUM_MISMATCH"}
+                         if row["type"] == "checkpoint_corrupt" and row["details"].get("reason") == "CHECKSUM_MISMATCH"
+                         and row["seq"] > published}
         require(decided, "recovery decision not recorded")
         for step in fault["steps"]:
             require(step in announced, "missing corruption event")
@@ -1102,10 +1232,44 @@ def _disk_case(e, case):
 
 @predicate
 def check_enospc_retry(e):
+    for case in e.all_cases("operations", every=False):
+        with e.case(case):
+            _check_retry_before_cancel(e, case)
     for case in e.all_cases("enospc_retry"):
         with e.case(case):
             for fault, failed in _disk_case(e, case):
                 _check_retry(e, case, fault, failed)
+
+
+def _check_retry_before_cancel(e, case):
+    """The resumed job must stay blocked until cancellation interrupts its retry wait."""
+    for fault in e.expected[case["id"]]["faults"]:
+        step = fault["trigger_step"]
+        failures = [row for row in need(case, "fs_events") if row["op"] == "write_error"
+                    and row.get("errno") == "ENOSPC" and f"/{step}/" in need(row, "logical_path")]
+        cancel = next((row for row in need(case, "operations") if row["op"] == "cancel_blocked"), None)
+        if not failures and cancel is None:
+            continue  # The operations case did not reach the disk-full stage.
+        if not owe(e, failures, case["id"] + ": cancellation lacks the planned failed write"):
+            continue
+        start = need(failures[0], "at_ns")
+        until = need(cancel, "request_ns") if cancel else start + 60_000_000_000
+        require(not any(start <= need(row, "at_ns") <= until and row["value"].get("state") == "FAILED"
+                        for row in need(case, "status_history")), "resumed job gave up instead of waiting to retry")
+        if not owe(e, cancel and start <= until < start + 60_000_000_000,
+                   case["id"] + ": cancellation missed the retry wait"):
+            continue
+        require(not any(c["step"] == step and start <= c["durable_ns"] < until for c in need(case, "commits")),
+                "resumed job committed before the retry wait ended")
+        require(len(failures) == 1, "resumed job retried before the retry wait ended")
+        if e.audit_timed(case):
+            require(not any(row["record"]["event"] == "step_begin" and row["record"]["step"] > step
+                            and start < row["at_ns"] < until for row in e.audit(case)),
+                    "optimizer advanced while checkpoint pending")
+        require(_any_details(case, "checkpoint_failed", step=step, code="NO_SPACE", policy="retry"),
+                "missing/misclassified checkpoint failure event")
+        for item in need(case, "preserved_commits"):
+            require(need(item, "before_sha256") == need(item, "after_sha256"), "failed write altered earlier committed state")
 
 
 def _check_retry(e, case, fault, failed):
@@ -1173,6 +1337,7 @@ def _check_metrics_case(e, case, validator):
         steps = [r["step"] for r in rows]
     require(steps == list(range(case["config"]["max_steps"])), "metrics duplicate/missing/unordered steps")
     require(rows == after, "metrics not durable across runner restart")
+    _runner_restart(case)
     evaluations = {(r["record"]["attempt_id"], r["record"].get("step")): r["record"] for r in e.audit(case) if r["record"]["event"] == "eval_end"}
     for metric, step in zip(rows, steps):
         validates(validator, metric, "invalid Metric object")
@@ -1307,7 +1472,7 @@ def _check_logs(case):
     attempts = need(case, "attempts")
     cut = {}                                       # pid of such an attempt: the log rows shown before
     for fault in need(case, "faults"):
-        if fault["target"] == "node":
+        if fault["target"] == "node" and fault["signal"] is not None:
             for running in [a for a in attempts if need(a, "start_ns") < fault["at_ns"]][-1:]:
                 cut[need(running, "pid")] = need(need(fault, "shown"), "logs")
     for stream in ("stdout", "stderr"):

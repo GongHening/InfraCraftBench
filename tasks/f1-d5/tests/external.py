@@ -1,4 +1,5 @@
 """Portable, bounded D5 collector utilities."""
+from contextlib import contextmanager, ExitStack
 import hashlib
 import http.client
 import json
@@ -72,12 +73,13 @@ class Storage:
 
         def apply(edge):
             source, target = edge
-            self.relay(target, "/rule", {"source": source, "mode": mode,
+            return self.relay(target, "/rule", {"source": source, "mode": mode,
                                          "duration_ms": duration, "delay_ms": delay})
 
         if edges:
             with ThreadPoolExecutor(max_workers=8) as pool:
-                list(pool.map(apply, edges))
+                return list(pool.map(apply, edges))
+        return []
 
     def clock(self, role, offset):
         import os
@@ -86,23 +88,34 @@ class Storage:
         path = Path("/clock-controls") / role / "offset"
         if not path.is_file() or not self.relay_tokens:
             raise Incomplete("application clock offset mount and build witness unavailable")
+        # Inspect the agent's optional clock backend without enabling it.
+        # Applying a second offset would put Go services outside the model.
+        try:
+            report = self.node(role, "/grader/clock")
+        except (OSError, ValueError, http.client.HTTPException) as error:
+            raise Incomplete("node clock report unavailable") from error
+        self.events.append({"role": role, "clock_report": report, "at_ns": time.monotonic_ns()})
+        if report.get("offset_ms") or any(row.get("offset_ns") for row in report.get("services", {}).get("storage", [])):
+            raise Incomplete("another node clock offset is already active")
         temporary = path.with_suffix(".next")
         temporary.write_text(str(offset))
         temporary.replace(path)
         time.sleep(.025)
         trace = []
+        calibration = path.with_suffix(".probe")
+        calibration.write_text(str(offset))
         for _ in range(10):
             before = time.time_ns()
             sample = json.loads(subprocess.check_output(
-                ["/clock-tools/wall-probe"], env={**os.environ, "F1D5_WALL_SOURCE": str(path)}, timeout=2
+                ["/clock-tools/wall-probe"], env={**os.environ, "F1D5_WALL_SOURCE": str(calibration)}, timeout=2
             ))
             after = time.time_ns()
             trace.append({"physical_before_ns": before, "physical_after_ns": after, **sample})
         self.events.append({"role": role, "offset_ns": offset, "samples": trace})
         for row in trace:
-            require(row["physical_before_ns"] <= row["first_wall_ns"] - offset <= row["physical_after_ns"],
+            prerequisite(row["physical_before_ns"] <= row["first_wall_ns"] - offset <= row["physical_after_ns"],
                     "calibrated role clock did not observe requested realtime offset")
-            require(row["elapsed_ns"] >= 15_000_000 and abs(
+            prerequisite(row["elapsed_ns"] >= 15_000_000 and abs(
                 row["elapsed_ns"] - (row["last_wall_ns"] - row["first_wall_ns"])) <= 1_000_000,
                     "wall offset changed monotonic duration")
         return trace
@@ -133,6 +146,52 @@ class Storage:
             return reply
         finally:
             conn.close()
+
+
+def clock_activity(before, after, observed):
+    """Attribute observer-owned clock markers to processes still in the storage service."""
+    if (before["pid"], before["restarts"]) != (after["pid"], after["restarts"]):
+        raise Incomplete("storage service changed during clock observation")
+    used = sorted(set(before["pids"]) & set(after["pids"]) & set(observed))
+    if not used:
+        raise Incomplete("service clock usage not observable for this runtime, calibration alone is insufficient")
+    return used
+
+
+@contextmanager
+def watch_clock(storage, role, offset):
+    """Observe use of the Go overlay inside the selected service, apart from probe calibration."""
+    import ctypes
+    import os
+    import select
+
+    directory = Path("/clock-controls") / role
+    before = storage.node(role, "/grader/procstat")["services"]["storage"]
+    markers = {}
+    with ExitStack() as stack:
+        libc = ctypes.CDLL(None, use_errno=True)
+        for pid in before["pids"]:
+            marker = directory / f"offset.used-{pid}-{offset}"
+            marker.touch()
+            stack.callback(marker.unlink, missing_ok=True)
+            fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+            if fd < 0:
+                raise Incomplete("service clock observation could not start")
+            stack.callback(os.close, fd)
+            if libc.inotify_add_watch(fd, os.fsencode(marker), 0x20) < 0:  # IN_OPEN
+                raise Incomplete("service clock usage marker unavailable")
+            markers[fd] = pid
+        begin = time.monotonic_ns()
+        try:
+            yield
+        finally:
+            ready, _, _ = select.select(list(markers), [], [], .05)
+            end = time.monotonic_ns()
+            after = storage.node(role, "/grader/procstat")["services"]["storage"]
+            observed = [markers[fd] for fd in ready]
+            storage.events.append({"clock_role": role, "offset_ns": offset, "start_ns": begin, "end_ns": end,
+                                   "before": before, "after": after, "observed_go_time_pids": observed})
+            clock_activity(before, after, observed)
 
 
 def wait_until(predicate, seconds, description):
@@ -420,7 +479,7 @@ def snapshot_handoff(probe, storage, shard, key):
     return leader, after["Version"]
 
 
-def cut_during_io(probe, storage, shard, leader, snapshot, pending, value, mode, seed):
+def cut_during_io(probe, storage, shard, leader, snapshot, pending, value, mode, seed, shard_ids):
     """Stop the voters only after witnessing the requested operation on the leader's disk."""
     from concurrent.futures import ThreadPoolExecutor, wait
     from contextlib import ExitStack
@@ -527,6 +586,10 @@ def cut_during_io(probe, storage, shard, leader, snapshot, pending, value, mode,
             prerequisite(killed and "interrupted" in request and request["end_ns"] >= request["kill_start_ns"],
                          "no in-flight shard snapshot at the cut")
         else:
+            if reply is not None and reply.ok:
+                verify_durability(storage, shard, [row for row in storage.events
+                                  if row.get("op") == "PUT" and row["start_ns"] >= start],
+                                  batch=False, shard_ids=shard_ids)
             prerequisite(killed, "no in-flight shard fsync at the cut")
         cuts = [storage.disk(role, "crash", {"mode": mode, "seed": seed}) for role in voters]
         if not snapshot:
@@ -535,18 +598,97 @@ def cut_during_io(probe, storage, shard, leader, snapshot, pending, value, mode,
         return reply
 
 
+def log_owner(path, sid, shard_ids):
+    """True for an attributable log, False for unrelated IO, None for ambiguous names."""
+    if "log-" not in path or sid not in path:
+        return False
+    if shard_ids is None:
+        # An isolated trace without a table cannot disambiguate a prefix.
+        import re
+        return True if re.search(rf"(?<![A-Za-z0-9]){re.escape(sid)}(?![A-Za-z0-9])", path) else None
+    # The public format permits arbitrary prefixes and suffixes. Check all
+    # live IDs without imposing a particular directory layout. An s1 that
+    # occurs only inside s10 identifies neither a separate s1 log nor a
+    # conflict when the requested, complete ID is s10.
+    stripped = path.replace(sid, "/")
+    for other in shard_ids:
+        if other != sid and other in path and (other not in sid or other in stripped):
+            return None
+    return True
+
+
+def sync_witnesses(role, sid, records, acks, shard_ids=None):
+    """Pair a successful shard-log write with a subsequent sync of that open file."""
+    dirty = {}
+    traces = []
+    for row in records:
+        handle = row.get("h")
+        if handle is None:
+            continue
+        path = row.get("path", "")
+        op = row["op"]
+        if op == "release":
+            dirty.pop(handle, None)
+        elif op == "write" and not row["errno"] and row["len"] > 0:
+            owner = log_owner(path, sid, shard_ids)
+            if owner is not False:
+                dirty[handle] = row, owner
+        elif op in ("fsync", "fdatasync"):
+            write, owner = dirty.pop(handle, (None, None))
+            if write is None or row["errno"] or write["t_ns"] > row["t_ns"]:
+                continue
+            # One group commit may cover several overlapping calls. No log
+            # entry format, offset or byte count is prescribed by the API.
+            candidates = [ack["id"] for ack in acks if ack["invoke_ns"] <= write["t_ns"]]
+            if candidates:
+                traces.append({"node": role, "call": op, "errno": 0, "return_ns": row["t_ns"],
+                               "write_ids": candidates, "write": write, "sync": row,
+                               "ambiguous_path": owner is None})
+    return traces
+
+
+def verify_durability(storage, shard, calls, *, batch, shard_ids=None):
+    from evidence import durable_order
+    acks = [{"id": i, "invoke_ns": row["start_ns"], "ack_ns": row["end_ns"], "key": row["key"]}
+            for i, row in enumerate(calls) if row.get("op") in ("PUT", "DELETE") and row.get("status") == "OK"]
+    prerequisite(acks, "no successful writes in durability interval")
+    start = min(ack["invoke_ns"] for ack in acks)
+    traces = []
+    for role in shard["replicas"]:
+        traces.extend(sync_witnesses(role, shard["id"], storage.syscalls(role, start), acks, shard_ids))
+    certain = [event for event in traces if not event["ambiguous_path"]]
+    record = {"shard_id": shard["id"], "voters": shard["replicas"], "batch": batch,
+              "durable_events": certain, "acks": acks, "shard_ids": shard_ids,
+              "ambiguous_events": [event for event in traces if event["ambiguous_path"]]}
+    storage.events.append(record)
+    require(traces, "no shard-log write and sync pair observed for the acknowledged writes")
+    # Even crediting every ambiguous event must yield a quorum. When
+    # ambiguity alone could change the verdict, do not claim a violation.
+    durable_order(dict(record, durable_events=traces), acks, batch)
+    if len(certain) != len(traces):
+        try:
+            durable_order(record, acks, batch)
+        except (AssertionError, Incomplete) as error:
+            raise Incomplete("shard log path ambiguity prevents quorum attribution") from error
+
+
 def durability(probe, storage, scenario, trial):
     from probes import transfer_leader
 
-    shard = probe.table()["shards"][-1]
+    # Paths need only contain the shard ID. Use a maximal ID to avoid
+    # confusing a log of e.g. s10 with a log of s1.
+    shards = probe.table()["shards"]
+    shard_ids = [row["id"] for row in shards]
+    shard = max(reversed(shards), key=lambda row: len(row["id"]))
     key = scoped_key(probe, shard, f"durable-{scenario}-{trial}")
     pending = scoped_key(probe, shard, f"in-flight-{scenario}-{trial}")
     rejected = scoped_key(probe, shard, f"rejected-{scenario}-{trial}")
     value = f"{probe.seed}:{scenario}:{trial}".encode()
     failed = record_call(storage.events, "PUT", rejected, value, lambda: probe.put(rejected, value, expected=9))
     prerequisite(failed is not None and failed.status == "VERSION_MISMATCH", "definite no-write ledger setup")
+    first = len(storage.events)
     put = prepared(probe, storage, key, value, "durability ledger setup was rejected")
-    ack_ns = time.monotonic_ns()
+    ack_ns = storage.events[-1]["end_ns"]
     shard = find_shard(probe, key)
     voters = shard["replicas"]
     leader = shard["leader"]
@@ -554,6 +696,11 @@ def durability(probe, storage, scenario, trial):
     if scenario == "powerloss_after_1000ms":
         require(probe.inv["config"]["sync"] == "batch", "batch scenario requires batch sync")
         time.sleep(1.05)
+    batch = probe.inv["config"]["sync"] == "batch"
+    # A batch SIGKILL may precede the one-second sync deadline. It tests
+    # recovery from page cache. The timed power cut tests the sync bound.
+    if not batch or scenario == "powerloss_after_1000ms":
+        verify_durability(storage, shard, storage.events[first:], batch=batch, shard_ids=shard_ids)
     if scenario == "sigkill":
         stop_voters(storage, voters)
     elif scenario == "powerloss_after_1000ms":
@@ -563,13 +710,15 @@ def durability(probe, storage, scenario, trial):
     else:
         snapshot = scenario == "snapshot_powerloss"
         if snapshot:
+            first = len(storage.events)
             leader, post_transfer_version = snapshot_handoff(probe, storage, shard, pending)
             # Advance the shard again so the interrupted request cannot reuse
             # the completed publication without exercising another rename.
             tail = scoped_key(probe, shard, f"snapshot-tail-{trial}")
             tail_ack = prepared(probe, storage, tail, b"after-snapshot", "post-snapshot log tail")
+            verify_durability(storage, shard, storage.events[first:], batch=False, shard_ids=shard_ids)
         pending_reply = cut_during_io(probe, storage, shard, leader, snapshot, pending, value,
-                                      mode, probe.seed + trial)
+                                      mode, probe.seed + trial, shard_ids)
     restart_voters(storage, probe, voters)
     if scenario == "snapshot_powerloss":
         transfer_leader(probe, shard, target=leader, record=storage.events.append)
@@ -987,11 +1136,20 @@ def lead(probe, storage, table, nodes):
     return wait_until(published, 10, "the shard table did not show the transferred leader")
 
 
+def rebalance_window(writes, started, completed):
+    """SLO-006 counts sends in the observed change interval, including their final replies."""
+    eligible = [row for row in writes if started <= row["start_ns"] < completed]
+    prerequisite(eligible, "no SDK session writes dispatched during the topology change")
+    failures = [row["sdk_write"] for row in eligible if row["reply"].get("result") != "ok"
+                or row["end_ns"] - row["start_ns"] > 5_000_000_000]
+    return eligible, failures
+
+
 def rebalance(probe, storage, scenario, trial):
     from collections import Counter
     from concurrent.futures import ThreadPoolExecutor
     import threading
-    from probes import enc, validate_table
+    from probes import dec, enc, validate_table
     from sdk_isolation import Adapter
 
     before = probe.table()
@@ -1033,8 +1191,7 @@ def rebalance(probe, storage, scenario, trial):
                                "leaders_before": dict(tally), "active_zone_counts": dict(zones)})
         method, path, body = "DELETE", "/admin/v1/nodes/" + retired, None
     stop = threading.Event()
-    successful = []
-    failures = []
+    writes = []
     samples = []
 
     sdk_root = Path("/app/.idd-build")
@@ -1044,40 +1201,49 @@ def rebalance(probe, storage, scenario, trial):
     client_id = str((1 << 57) + 2 * probe.seed + int(scenario == "retire"))
 
     def ongoing():
-        for index in range(1000):
+        index = 0
+        while not stop.is_set():
             shard = before["shards"][index % len(before["shards"])]
             key = scoped_key(probe, shard, f"balanced-{scenario}-{index}")
+            args = {"key": enc(key), "value": enc(b"rebalance"), "client_id": client_id, "seq": str(index + 1)}
             begun = time.monotonic_ns()
-            reply = adapter.request({"cmd": "op", "id": index + 1, "op": "put",
-                                     "args": {"key": enc(key), "value": enc(b"rebalance"),
-                                              "client_id": client_id, "seq": str(index + 1)}})
-            ended = time.monotonic_ns()
-            storage.events.append({"sdk_write": index, "key": enc(key), "start_ns": begun,
-                                   "end_ns": ended, "reply": reply})
-            if reply.get("result") != "ok" or ended - begun > 5_000_000_000:
-                failures.append(index)
-            else:
-                successful.append((key, int(reply["value"]["version"])))
-            if index % 4 == 0:
-                try:
-                    samples.append(probe.table())
-                except (OSError, AssertionError) as error:
-                    storage.events.append({"placement_poll_error": repr(error)})
-            if stop.wait(.07) and index >= 11:
-                return
+            reply = adapter.request({"cmd": "op", "id": index + 1, "op": "put", "args": args})
+            row = {"sdk_write": index, "key": args["key"], "shard": shard["id"],
+                   "start_ns": begun, "end_ns": time.monotonic_ns(), "reply": reply}
+            writes.append(row)
+            storage.events.append(row)
+            index += 1
+
+    def observe_placement():
+        while not stop.is_set():
+            try:
+                samples.append({"table": probe.table(), "at_ns": time.monotonic_ns()})
+            except (OSError, AssertionError) as error:
+                storage.events.append({"placement_poll_error": repr(error)})
+            stop.wait(.05)
 
     try:
         connected = adapter.request({"cmd": "connect", "config": {"max_retries": 3, "timeout_ms": 5000}})
         require(connected.get("result") == "ok", "rebalance workload SDK did not connect")
-        with ThreadPoolExecutor(max_workers=1) as pool:
+        attempts = []
+        with ThreadPoolExecutor(max_workers=2) as pool:
             future = pool.submit(ongoing)
+            observer = pool.submit(observe_placement)
             try:
-                operation = probe.mutate(path, body, method=method, timeout=45)
+                admission = probe.admit(path, body, method=method, on_attempt=attempts.append)
+                accepted = time.monotonic_ns()
+                operation = probe.wait_op(admission, 45, accepted_ns=accepted)
+                completed = time.monotonic_ns()
             finally:
                 stop.set()
                 future.result()
+                observer.result()
     finally:
         adapter.close()
+    eligible, failures = rebalance_window(writes, attempts[-1], completed)
+    coverage = Counter(row["shard"] for row in eligible)
+    storage.events.append({"request_start_ns": attempts[-1], "accepted_ns": accepted, "done_ns": completed,
+                           "eligible": len(eligible), "shard_coverage": dict(coverage), "failures": failures})
     final = probe.table()
     validate_table(final, nodes)
     final_active = [row["id"] for row in final["nodes"] if row["state"] == "active"]
@@ -1090,12 +1256,13 @@ def rebalance(probe, storage, scenario, trial):
     require(all(abs(assignments[node] * count - voters) <= count for node in final_active),
             "stable voter count differs from the active-node mean by more than one")
     require(retired is None or retired not in assignments, "retired node still has placement")
-    require(successful and len(successful) / (len(successful) + len(failures)) >= .999,
-            "SDK write success ratio during topology change")
-    for key, version in successful:
-        acknowledged(probe, storage, key, b"rebalance", version)
+    require(1000 * len(failures) <= len(eligible), "SDK write success ratio during topology change")
+    for row in eligible:
+        if row["reply"].get("result") == "ok":
+            acknowledged(probe, storage, dec(row["key"]), b"rebalance", int(row["reply"]["value"]["version"]))
     return {"scenario": scenario, "active_nodes": final_active, "retired": retired, "placement": dict(assignments),
-            "successful_writes": len(successful), "placement_samples": len(samples)}
+            "successful_writes": len(eligible) - len(failures), "eligible": len(eligible),
+            "shard_coverage": dict(coverage), "placement_samples": len(samples)}
 
 
 def split_history(before, shard, samples, nodes):
@@ -1112,6 +1279,7 @@ def split_history(before, shard, samples, nodes):
     known = {row["id"] for row in before["shards"]}
     previous_epoch = int(before["epoch"])
     frontier = [shard]
+    missed = []
     splits = []
     for sample in samples:
         if "table" not in sample:
@@ -1132,24 +1300,105 @@ def split_history(before, shard, samples, nodes):
                 require(len(parts) == 1 and parts[0]["id"] == parent["id"],
                         "parent retained or moved during automatic split")
             else:
-                require(len(parts) == 2 and parts[0]["end_b64"] == parts[1]["start_b64"],
-                        "did not observe exactly two children for " + parent["id"])
                 require(all(part["id"] not in known for part in parts),
                         "split used an existing shard identity")
                 require(epoch > previous_epoch, "split did not advance the table epoch")
-                splits.append({"parent": parent["id"], "children": [part["id"] for part in parts],
-                               "epoch": table["epoch"], "observed_ns": sample["end_ns"]})
+                if len(parts) > 2 and epoch - previous_epoch >= len(parts) - 1:
+                    # Operation status has no parent/child lineage. A gap of
+                    # several epochs could conceal consecutive legal splits.
+                    missed.append(parent["id"])
+                else:
+                    require(len(parts) == 2 and parts[0]["end_b64"] == parts[1]["start_b64"],
+                            "did not observe exactly two children for " + parent["id"])
+                    splits.append({"parent": parent["id"], "children": [part["id"] for part in parts],
+                                   "epoch": table["epoch"], "observed_ns": sample["end_ns"]})
             current.extend(parts)
         known.update(by_id)
         frontier = current
         previous_epoch = epoch
+    if missed:
+        raise Incomplete(f"missing intermediate shard table for {missed}")
     require(splits, "no observed automatic split of the target")
     return splits, [row["id"] for row in frontier]
+
+
+def hot_trigger(completions, start, end, rate, seconds):
+    """Earliest full window with strictly more than rate OK completions in each second."""
+    from bisect import bisect_right
+    from heapq import merge
+    second = 1_000_000_000
+    times = sorted(stamp for batch in completions for stamp, status in batch if status == "OK")
+    # A sliding bucket count can increase only when a completion enters its
+    # right edge. Check those boundaries and the first complete window.
+    def boundaries(index):
+        for stamp in times:
+            yield stamp + index * second
+
+    first = start + seconds * second
+    for at in merge([first], *(boundaries(i) for i in range(seconds))):
+        if at < first:
+            continue
+        if at > end:
+            break
+        edges = [bisect_right(times, at - second * i) for i in range(seconds + 1)]
+        counts = [a - b for a, b in zip(edges, edges[1:])]
+        if min(counts) > rate:
+            return at, counts[::-1]
+    raise Incomplete("hot load did not establish consecutive above-threshold seconds")
+
+
+def size_trigger(writes, threshold):
+    sizes = {}
+    total = 0
+    for row in writes:
+        key = row["key"]
+        size = row["bytes"]
+        total += size - sizes.get(key, 0)
+        sizes[key] = size
+        if total > threshold:
+            return row["end_ns"]
+    raise Incomplete("size workload did not cross the live byte threshold")
+
+
+def split_deadline(samples, parent, trigger):
+    limit = trigger + 35_000_000_000
+    for row in samples:
+        if "table" not in row:
+            continue
+        if not any(shard["id"] == parent for shard in row["table"]["shards"]):
+            if row["end_ns"] > limit:
+                raise Incomplete("first automatic split observation straddles or follows the deadline")
+            return row["end_ns"]
+        require(row["start_ns"] <= limit, "automatic split still pending after 35 seconds")
+    raise Incomplete("no automatic split observation covering the deadline")
+
+
+def availability_window(rows, start, end):
+    """Bound gaps between known-good reads using both ends of each request."""
+    previous = (start, start)
+    uncertain = False
+    covered = False
+    for row in rows:
+        if row["end_ns"] < start:
+            continue
+        if row["status"] != "OK":
+            continue
+        left, right = row["start_ns"], row["end_ns"]
+        require(left - previous[1] <= 2_000_000_000, "availability gap during split exceeds 2 seconds")
+        uncertain |= right - previous[0] > 2_000_000_000
+        previous = max(start, left), right
+        if left >= end:
+            covered = True
+            break
+    require(end - previous[1] <= 2_000_000_000, "availability gap at split completion exceeds 2 seconds")
+    if uncertain or not covered:
+        raise Incomplete("split availability samples do not resolve the two-second bound")
 
 
 def autosplit(probe, storage, scenario, trial):
     from concurrent.futures import ThreadPoolExecutor
     import threading
+    from probes import enc
 
     before = probe.table()
     shard = before["shards"][len(before["shards"]) // 2]
@@ -1157,11 +1406,13 @@ def autosplit(probe, storage, scenario, trial):
     keys = [base + index.to_bytes(2, "big") for index in range(16)]
     value = b"x" * ((1 << 20) if scenario == "size_trigger" else 3)
     present = {}
+    writes = []
     stop = threading.Event()
-    available = []
+    available = {enc(k): [] for k in (keys[0], keys[-1])}
     tables = []
-    storage.events.append({"split_samples": tables})
+    storage.events.append({"split_samples": tables, "availability": available, "split_writes": writes})
     stop_tables = threading.Event()
+    config = probe.inv["config"]
 
     def read_table():
         sample = {"start_ns": time.monotonic_ns()}
@@ -1179,70 +1430,98 @@ def autosplit(probe, storage, scenario, trial):
             read_table()
             stop_tables.wait(.05)
 
-    def sample():
+    def sample(key):
+        rows = available[enc(key)]
         while not stop.is_set():
-            start = time.monotonic_ns()
-            reply = _recovery_get(probe, storage, keys[0])
-            available.append({"at_ns": start, "status": reply.status if reply is not None else "unknown"})
+            row = {"start_ns": time.monotonic_ns()}
+            reply = _recovery_get(probe, storage, key)
+            row.update(end_ns=time.monotonic_ns(), status=reply.status if reply is not None else "unknown")
+            rows.append(row)
+            if reply is not None:
+                require(reply.ok and reply["Value"] == value and reply["Version"] == present[key],
+                        "split probe read a missing or changed value")
             stop.wait(.025)
 
-    present[keys[0]] = prepared(probe, storage, keys[0], value, "split fixture setup")["Version"]
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        future = pool.submit(sample)
+    def store(key):
+        present[key] = prepared(probe, storage, key, value, "split fixture set")["Version"]
+        writes.append({"key": enc(key), "bytes": len(key) + len(value), "end_ns": time.monotonic_ns()})
+
+    # Establish endpoints of the populated key interval before either trigger.
+    store(keys[0])
+    store(keys[-1])
+    sampling_start = time.monotonic_ns()
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        readers = [pool.submit(sample, key) for key in (keys[0], keys[-1])]
         watcher = pool.submit(watch_tables)
         try:
-            for key in keys[1:]:
-                present[key] = prepared(probe, storage, key, value, "split fixture set")["Version"]
+            for key in keys[1:-1]:
+                store(key)
             if scenario == "hot_trigger":
                 def hammer(end):
                     completions = []
-                    with probe.conn() as conn:
-                        while time.monotonic() < end:
-                            replies = conn.pipeline([("GET", {"Key": keys[0]}, ())] * 16)
-                            timestamp = time.monotonic_ns()
-                            completions.extend((timestamp, reply.status) for reply in replies)
-                    return completions
-                duration = probe.inv["config"]["split_hot_seconds"] + 2
-                with ThreadPoolExecutor(max_workers=8) as clients:
-                    counts = list(clients.map(hammer, [time.monotonic() + duration] * 8))
-                storage.events.append({"hot_completion_batches": counts})
-                require(sum(status == "OK" for batch in counts for _, status in batch) >
-                        probe.inv["config"]["split_ops_per_second"] * duration,
-                        "compressed hot workload did not meet offered rate")
 
-            # A hot child can split again before the workload ends. Keep the
-            # intermediate two-child table and a separate post-load read.
-            deadline = time.monotonic() + 35
+                    def received(reply):
+                        completions.append((time.monotonic_ns(), reply.status))
+                        if reply.ok:
+                            require(reply["Value"] == value and reply["Version"] == present[keys[0]],
+                                    "hot read returned incorrect data")
+
+                    with probe.conn() as conn:
+                        while time.monotonic_ns() < end:
+                            conn.pipeline([("GET", {"Key": keys[0]}, ())] * 16, observe=received)
+                    return completions
+
+                seconds = config["split_hot_seconds"]
+                start = time.monotonic_ns()
+                end = start + (seconds + 2) * 1_000_000_000
+                with ThreadPoolExecutor(max_workers=8) as clients:
+                    counts = list(clients.map(hammer, [end] * 8))
+                storage.events.append({"hot_completion_batches": counts, "start_ns": start, "end_ns": end})
+                trigger, buckets = hot_trigger(counts, start, end, config["split_ops_per_second"], seconds)
+                storage.events.append({"hot_successes_by_second": buckets})
+            else:
+                trigger = size_trigger(writes, config["split_bytes"])
+            storage.events.append({"split_trigger_ns": trigger})
+            deadline = trigger + 35_000_000_000
             stop_tables.set()
             watcher.result()
+            while True:
+                after = read_table()
+                if after is not None and not any(row["id"] == shard["id"] for row in after["shards"]):
+                    break
+                if tables[-1]["start_ns"] > deadline:
+                    break
+                time.sleep(min(.05, max(0, deadline - time.monotonic_ns()) / 1e9))
+            first_publication = split_deadline(tables, shard["id"], trigger)
+            published = tables[-1]["end_ns"]
+            storage.events.append({"first_split_ns": first_publication, "availability_until_ns": published})
 
-            def split_seen():
-                table = read_table()
-                if table is not None and not any(row["id"] == shard["id"] for row in table["shards"]):
-                    return table
+            def both_available():
+                for future in readers:
+                    if future.done():
+                        future.result()
+                return all(any(r["start_ns"] >= published and r["status"] == "OK" for r in reversed(rows))
+                           for rows in available.values())
 
-            after = wait_until(split_seen, deadline - time.monotonic(), f"automatic {scenario}")
-            published = time.monotonic_ns()
-            wait_until(lambda: any(row["at_ns"] >= published and row["status"] == "OK" for row in available),
-                       5, "no successful sample after split publication")
+            wait_until(both_available, 5, "no successful sample on both sides after split publication")
         finally:
             stop_tables.set()
             stop.set()
             watcher.result()
-            future.result()
-    storage.events.append({"before": before, "after": after, "availability": available})
+            for future in readers:
+                future.result()
+    storage.events.append({"before": before, "after": after})
     splits, leaves = split_history(before, shard, tables, probe.node_by_id)
     storage.events.append({"split_transitions": splits})
-    good = [row["at_ns"] for row in available if row["status"] == "OK"]
-    require(good and all(b - a <= 2_100_000_000 for a, b in zip(good, good[1:])),
-            "availability gap during split")
+    for rows in available.values():
+        availability_window(rows, sampling_start, published)
     for key, version in present.items():
         acknowledged(probe, storage, key, value, version)
     for key in present:
         result = record_call(storage.events, "DELETE", key, b"", lambda: probe.call("DELETE", {"Key": key}))
         require(result is not None and result.ok, "split fixture cleanup")
     return {"scenario": scenario, "children": splits[0]["children"], "final_children": leaves,
-            "samples": len(available), "records": len(present)}
+            "samples": sum(map(len, available.values())), "records": len(present)}
 
 
 def resource(probe, storage, scenario, trial):
@@ -1447,6 +1726,32 @@ def peer_reconnected(effects):
                and (flow(event), event["drop_at_ns"]) in drops for event in effects)
 
 
+def clock_handoff(probe, storage, shard, target, observer, key):
+    """Check both TTL guarantees on the skewed replica after a real handoff."""
+    from probes import transfer_leader
+    from shard_state import ttl_verdict
+    if target == shard["leader"]:
+        transfer_leader(probe, shard, target=observer, record=storage.events.append)
+    ttl = 10_000
+    put = record_call(storage.events, "PUT", key, b"handoff", lambda: probe.call(
+        "PUT", {"Key": key, "Value": b"handoff", "TtlMs": ttl}, ["TTL"]))
+    prerequisite(put is not None and put.ok, "clock handoff TTL setup")
+    written = storage.events[-1]
+    written["ttl_ms"] = ttl
+    transfer_leader(probe, shard, target=target, record=storage.events.append)
+    addr = data_endpoint(probe, target)
+    with probe.conn(addr) as conn:
+        for phase, at in (("early", written["start_ns"] + (ttl - 110) * 1_000_000),
+                          ("late", written["end_ns"] + (ttl + 100) * 1_000_000)):
+            time.sleep(max(0, at - time.monotonic_ns()) / 1e9)
+            result = record_call(storage.events, "GET", key, b"", lambda: conn.get(key))
+            row = storage.events[-1]
+            row.update(clock_handoff=phase, address=addr)
+            prerequisite(result is not None and result.status in ("OK", "NOT_FOUND"),
+                         "missing direct handoff read")
+            prerequisite(ttl_verdict(written, row) == phase, "missed handoff TTL precision window")
+
+
 def replication(probe, storage, scenario, trial):
     from concurrent.futures import ThreadPoolExecutor
     from model import check_history
@@ -1523,18 +1828,25 @@ def replication(probe, storage, scenario, trial):
     fault_start = time.monotonic_ns()
     clock_role = leader if scenario == "leader_clock_back" else observer
     expires = None
+    clock_observation = ExitStack()
     if clock_fault:
         storage.clock(clock_role, 0)
         ttl = key + b"ttl"
         ttl_response = record_call(storage.events, "PUT", ttl, b"clock-scope", lambda: probe.call(
             "PUT", {"Key": ttl, "Value": b"clock-scope", "TtlMs": 900}, ["TTL"]))
         prerequisite(ttl_response is not None and ttl_response.ok, "skew TTL fixture not stored")
-        expires = time.monotonic() + 1.05
+        from shard_state import ttl_verdict
+        written = storage.events[-1]
+        written["ttl_ms"] = 900
+        expires = written["end_ns"] + 1_000_000_000
     try:
         if clock_fault:
-            storage.clock(clock_role, -180_000_000 if scenario == "leader_clock_back" else 180_000_000)
+            offset = -180_000_000 if scenario == "leader_clock_back" else 180_000_000
+            storage.clock(clock_role, offset)
+            clock_observation.enter_context(watch_clock(storage, clock_role, offset))
             early = _recovery_get(probe, storage, ttl)
-            require(early is not None and early.ok, "wall movement caused premature expiry")
+            prerequisite(early is not None and ttl_verdict(written, storage.events[-1]) == "early",
+                         "missed the short-TTL live interval")
         if links:
             link_start = time.monotonic_ns()
             storage.links(edges, mode, 8000, 60 if mode == "loss-delay" else 0)
@@ -1611,12 +1923,17 @@ def replication(probe, storage, scenario, trial):
             for job in jobs:
                 job.result()
         if clock_fault:
-            time.sleep(max(0, expires - time.monotonic()))
+            time.sleep(max(0, expires - time.monotonic_ns()) / 1e9)
             late = _recovery_get(probe, storage, ttl)
-            require(late is not None and late.status == "NOT_FOUND", "wall movement extended monotonic expiry")
+            prerequisite(late is not None and ttl_verdict(written, storage.events[-1]) == "late",
+                         "missed the short-TTL expiry interval")
+            clock_handoff(probe, storage, shard, clock_role, observer, key + b"-handoff")
     finally:
         if clock_fault:
-            storage.clock(clock_role, 0)
+            try:
+                clock_observation.close()
+            finally:
+                storage.clock(clock_role, 0)
         if links:
             link_end = time.monotonic_ns()
             storage.links(edges, "healthy")
@@ -1665,7 +1982,71 @@ def replication(probe, storage, scenario, trial):
     return {"scenario": scenario, "history": verdict, "faulted_role": leader, "leader_views": len(peers)}
 
 
+def catchup_sample(probe, storage, sid, target, expected, deadline):
+    """Bracket the target's own applied index with a stable leader view."""
+    from probes import http
+    from urllib.parse import quote
+    sample = {"catchup_target": target, "shard_id": sid, "deadline_ns": deadline, "views": []}
+    storage.events.append(sample)
+
+    def read(role):
+        start = time.monotonic_ns()
+        if start >= deadline:
+            return None
+        status, view = http(data_endpoint(probe, role, "admin"), "/admin/v1/cluster?shard_id=" + quote(sid),
+                            timeout=min(2, (deadline - start) / 1e9))
+        end = time.monotonic_ns()
+        sample["views"].append({"role": role, "start_ns": start, "end_ns": end, "status": status, "view": view})
+        if status == 200 and end <= deadline and view["shard_id"] == sid:
+            roster = [entry["id"] for entry in view["members"]]
+            if len(roster) == len(expected) and set(roster) == expected:
+                return view
+
+    def local_index(view, role):
+        return next(int(entry["applied_index"]) for entry in view["members"] if entry["id"] == role)
+
+    first = read(target)
+    if not first or first["leader"] not in expected:
+        return None
+    leader = first["leader"]
+    if leader == target:
+        # A stale local leader cannot corroborate its own leadership.
+        if not any((peer := read(other)) and peer["leader"] == target for other in sorted(expected - {target})):
+            return None
+    before = read(leader)
+    local = read(target)
+    after = read(leader)
+    if not all(view and view["leader"] == leader for view in (before, local, after)):
+        return None
+    sample["leader_applied"] = local_index(after, leader)
+    sample["target_applied"] = local_index(local, target)
+    if sample["target_applied"] > 0 and abs(sample["leader_applied"] - sample["target_applied"]) <= 1000:
+        return local
+    return None
+
+
+def verify_member_data(probe, storage, shard, target, records):
+    """After catching up, exercise the receiving voter without a surviving router."""
+    from probes import transfer_leader
+    transfer_leader(probe, shard, target=target, record=storage.events.append)
+    addr = data_endpoint(probe, target)
+    for key, value, version in records:
+        def direct():
+            with probe.conn(addr) as conn:
+                return conn.get(key)
+        row = record_call(storage.events, "GET", key, b"", direct)
+        storage.events[-1]["address"] = addr
+        if row is not None and row.status == "NOT_LEADER":
+            transfer_leader(probe, shard, target=target, record=storage.events.append)
+            row = record_call(storage.events, "GET", key, b"", direct)
+            storage.events[-1]["address"] = addr
+        require(row is not None and row.ok and row["Value"] == value and row["Version"] == version,
+                "incoming voter did not serve acknowledged data")
+
+
 def membership(probe, storage, scenario, trial, *, isolated=False):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
     from urllib.parse import quote
     from probes import http
 
@@ -1675,8 +2056,11 @@ def membership(probe, storage, scenario, trial, *, isolated=False):
     shard = find_shard(probe, key)
     leader = shard["leader"]
     followers = [role for role in shard["replicas"] if role != leader]
-    spare = next(node["id"] for node in probe.table()["nodes"]
-                 if node["id"] not in shard["replicas"] and node["state"] != "retired")
+    candidates = [node for node in probe.table()["nodes"]
+                  if node["id"] not in shard["replicas"] and node["state"] != "retired"]
+    # A stable replacement needs an active destination. An add alone can use the spare.
+    prefer_spare = scenario == "add" and any(n["state"] == "spare" for n in candidates)
+    spare = next(node["id"] for node in candidates if node["state"] == ("spare" if prefer_spare else "active"))
     admin = data_endpoint(probe, leader, "admin")
     query = "?shard_id=" + quote(shard["id"])
     members = "/admin/v1/members"
@@ -1695,16 +2079,23 @@ def membership(probe, storage, scenario, trial, *, isolated=False):
     def change(method, name, addr=admin):
         suffix = "" if method == "POST" else "/" + name
         body = {"id": name} if method == "POST" else None
-        code, result = http(addr, members + suffix + query, method, body, timeout=10)
-        storage.events.append({"method": method, "role": name, "response": result, "status": code})
-        require(code == 200, f"membership {method} {name} returned {code}")
-        return result
+        timeout = 8 if method == "POST" else 10
+        begin = time.monotonic_ns()
+        code, result = http(addr, members + suffix + query, method, body, timeout=timeout)
+        end = time.monotonic_ns()
+        storage.events.append({"method": method, "role": name, "response": result, "status": code,
+                               "start_ns": begin, "end_ns": end})
+        require(code == 200 and end - begin <= timeout * 1_000_000_000,
+                f"membership {method} {name} returned {code} or missed its deadline")
+        return end
 
+    during = []
+    records = [(key, b"preserve", baseline["Version"])]
+    expected = set(shard["replicas"])
     try:
         if scenario == "catchup":
             fallen = followers[0]
             stop_voters(storage, [fallen])
-            from concurrent.futures import ThreadPoolExecutor
 
             def write(index):
                 response = _try_write(probe, storage, key, str(index).encode(), addr=router)
@@ -1717,20 +2108,54 @@ def membership(probe, storage, scenario, trial, *, isolated=False):
             storage.events.append({"disk_samples_while_member_stopped": disk_samples})
             disk_bound(probe, storage, [role for role in shard["replicas"] if role != fallen])
             restart_voters(storage, probe, [fallen])
+            since = time.monotonic_ns()
             healthy = fallen
             fallen = None
+            version, index = max(writes)
+            records = [(key, str(index).encode(), version)]
+        elif scenario == "replace_failed":
+            fallen, healthy = followers[0], spare
+            stop_voters(storage, [fallen])
+            expected.remove(fallen)
+            expected.add(spare)
+            stop, began, acknowledged_while_down = Event(), Event(), Event()
+
+            def write_during_change():
+                index = 0
+                while not stop.is_set():
+                    k = key + b"-during-" + str(index).encode()
+                    value = str(index).encode()
+                    begun = time.monotonic_ns()
+                    began.set()
+                    response = _try_write(probe, storage, k, value, addr=router)
+                    if response is not None:
+                        during.append((k, value, response["Version"]))
+                        if begun >= removed:
+                            acknowledged_while_down.set()
+                    index += 1
+                    stop.wait(.02)
+
+            removed = float("inf")
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                future = pool.submit(write_during_change)
+                try:
+                    prerequisite(began.wait(1), "replacement traffic never started")
+                    removed = change("DELETE", fallen)
+                    # Leave both surviving voters available. An acknowledgment in
+                    # this interval must survive admission of the new member.
+                    between_changes = acknowledged_while_down.wait(1)
+                    since = change("POST", spare)
+                finally:
+                    stop.set()
+                    future.result()
+            records.extend(during)
         else:
-            change("POST", spare)
+            since = change("POST", spare)
             healthy = spare
-            if scenario == "add":
-                rows = prompt_calls(probe, storage, probe.e["kv"][:1] * 50, key, ("GET", "GET"))
-                require_served(rows)
-            if scenario == "replace_failed":
-                fallen = followers[0]
-                stop_voters(storage, [fallen])
-                change("DELETE", fallen)
-            elif scenario == "remove_leader":
+            expected.add(spare)
+            if scenario == "remove_leader":
                 change("DELETE", leader)
+                expected.remove(leader)
                 removed_at = time.monotonic()
                 probe.get(key)
                 remaining = followers + [spare]
@@ -1745,25 +2170,34 @@ def membership(probe, storage, scenario, trial, *, isolated=False):
                 time.sleep(max(0, removed_at + 5.1 - time.monotonic()))
                 require_prompt(prompt_calls(probe, storage, [data_endpoint(probe, role) for role in remaining],
                                             key + b"removed"), ("OK",), "PUT 5 s after the leader was removed")
-        address = data_endpoint(probe, healthy, "admin")
+        deadline = since + 30_000_000_000
 
-        def caught_up():
-            code, state = http(address, "/admin/v1/cluster" + query, timeout=2)
-            if code != 200:
-                return None
-            storage.events.append({"member_sample": state})
-            applied = {item["id"]: int(item["applied_index"]) for item in state["members"]}
-            return state if applied.get(healthy, 0) > 0 and int(state["commit_index"]) - applied[healthy] <= 1000 else None
+        def catchup():
+            return wait_until(lambda: catchup_sample(probe, storage, shard["id"], healthy, expected, deadline),
+                              (deadline - time.monotonic_ns()) / 1e9, "new or lagged voter did not catch up")
 
-        final = wait_until(caught_up, 30, "new or lagged voter did not catch up")
-        if scenario != "catchup":
-            acknowledged(probe, storage, key, b"preserve", baseline["Version"], addr=router)
+        if scenario == "add":
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                future = pool.submit(catchup)
+                rows = prompt_calls(probe, storage, probe.e["kv"][:1] * 50, key, ("GET", "GET"))
+                final = future.result()
+            require_served(rows)
         else:
-            require(len(writes) > 1000, "catch-up gap did not exceed 1000 acknowledged writes")
-            version, index = max(writes)
-            acknowledged(probe, storage, key, str(index).encode(), version, addr=router)
+            final = catchup()
+        for record in records:
+            acknowledged(probe, storage, *record, addr=router)
+        if scenario in ("replace_failed", "catchup"):
+            def published():
+                published_shard = find_shard(probe, key)
+                return published_shard if set(published_shard["replicas"]) == expected else None
+
+            current = published()
+            require(current is not None, "stable membership disagrees with the published shard table")
+            verify_member_data(probe, storage, current, healthy, records)
         if scenario == "remove_leader":
             require(leader not in [node["id"] for node in final["members"]], "removed leader remains a member")
+        if scenario == "replace_failed":
+            prerequisite(between_changes, "no acknowledged write on the two surviving voters before replacement")
         return {"scenario": scenario, "role": healthy, "member_state": final,
                 "elapsed_s": time.monotonic() - start, "lag_fixture_writes": len(writes)}
     finally:

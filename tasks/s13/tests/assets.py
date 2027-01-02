@@ -2,7 +2,6 @@
 import hashlib
 import json
 from pathlib import Path
-import secrets
 import sys
 
 from simaccel_oracle.canary import canary, to_json
@@ -10,8 +9,7 @@ from simaccel_oracle.canary import canary, to_json
 
 def setup(root):
     root.mkdir(exist_ok=True)
-    salt = secrets.token_bytes(16)
-    (root / "salt").write_bytes(salt)
+    salt = (root / "salt").read_bytes()
     (root / "canary.json").write_text(to_json(canary(salt)))
     store = root / "blobs"
     store.mkdir()

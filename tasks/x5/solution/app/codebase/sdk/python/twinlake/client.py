@@ -108,6 +108,8 @@ class Client:
             return None, local_error(codes[result.transport], region), 0
         if not 200 <= result.status < 300:
             error = from_response(result.status, result.headers, result.body, region)
+            if error.code in ("REGION_NOT_PRIMARY", "REGION_FENCED", "NOT_SERVING", "VERSION_NOT_IN_REGION"):
+                self.routes.invalidate()
             delay = result.headers.get("retry-after-ms", "")
             return None, error, int(delay) if delay.isascii() and delay.isdigit() else 0
         headers = result.headers
@@ -160,7 +162,6 @@ class Client:
             if n == self.config.max_retries or redirected:
                 break
             if error.code in ("REGION_NOT_PRIMARY", "REGION_FENCED"):
-                self.routes.invalidate()
                 redirected = True
             elif error.code == "CONNECTION_REFUSED":
                 continue
@@ -174,6 +175,7 @@ class Client:
     def _read(self, call: Call, model: str | None) -> dict:
         destination = self.routes.pick_serving(model, set(), call.deadline)
         switched = False
+        replaying = False
         for n in range(self.config.max_retries + 1):
             value, error, delay = self._attempt(call, destination)
             if error is None:
@@ -182,8 +184,14 @@ class Client:
             if n == self.config.max_retries:
                 break
             transport_failure = call.attempts[-1]["transport"] if call.attempts else None
-            if error.code in ("VERSION_NOT_IN_REGION", "NOT_SERVING") or transport_failure in ("refused", "lost"):
-                self.routes.invalidate()
+            if transport_failure == "partial":
+                replaying = True
+                self.routes.current(call.deadline)
+            elif error.code in ("VERSION_NOT_IN_REGION", "NOT_SERVING") or transport_failure in ("refused", "lost"):
+                # Once any response bytes arrived, subsequent retries are replays in that region.
+                if replaying:
+                    self.routes.current(call.deadline)
+                    continue
                 if switched:
                     break
                 try:
@@ -191,8 +199,6 @@ class Client:
                 except TwinlakeError:
                     break
                 switched = True
-            elif transport_failure == "partial":
-                self.routes.current(call.deadline)
             elif error.code in ("UNAVAILABLE", "TIMEOUT", "OVERLOADED"):
                 if not self._wait(call, n + 1, delay):
                     break

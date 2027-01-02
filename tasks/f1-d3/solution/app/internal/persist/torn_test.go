@@ -1129,9 +1129,6 @@ func TestFailedSnapshot(t *testing.T) {
 // TestSnapshotWaitsForTheLog: a snapshot shows writes that the log may not hold on disk yet. They are durable there before
 // the snapshot gets its name.
 func TestSnapshotWaitsForTheLog(t *testing.T) {
-	old := syncEvery
-	syncEvery = time.Hour // with sync=batch nothing else syncs the log
-	t.Cleanup(func() { syncEvery = old })
 	for _, always := range []bool{true, false} {
 		dir := t.TempDir()
 		var before atomic.Bool // the log was synced while no snapshot had its name
@@ -1183,8 +1180,7 @@ func TestRestartCountsTheLog(t *testing.T) {
 // ---------------------------------------------------------------- the order of writes and syncs
 
 // TestRotationSyncsTheOldSegmentFirst: recovery accepts a torn tail only in the newest segment, so the segment
-// being left must be durable before a newer one is visible in the directory. With sync=always every batch is
-// synced anyway; with sync=batch the last writes of the old segment are not.
+// being left must be durable before a newer one is visible in the directory.
 func TestRotationSyncsTheOldSegmentFirst(t *testing.T) {
 	dir := t.TempDir()
 	var mu sync.Mutex

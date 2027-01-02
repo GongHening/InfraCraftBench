@@ -225,7 +225,7 @@ class Topology:
     def processes(self, node):
         return [int(pid) for pid in (self.groups[node] / "cgroup.procs").read_text().split()]
 
-    def signal_process(self, node, pid, signum):
+    def signal_process(self, node, pid, signum, *, publication=None):
         try:
             descriptor = os.pidfd_open(pid)
         except ProcessLookupError:
@@ -237,6 +237,8 @@ class Topology:
             uid = next(int(line.split()[1]) for line in status if line.startswith("Uid:"))
             if uid != UID:
                 raise RuntimeError(f"attempted to signal a system process within {node}")
+            if publication is not None:
+                publication["signal_ns"] = time.monotonic_ns()
             signal.pidfd_send_signal(descriptor, signum)
             return True
         except (FileNotFoundError, ProcessLookupError):

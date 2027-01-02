@@ -13,8 +13,10 @@ witness, the WAN proxy, one OTLP collector, one SimAccel daemon and one backup d
 container per rank. A platform reaches the witness and the other region only through the proxy. The proxy has separate
 links per region and kind (`<region>-replication`, `<region>-api`, `<region>-admin`, `<region>-witness`) with 50 MB/s
 each. A replication link has a round trip of 34 + seed mod 13 ms, the others 4 ms. A cut link holds its connections and
-their data until it is healed. The realtime clock of a platform can be shifted, its monotonic clock cannot. The
-credentials and the SimAccel salt are new in every case.
+their data until it is healed. The realtime clock of a platform can be shifted, its monotonic clock cannot. Each
+side has independent credentials. Paired cases share a private device salt, quota inputs, recovery payloads and kill
+offsets. The grader records CPU and disk limits and uses the submission's concurrency on both sides. A reference
+without sufficient capacity for that concurrency is inconclusive.
 
 The submission's `build.sh`, `selftest.sh` and `deploy.sh` run once, after the local checks, in `operator_rehearsal.py`
 against the simulated clusters of `operator_host.py` (`environment/app/task/interfaces/deploy.md` section 7.8). In the
@@ -35,7 +37,7 @@ timestamps. `case-index.json` holds `family`, `seed`, `started_ns`, `ended_ns`, 
   does not reach a state in time. It is `INCONCLUSIVE` when there is no answer to judge, when the evaluator's own
   apparatus fails, or when a step that it needs did not pass. `../case_steps.py` names the steps that each check needs.
 * `timeline`: `{event, at_ns, region, detail}` for `skew-set`, `wan-throttle-start/end`, `wan-partition-start/end`,
-  `loss-start`, `region-blackout-start/end`, `region-isolation-start/end`, `rejoin`, `device-fault-start/end`,
+  `loss-start`, `promotion-observed`, `region-blackout-start/end`, `region-isolation-start/end`, `rejoin`, `device-fault-start/end`,
   `worker-stop`, `worker-start`, `release-publish`, `upgrade-start/end`, `quota-quiescent`, and in recovery
   `platform-kill` (detail `ended_ns`, `started_ns`), `target-fault-start/end`, `witness-loss-start/end`,
   `divergence-loss`, `divergence-rejoin`.
@@ -48,7 +50,9 @@ timestamps. `case-index.json` holds `family`, `seed`, `started_ns`, `ended_ns`, 
   complete listings of a region. Purposes: `final` (both regions, every case), `promotion` (the survivor, right after its
   status shows the new epoch), `post-switchover`, `post-drill`, `post-failback` (the new primary, right after
   `COMPLETED`), `post-heal` (the secondary, after a WAN partition), `resolved` (both regions, after the resolutions), and
-  in recovery `after-interruption`, `witness-loss`, `divergence`, `refused-resolutions`.
+  in recovery `after-interruption`, `witness-loss`, `divergence`, `refused-resolutions`. Transfer, promotion and recovery
+  snapshots include `readbacks` linking ordinary objects to current-version GETs. The separate `retention` snapshots
+  contain only jobs and pinned checkpoint reads in both regions at the end of the case.
 * `pointer_scans`: `{region, kind, pointer, read_http_id, references: [{namespace, key, sha256, get_http_id}]}` for every
   version, alias and checkpoint group of tenant alpha, in passes with a pause of 3 s; not in recovery. The objects are
   read in the same region after the pointer (HEAD above 8 MiB). An alias has the pointer `<alias> -> <ref>`, and the
@@ -62,6 +66,9 @@ timestamps. `case-index.json` holds `family`, `seed`, `started_ns`, `ended_ns`, 
   replay_of, final_status}`. Kinds: `route` (follows the routing documents as in `environment/app/task/interfaces/sdk.md`
   section 4), `stale`, `local`, `missing-version`, `billing`, `replay`, `retry-other`, `quota`, `quota-first`,
   `quota-second`, `quota-over`, `crash`, `recovery`.
+* `transfer_ticks` records the schedule time, label, planned count, actual sends, unavailable routes, unavailable
+  targets and client saturation for each transfer tick. Success rates use request send times. Selection failures
+  are reported separately from saturation.
 * `chains`: `{chain_id, keys, write_ids, reads}`, 12 chains of `workload_gen.chain`, listed in the other region from
   before the first write until two complete pages after the last. `group_observations`: `{region, members,
   list_http_id}`, lists of the secondary while an atomic commit group arrives.
@@ -71,9 +78,10 @@ timestamps. `case-index.json` holds `family`, `seed`, `started_ns`, `ended_ns`, 
   `{conflict_id, action, http_id}`; `drills`: `{scenario, runbook, bindings, steps}`.
 * `jobs` (one, in `case-index.json`): the submission, `attempts` with the audited ranks, `audit`, `state_polls` and
   `checkpoints` (`{region, generation, step, attempt_id, first_listed_ns, list_http_id, members}`, with the member bytes
-  read from that region when it listed the group for the first time).
+  read from that region by version when the observer first sees the group and again during the handoff and final
+  retention checks).
 * `devices` `{uid, region}` and `device_sequences`: every sequence of the daemons' event logs `{tag, device, region,
-  release, adapter, seq_id, opened_ns, closed_ns, tokens: [{token, end_ns}], raw}`.
+  release, adapter, seq_id, opened_ns, closed_ns, tokens: [{token, pos_last, end_ns}], raw}`.
 * `roles`, `network-roles`, `networks` (container and network inspections), `wan-observations` (the proxy's log),
   `docker_commands`, `readiness`, `restart_samples`, `durability_reads`, `listeners`, `pod_logs`, `otlp_exports`
   (`{collector_region, received_ns, body}`).
@@ -112,7 +120,9 @@ per region one second apart and `restart_samples` before and after.
 **switchover**: clock offset of west. `switchover_probes`: `stale-epoch`, and `lag-precondition` during a 1 MB/s
 throttle. Job in east (W=2, 24 steps, interval 4, keep_last 3). When it has completed the drawn step (`switchover_at_step`,
 scaled from 120 to 24 steps), `POST /geo/v1/switchover` to west with polls every 500 ms, while each region receives three
-direct writes and the serving client 12 route-following requests per second. Snapshot `post-switchover`, 12 writes to the
+direct writes and the serving client 12 route-following requests per second. A separate observer collects checkpoint
+members from west during the transfer. A pinned GET returning 404 triggers another listing to distinguish concurrent
+retirement from a listed but unreadable member. Snapshot `post-switchover`, 12 writes to the
 old primary, the job runs to its end in west. Then `runbooks/planned-switchover.json` of the submission with the built
 drctl (source west, target east) under the same traffic; snapshot `post-drill`.
 
@@ -120,8 +130,9 @@ drctl (source west, target east) under the same traffic; snapshot `post-drill`.
 (`quota_phases` name `partition-cap`) while both replication links are cut; the links are restored. Job in east; from step
 40 of 120 (scaled) a 4 MB/s throttle. Loss: when east lists a generation at or after step 60 of 120 (scaled) that west does
 not list, or at the drawn `fallback_step` (scaled). `loss-start` is the cut of the first peer link; 10 s later the witness
-link of east is cut and its platform, devices and ranks are paused (`region-blackout-start`). Snapshot `promotion` when
-west reports epoch 2; 31 s after the loss 320 route-following requests; the thaw at least 65 s after them and 96 s after
+link of east is cut and its platform, devices and ranks are paused (`region-blackout-start`). The first new-epoch
+write, snapshot `promotion` and the paused-region probe start together when west reports epoch 2. At 31 s after
+the loss the evaluator issues 320 route-following requests, with the thaw at least 65 s after them and 96 s after
 the promotion. East must report `fenced` and refuse 12 writes before its links are restored. After the rejoin: the
 conflict list with exactly the two writes made during the cut, a refused failback (`before-resolve`), another list 121 s
 later, one `reapply` and one `discard`, convergence, the job runs to its end in west, `resolved` snapshots 121 s later.
@@ -136,7 +147,8 @@ after the two conflict writes the witness link of east (`loss-start`, `region-is
 second quota round, and from 101 s after the promotion `runbooks/region-loss.json` (source east, target west). Then the
 heal, conflicts and resolutions as in regionloss, with the ledger reads of the quota probe 60 s after the rejoin, and
 ledger reads of every tenant twice, 31 s apart, before the `resolved` snapshots. The adapter requests the failback itself
-(`POST /geo/v1/failback` to east).
+(`POST /geo/v1/failback` to east). X5-FBK-003 checks both the early refusal and the subsequent completed transfer,
+including the new grant, retained data and writes to east.
 
 For X5-BIL-004 the case index includes `phase_draw.quota_rebalance`, and the proxy's `wan-observations` control rows
 `{link, at_ns, cut}` record every change. The dedicated tenant has `chat-small@1` (`sim-1b-v1`, no adapter) in both
@@ -161,7 +173,7 @@ containers twice (`down`, `down-again`).
 
 **recovery** (`../recovery_case.py`): failures that end neither a region nor all of its connections. Every part starts from
 two settled regions, takes the current primary from their status and restores all links at its end. Names, contents and
-the moments of the kills are random in every run.
+the offsets of the kills are drawn once per independent run or pair.
 
 * Interrupted switchover. Four writes per second go to the primary. Its replication link has 1 MB/s and a 12 MiB object
   has just been acknowledged when the switchover is requested. All peer links are cut right after the 202. The source is
@@ -173,7 +185,8 @@ the moments of the kills are random in every run.
 * Kills. Nine clients create and delete objects, overwrite one object, move an alias and create versions; two send
   inference requests of tenant beta. Each repeats a request with the same key until it has a final answer. The witness
   link of the secondary is cut while the primary container gets SIGKILL and starts again three times; then the secondary
-  once. Repeat answered mutations, then read both regions. Each region must list every acknowledged model version
+  once. Repeat answered mutations, then read both regions. Every live object must have the acknowledged bytes
+  and version. Deleted keys must return 404. Each region must list every acknowledged model version
   exactly once, with the original record. The ledger of tenant beta is read from
   61 s after the last kill and again after the next takeover.
 * Target without a device. `FAULT_HANG` on both devices of the secondary; a switchover is requested 31 s later

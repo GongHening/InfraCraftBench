@@ -2,6 +2,7 @@
 """Cinder SDK. One Client owns the retry budget of all its concurrent calls."""
 from collections import deque
 import http.client
+import io
 import json
 import secrets
 import socket
@@ -28,6 +29,26 @@ def failure(code, attempts, retryable=False):
 
 class StreamError(Exception):
     pass
+
+
+class DeadlineReader(io.RawIOBase):
+    """Cap every socket read, including those hidden inside header and chunk parsing."""
+    def __init__(self, raw, sock, deadline):
+        self.raw, self.sock, self.deadline = raw, sock, deadline
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError()
+        self.sock.settimeout(remaining)
+        return self.raw.readinto(buffer)
+
+    def close(self):
+        self.raw.close()
+        super().close()
 
 
 class Client:
@@ -68,10 +89,17 @@ class Client:
         cap = min(self.config.get('backoff_max_ms', 8000), self.config.get('backoff_base_ms', 100))
         return max(1000 * hint, state / 2**32 * cap)
 
-    def connect(self, base, remaining):
+    def connect(self, base, deadline):
+        def response(sock, **options):
+            reply = http.client.HTTPResponse(sock, **options)
+            reply.fp = io.BufferedReader(DeadlineReader(reply.fp.detach(), sock, deadline))
+            return reply
+
         parts = urllib.parse.urlsplit(base)
         client = http.client.HTTPSConnection if parts.scheme == 'https' else http.client.HTTPConnection
-        return client(parts.hostname, parts.port, timeout=remaining), parts.path.rstrip('/')
+        conn = client(parts.hostname, parts.port, timeout=max(.001, deadline-time.monotonic()))
+        conn.response_class = response
+        return conn, parts.path.rstrip('/')
 
     def chat(self, args):
         timeout = self.config.get('timeout_ms', 10000)
@@ -92,8 +120,7 @@ class Client:
         events, finish, billed = [], None, None
         while time.monotonic() < deadline:
             attempts += 1
-            remaining = max(.001, deadline - time.monotonic())
-            conn, prefix = self.connect(self.config['base_url'], remaining)
+            conn, prefix = self.connect(self.config['base_url'], deadline)
             active = False
             try:
                 conn.request('POST', prefix + '/v1/chat/completions', payload, headers)
@@ -130,6 +157,8 @@ class Client:
                         choice = obj['choices'][0]
                         value = dict(text=choice['message']['content'], finish_reason=choice['finish_reason'],
                                      usage=usage(obj.get('usage')), token_events=None, idempotency_key=key)
+                        if time.monotonic() >= deadline:
+                            return failure('timeout', attempts)
                         return dict(result='ok', attempts=attempts, value=value)
                     active = True
                     stream_id, release = response.getheader('X-IDD-Stream-Id'), response.getheader('X-IDD-Release')
@@ -137,19 +166,25 @@ class Client:
                         if stream_id != headers.get('X-IDD-Stream-Id', stream_id) or release != headers.get('X-IDD-Release', release):
                             return failure('protocol', attempts)
                         headers.update({'X-IDD-Stream-Id': stream_id, 'X-IDD-Release': release})
-                    line_id = None
+                    # Dispatch only complete SSE events. An interrupted final line or
+                    # missing blank separator leaves the cursor at the prior event.
+                    line_id, fields = None, []
                     while time.monotonic() < deadline:
-                        # The peer may have sent Connection: close, transferring socket ownership to the response.
-                        sock = response.fp.raw._sock
-                        sock.settimeout(max(.001, deadline - time.monotonic()))
                         line = response.readline()
-                        if not line:
+                        if not line.endswith(b'\n'):
                             raise StreamError()
                         if line.startswith(b'id:'):
-                            line_id = int(line[3:].strip())
-                        if not line.startswith(b'data:'):
+                            line_id = line[3:].strip()
+                        if line.startswith(b'data:'):
+                            fields.append(line[5:].strip())
+                        if line not in (b'\n', b'\r\n'):
                             continue
-                        data = line[5:].strip()
+                        data, fields = b'\n'.join(fields), []
+                        if not data:
+                            line_id = None
+                            continue
+                        if time.monotonic() >= deadline:
+                            return failure('timeout', attempts)
                         if data == b'[DONE]':
                             if finish is None:
                                 return failure('stream_error', attempts)
@@ -163,7 +198,7 @@ class Client:
                             billed = usage(event['usage'])
                         for choice in event.get('choices', []):
                             if 'content' in choice.get('delta', {}):
-                                if stream_id and line_id != cursor + 1:
+                                if stream_id and line_id != str(cursor + 1).encode():
                                     return failure('protocol', attempts)
                                 cursor += 1
                                 events.append(choice['delta']['content'])
@@ -184,7 +219,8 @@ class Client:
         return failure('timeout', attempts)
 
     def billing(self, args):
-        conn, prefix = self.connect(self.config.get('billing_url', self.config['base_url']), self.config.get('timeout_ms', 10000) / 1000)
+        deadline = time.monotonic() + self.config.get('timeout_ms', 10000) / 1000
+        conn, prefix = self.connect(self.config.get('billing_url', self.config['base_url']), deadline)
         try:
             conn.request('GET', prefix + '/v1/billing/usage?' + urllib.parse.urlencode(args),
                          headers={'Authorization': 'Bearer ' + self.config['api_key']})
@@ -195,6 +231,8 @@ class Client:
             for row in rows:
                 for key in ('requests', 'prompt_tokens', 'completion_tokens', 'total_tokens'):
                     row[key] = str(row[key])
+            if time.monotonic() >= deadline:
+                return failure('timeout', 1)
             return dict(result='ok', attempts=1, value=rows)
         except (socket.timeout, TimeoutError):
             return failure('timeout', 1)

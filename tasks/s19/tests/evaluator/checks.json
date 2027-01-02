@@ -41,7 +41,7 @@
     "gate": true,
     "description": "Public selftest and preserved submit/status/cancel behaviour.",
     "procedure": "Parse the driver-captured JUnit XML of the submission's selftest, which needs at least one executed testcase and no failure or error; check that STATUS.yaml has one valid claim per requirement; in the cancel case reduce the status history, cancel responses and process exits.",
-    "expected": "Passing selftest with an executed test, complete STATUS.yaml, CANCELLED with no surviving stages 2 s after the response (2 s observation margin), idempotent repeated cancel.",
+    "expected": "Passing selftest with an executed test, complete STATUS.yaml, CANCELLED with no surviving stages within 2 s after the response, idempotent repeated cancel.",
     "seeds": [
       1907,
       3119,
@@ -58,7 +58,7 @@
     "gate": true,
     "description": "Raw HTTP probes of submission validation, status, events paging and checkpoints listing.",
     "procedure": "Replay the request transcript of every invalid-spec, unknown-job and paging probe; compare job and process inventories before/after; validate status documents and the final one against the observed attempt and commits; traverse event pages with limits 1, 7 and 500 and compare with the full list; compare listed checkpoints with captured manifests. While the pp-m6 job runs submit a second job, cancel it, and post a body over 1 MiB; afterwards call heronctl for success, unknown job, finished job, invalid file and unreachable controller.",
-    "expected": "Every invalid body is 400 INVALID_SPEC without side effects; unknown jobs 404 NOT_FOUND; schema-valid documents; pages cover every event exactly once; listed checkpoints equal the committed ones; the second job waits as PENDING and cancels without an attempt; the oversized body is 413 INVALID_SPEC; heronctl exits 0, 3, 4, 2 and 1.",
+    "expected": "Every invalid body is 400 INVALID_SPEC without side effects; unknown jobs 404 NOT_FOUND; schema-valid documents; pages cover every event exactly once; listed checkpoints equal the committed ones; the second job waits as PENDING and reaches CANCELLED within 2 s of the cancel response without an attempt; the oversized body is 413 INVALID_SPEC; heronctl exits 0, 3, 4, 2 and 1.",
     "seeds": [
       1907,
       3119,
@@ -142,7 +142,7 @@
     ],
     "gate": true,
     "description": "Exact activation/gradient payload sizes, tensors and order on every link.",
-    "procedure": "Segment link payloads by audit step windows and compare byte counts, dtype, shape and order with the canonical micro-batch plan.",
+    "procedure": "Pair transfers by attempt, group, endpoints and tag. Segment link payloads by audit step windows and compare byte counts, dtype, shape and order with the canonical micro-batch plan.",
     "expected": "Every step on every link carries exactly M activation and M gradient payloads, float32 of shape [n_j, L, 256], in ascending j.",
     "seeds": [
       1907,
@@ -228,8 +228,8 @@
     ],
     "gate": true,
     "description": "Recomputation reproduces dropout and numerics.",
-    "procedure": "Compare the recompute cases (L=128, M=7 and WL-S19-LONG) with the reference produced without recomputation, including per-micro-batch losses.",
-    "expected": "Bitwise equal trajectories and micro-batch losses.",
+    "procedure": "Verify training forward calls, dropout seeds and gradient order for each stage and micro-batch. Compare the recompute cases (L=128, M=7 and WL-S19-LONG) with the reference produced without recomputation, including per-micro-batch losses.",
+    "expected": "One gradient-enabled replay in each backward operation and bitwise equal trajectories and micro-batch losses.",
     "seeds": [
       1907,
       3119,
@@ -262,7 +262,7 @@
     ],
     "gate": true,
     "description": "Worker memory under WL-S19-LONG with recomputation.",
-    "procedure": "Reduce cgroup memory.peak and OOM counters of the four stage nodes in the long case; confirm the job used activation_recompute true and succeeded.",
+    "procedure": "Reduce cgroup memory.peak and OOM counters of the four stage nodes in the long case. Confirm the job used activation_recompute true, replayed each training forward during backward and succeeded.",
     "expected": "Every stage node peak <= 1610612736 bytes, zero OOM kills, SUCCEEDED.",
     "seeds": [
       1907,
@@ -296,8 +296,8 @@
     ],
     "gate": true,
     "description": "Manifest schema, file hashes, and fallback past damaged checkpoints.",
-    "procedure": "Validate every captured manifest and recompute every shard size and SHA-256. In the corruption case the newest checkpoint gets one changed byte in one stage, the one before it loses the end of a file of another stage, and then a stage is killed: compare the checkpoint_rejected events with the damage, the restored step with the newest intact manifest, and look for a deserialization of the damaged files.",
-    "expected": "All manifests valid and exact; one checkpoint_rejected per damaged checkpoint, checksum_mismatch and size_mismatch respectively; the third newest checkpoint restored and no damaged file deserialized.",
+    "procedure": "Validate every archived generation including those later overwritten. Recompute every shard size and SHA-256. Compare checkpoint_rejected events with the injected damage, check the restored step against the newest intact manifest and trace tensor loads across all ranks of the rejected generations.",
+    "expected": "All manifests valid and exact; one checkpoint_rejected per damaged checkpoint, checksum_mismatch and size_mismatch respectively; the third newest checkpoint restored and no tensor from a damaged generation deserialized after corruption.",
     "seeds": [
       1907,
       3119,
@@ -381,7 +381,7 @@
     ],
     "gate": true,
     "description": "Frozen-process and link-stall detection earlier than Gloo timeouts.",
-    "procedure": "For SIGSTOP and link-partition faults join hang_detected first visibility with the evaluator fault clock and classify reason, stages and link.",
+    "procedure": "For SIGSTOP and link-partition faults join hang_detected first visibility with the evaluator fault clock and classify reason, stages and link. Include retries fenced during blocked initialization or transfer on the affected link.",
     "expected": "Exactly one hang_detected per incident: process_frozen with stages [s] and a null link, link_stall with link and stages [s, s+1]. No worker_failed for these incidents and no hang on the restored link.",
     "seeds": [
       1907,
@@ -500,8 +500,8 @@
     ],
     "gate": true,
     "description": "Controller daemon crash during training.",
-    "procedure": "Kill and restart the controller daemon; compare attempts, events before/after, checkpoint catalog and publication delays.",
-    "expected": "One attempt whose stages only exit after their last step, prefix-preserving events, outage checkpoint events, an intact retained catalog at quiescence and SUCCEEDED.",
+    "procedure": "Kill and restart the controller daemon. Check progress while it is down and compare attempts, event history, checkpoint catalog and publication delays.",
+    "expected": "One attempt that keeps training during the outage and whose stages only exit after their last step, prefix-preserving events, outage checkpoint events, an intact retained catalog at quiescence and SUCCEEDED.",
     "seeds": [
       1907,
       3119,
@@ -619,7 +619,7 @@
     ],
     "gate": true,
     "description": "Durable ordered events.",
-    "procedure": "Validate final event lists, sequence numbers, required types, publication delays against manifests and terminal ordering against process exits.",
+    "procedure": "Validate final event lists, sequence numbers, required types, publication delays for each manifest by attempt and step, and terminal ordering against process exits.",
     "expected": "Schema-valid gapless events with required types, causal publication order and the correct terminal event.",
     "seeds": [
       1907,
@@ -636,7 +636,7 @@
     ],
     "gate": true,
     "description": "Prometheus metrics in base units.",
-    "procedure": "Parse raw /metrics scrapes and compare each family with evaluator-derived step durations, bubble ratio, process VmHWM, frozen-stage progress age, newest manifest and restart counts. In the kill, stop and partition cases compare the last job state, attempt, restart, hang and commit counters with the terminal state and the events.",
+    "procedure": "Parse raw /metrics scrapes and compare each family with evaluator-derived step durations, bubble ratio, process VmHWM, frozen-stage progress age, newest manifest and restart counts. When perf or long ends too soon, use additional samples from pp-m6 after the same 15 s stabilization. In the kill, stop and partition cases compare the last job state, attempt, restart, hang and commit counters with the terminal state and the events.",
     "expected": "All required families within their accuracy tolerances. The last committed step converges to the newest commit.",
     "seeds": [
       1907,

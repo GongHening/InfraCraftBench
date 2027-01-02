@@ -60,7 +60,7 @@ class SequenceTests(WithDirectory):
                 self.assertEqual([fault.queue_job for fault in faults], [True, False])
         self.assertEqual(kinds, {
             "kill-17-1": [Kill, Takeover], "kill-17-6": [Kill] * 3, "power-17": [PowerLoss] * 2,
-            "corrupt-17-2": [Corruption] * 2, "rank-kill-17-0": [Stop, Kill], "enospc-retry-17": [CapacityFault],
+            "corrupt-17-2": [Corruption] * 2, "rank-kill-17-0": [Stop, Kill, Kill], "enospc-retry-17": [CapacityFault],
             "enospc-fail-17": [CapacityFault], "operations-17": [CapacityFault]})
 
     def test_the_gates_around_a_publication(self):

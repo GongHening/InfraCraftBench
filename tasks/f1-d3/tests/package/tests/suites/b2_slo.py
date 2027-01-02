@@ -69,15 +69,15 @@ def _run(ctx, name, workload, rate, thresholds):
     window = ctx.cal.get('fast_load_window_s', min(default, 150) if ctx.quick else default)
     warmup = ctx.cal.get('fast_load_warmup_s', 60)
     args = run_args(ctx, name, workload, rate, window, warmup, thresholds)
+    paired = workload == 'WL-F1-A'
+    if paired:
+        args.append('--verify-keys')
     tool_result(ctx, args, name, 1500)
     summary = json.loads((ctx.out / (name + '.json')).read_text())
     ctx.check(summary['window_s'] == window and summary['warmup_s'] == warmup and summary['rate'] == rate,
               'load did not use the required window/warmup/rate')
-    paired = workload == 'WL-F1-A'
     # WL-F1-E uses an absolute threshold for the SCAN diagnostic.
     judge_load(ctx, summary, None if paired else thresholds)
-    if paired:
-        _paired_metrics(ctx, name, summary, thresholds)
     # SCAN's load-tool validator accepts an empty page. Independently establish
     # non-vacuity and exact stable range contents after the writer load finishes.
     with Wire(ctx) as c:
@@ -90,3 +90,4 @@ def _run(ctx, name, workload, rate, thresholds):
                       'SCAN workload did not preserve its loaded keys')
     if paired:
         verify_put_witness(ctx, summary)
+        _paired_metrics(ctx, name, summary, thresholds)

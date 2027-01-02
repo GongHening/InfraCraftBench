@@ -17,7 +17,7 @@
 #include <time.h>
 #include <unistd.h>
 
-typedef int (*observe_fn)(pid_t, uid_t, const char *, const char *, const char *, long);
+typedef int (*observe_fn)(pid_t, uid_t, const char *, const char *, const char *, long, off_t);
 struct device {
     int root;
     struct fuse *fs;
@@ -26,9 +26,13 @@ struct device {
 
 static struct device *device(void) { return fuse_get_context()->private_data; }
 
-static int observe(const char *op, const char *path, const char *other, long size) {
+static int observe_at(const char *op, const char *path, const char *other, long size, off_t offset) {
     struct fuse_context *ctx = fuse_get_context();
-    return device()->observe(ctx->pid, ctx->uid, op, path, other, size);
+    return device()->observe(ctx->pid, ctx->uid, op, path, other, size, offset);
+}
+
+static int observe(const char *op, const char *path, const char *other, long size) {
+    return observe_at(op, path, other, size, 0);
 }
 
 static int attributes(const char *path, struct stat *st, struct fuse_file_info *fi) {
@@ -77,7 +81,7 @@ static int write_file(const char *path, const char *buf, size_t count, off_t off
     if (rc) return rc;
     ssize_t n = pwrite(fi->fh, buf, count, off);
     if (n <= 0) return n < 0 ? -errno : 0;
-    rc = observe("write", path, NULL, n);
+    rc = observe_at("write", path, NULL, n, off);
     return rc ? rc : (int)n;
 }
 

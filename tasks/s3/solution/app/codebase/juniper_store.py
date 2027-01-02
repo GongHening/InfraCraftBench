@@ -133,10 +133,10 @@ def declared(transaction):
     return 2 * sum(sum(sizes.values()) for sizes in transaction["ranks"].values())
 
 
-def required(state, key):
-    """Quota bytes to reserve for the generation in flight, in both tiers."""
+def required(state, key, journal_bytes):
+    """Both tiers, the resident journals and room for atomic metadata replacements."""
     transaction = state["transactions"][key]
-    total = declared(transaction) + 2 * MANIFEST_BYTES + JOURNAL_BYTES
+    total = declared(transaction) + 2 * MANIFEST_BYTES + journal_bytes + max(JOURNAL_BYTES, 2 * journal_bytes)
     if int(key) + 1 == state["spec"]["max_steps"]:
         total += 2 * transaction["ranks"]["0"]["model.safetensors"]
     return total
@@ -146,28 +146,28 @@ def quota(state):
     return int(decimal.Decimal(str(state["spec"]["ckpt_quota_gb"])) * 1_000_000_000)
 
 
-def shortfall(state, key):
+def shortfall(state, key, journal_bytes):
     """Quota bytes the generation in flight lacks once everything being erased is gone."""
-    return required(state, key) + sum(map(footprint, state["commits"].values())) - quota(state)
+    return required(state, key, journal_bytes) + sum(map(footprint, state["commits"].values())) - quota(state)
 
 
-def waits_for_space(state):
+def waits_for_space(state, journal_bytes):
     """Whether the active cohort can only write its next generation once a committed one is gone."""
     return state["active"] is not None and any(
-        len(transaction["ranks"]) == 4 and not transaction["ready"] and shortfall(state, key) > 0
+        len(transaction["ranks"]) == 4 and not transaction["ready"] and shortfall(state, key, journal_bytes) > 0
         for key, transaction in state["transactions"].items())
 
 
-def unwanted(state, key, steps):
+def unwanted(state, key, steps, journal_bytes):
     """Whether a generation is to be erased. steps lists the valid commits, whose newest always stays."""
     if key not in state["commits"]:
         return key in state["removing"]
     if sum(step > int(key) for step in steps) >= state["spec"]["checkpoint"]["keep_last"]:
         return True
     if int(key) in steps:
-        return int(key) != steps[-1] and waits_for_space(state)
+        return int(key) != steps[-1] and waits_for_space(state, journal_bytes)
     # The next switch reports a damaged generation, so it stays while a cohort is active.
-    return state["active"] is None or waits_for_space(state)
+    return state["active"] is None or waits_for_space(state, journal_bytes)
 
 
 def withdraw(state, key):
@@ -297,6 +297,15 @@ class Store:
 
     def save(self, job, state):
         atomic_json(self.data / job / "state.json", state)
+
+    def journal_bytes(self):
+        """Count actual transaction files, including any shadow left by a crashed writer."""
+        files = {}
+        for path in self.data.rglob("*"):
+            if path.is_file():
+                stamp = path.stat()
+                files[stamp.st_dev, stamp.st_ino] = stamp.st_size
+        return sum(files.values())
 
     def wake(self, job):
         """Let the janitor and all waiting requests look at the journal again. The caller holds cv."""
@@ -497,10 +506,11 @@ class Store:
         if len(transaction["ranks"]) < 4:
             return False
         kept = footprint(commits[max(commits, key=int)]) if commits else 0
-        if required(state, key) + kept > quota(state):
+        journals = self.journal_bytes()
+        if required(state, key, journals) + kept > quota(state) and len(commits) <= 1 and not state["removing"]:
             raise OSError(errno.ENOSPC, "the quota cannot hold this generation beside the newest commit")
         # The remains of an earlier cohort's try at this step have the same remote names.
-        if key in state["removing"] or shortfall(state, key) + sum(state["removing"].values()) > 0:
+        if key in state["removing"] or shortfall(state, key, journals) + sum(state["removing"].values()) > 0:
             return False
         observe("reservation", job=job, attempt=transaction["attempt"], step=int(key), ranks=transaction["ranks"],
                 terminal=int(key) + 1 == state["spec"]["max_steps"])
@@ -704,7 +714,7 @@ class Store:
             with self.exclusive(job, "owner"), contextlib.ExitStack() as pin:
                 steps = self.catalog(job)
                 with self.cv:
-                    if not unwanted(self.state(job), key, steps):
+                    if not unwanted(self.state(job), key, steps, self.journal_bytes()):
                         continue
                 try:
                     if directory.exists():

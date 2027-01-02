@@ -5,7 +5,10 @@ from __future__ import annotations
 
 import contextlib
 from functools import partial
+import json
+import math
 import random
+import threading
 import time
 
 from native_grader.context import Inconclusive
@@ -63,27 +66,71 @@ def mass_expiry(ctx):
 @contextlib.contextmanager
 def observed(ctx, name, probes):
     """Run WL-F1-A and the prober beside the block, then judge the periods that the block adds to the list."""
-    job = LoadJob(ctx, run_args(ctx, name, window=600, warmup=0, no_load=True), name)
+    path = ctx.out / f"{name}-load.jsonl"
+    args = run_args(ctx, name, window=600, warmup=0, no_load=True)
+    job = LoadJob(ctx, [*args, "--progress-jsonl", str(path)], name)
     try:
         job.wait_active()
         with Prober(ctx, probes, name + "-probe") as prober:
-            periods, answered, since = [], _gets_answered(ctx), time.monotonic()
+            periods, since = [], time.monotonic()
             yield periods
-            rate = (_gets_answered(ctx) - answered) / (time.monotonic() - since)
+            until = time.monotonic()
             if job.proc.poll() is not None:
                 raise Inconclusive("the generator of WL-F1-A ended before the observation")
             report = prober.stop()
-        ctx.note(name + "_gets_per_second", round(rate))
-        ctx.check(rate >= 0.25 * ctx.cal["rate_A"], f"WL-F1-A got only {rate:.0f} GETs per second answered")
-        judge(ctx, name, report, periods)
     finally:
         job.stop()
+    # Terminating the still-running generator can interrupt its last line.
+    records = [json.loads(line) for line in path.read_bytes().splitlines(keepends=True) if line.endswith(b"\n")]
+    check_overlap(ctx, name, records, [(since, until), *periods])
+    judge(ctx, name, report, periods)
 
 
-def _gets_answered(ctx) -> float:
-    label = ctx.params["observability"]["label_op"]
-    return sum(value for labels, value in ctx.metrics().series(ctx.metric_name("requests_total"))
-               if labels.get(label) == "GET")
+def check_overlap(ctx, name, records, periods):
+    """Use only idload traffic. Compare cumulative client counts inside each second,
+    including the seconds around each expiry, the SCANs and reclamation."""
+    counters = ("scheduled", "sent", "answered", "ok", "failed")
+    for row in records:
+        if not isinstance(row, dict) or type(row.get("at_ns")) is not int:
+            raise Inconclusive("invalid WL-F1-A progress record")
+        for op in ("GET", "PUT"):
+            c = row.get(op)
+            if (not isinstance(c, dict) or any(type(c.get(k)) is not int or c[k] < 0 for k in counters)
+                    or not c["ok"] <= c["answered"] <= c["sent"] <= c["scheduled"]
+                    or c["ok"] + c["failed"] > c["scheduled"]):
+                raise Inconclusive(f"invalid WL-F1-A {op} counters")
+    if any(a["at_ns"] >= b["at_ns"] or any(a[op][k] > b[op][k] for op in ("GET", "PUT") for k in counters)
+           for a, b in zip(records, records[1:])):
+        raise Inconclusive("WL-F1-A progress counters went backwards")
+
+    def samples(start, end):
+        rows = [r for r in records if start <= r["at_ns"] / 1e9 <= end]
+        if len(rows) < 2:
+            raise Inconclusive("missing WL-F1-A progress records during the observation")
+        return rows[0], rows[-1]
+
+    first, last = samples(*periods[0])
+    rate = (last["GET"]["answered"] - first["GET"]["answered"]) * 1e9 / (last["at_ns"] - first["at_ns"])
+    ctx.note(name + "_gets_per_second", round(rate))
+    ctx.check(rate >= 0.25 * ctx.cal["rate_A"], f"WL-F1-A got only {rate:.0f} GETs per second answered")
+    observations = []
+    for begin, end in periods:
+        first, last = samples(begin, end)
+        observations.append({"begin": begin, "end": end,
+                             **{op: {k: last[op][k] - first[op][k] for k in counters} for op in ("GET", "PUT")}})
+        # Include a final overlapping second if the period is not an integer number of seconds.
+        for index in range(math.ceil(end - begin)):
+            start = max(begin, min(begin + index, end - 1))
+            a, b = samples(start, min(end, start + 1))
+            for op in ("GET", "PUT"):
+                delta = {k: b[op][k] - a[op][k] for k in counters}
+                queued = b[op]["scheduled"] - b[op]["sent"]
+                if not delta["scheduled"]:
+                    raise Inconclusive(f"no WL-F1-A {op} arrivals in an observed second")
+                ctx.check(delta["sent"] > 0 and delta["answered"] > 0,
+                          f"no WL-F1-A {op} progress {start - periods[0][0]:.2f} s into {name}: "
+                          f"{delta}, scheduled but not sent: {queued}")
+    ctx.note(name + "_load_periods", observations)
 
 
 def judge(ctx, name, report, periods) -> None:
@@ -222,21 +269,31 @@ class Sets:
 
     def scan_dead_keys(self, seconds: float = 3.0) -> tuple[float, float]:
         """Two connections SCAN the range of dead keys again and again. The only right answer is an empty last page."""
-        begin = time.monotonic()
+        def start():
+            nonlocal begin
+            begin = time.monotonic()
 
-        def scan() -> int:
+        begin = 0.0
+        ready = threading.Barrier(2, action=start)
+
+        def scan(c) -> int:
             count = 0
-            with Wire(self.ctx) as c:
-                while time.monotonic() < begin + seconds:
-                    page = c.scan(b"x", b"y", 1000)
-                    self.ctx.check(page.fields == {"Entries": [], "NextCursor": b""},
-                                   f"a SCAN of keys that have expired returned {len(page['Entries'])} entries and a "
-                                   f"cursor of {len(page['NextCursor'])} bytes")
-                    count += 1
+            ready.wait()
+            while time.monotonic() < begin + seconds:
+                page = c.scan(b"x", b"y", 1000)
+                self.ctx.check(page.fields == {"Entries": [], "NextCursor": b""},
+                               f"a SCAN of keys that have expired returned {len(page['Entries'])} entries and a "
+                               f"cursor of {len(page['NextCursor'])} bytes")
+                count += 1
             return count
 
-        self.ctx.note("scans_of_dead_keys", run_all([scan, scan]))
-        return begin, time.monotonic()
+        with Wire(self.ctx) as first, Wire(self.ctx) as second:
+            counts = run_all([partial(scan, first), partial(scan, second)])
+            end = time.monotonic()
+        self.ctx.note("scans_of_dead_keys", counts)
+        if not all(counts):
+            raise Inconclusive("both connections must SCAN the dead keys during the observation")
+        return begin, end
 
     def fill_up(self) -> None:
         """Fill the store to its capacity and compare its memory with the bound for one connection."""

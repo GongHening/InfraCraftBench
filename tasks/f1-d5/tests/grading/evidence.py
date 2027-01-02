@@ -108,7 +108,7 @@ def durable_order(record,acks,batch=False):
     traces=rows(record,'durable_events');voters=set(rows(record,'voters',3));require(len(voters)>=3,'durability voter fixture')
     for e in acks:
         limit=ns(e,'ack_ns')+(1_000_000_000 if batch else 0)
-        durable={x['node'] for x in traces if e['id'] in x['write_ids'] and x['node'] in voters and x['call'] in ('fsync','fdatasync','O_SYNC','O_DSYNC') and x['errno']==0 and x['return_ns']<=limit}
+        durable={x['node'] for x in traces if e['id'] in x['write_ids'] and x['node'] in voters and x['call'] in ('fsync','fdatasync') and x['errno']==0 and x['return_ns']<=limit}
         require(len(durable)>len(voters)//2,'acknowledgment preceded durable quorum')
 
 def session_crossing(record,boundary):

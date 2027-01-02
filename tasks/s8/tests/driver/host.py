@@ -81,6 +81,12 @@ class Guest:
                 "--entrypoint", "python3"]
         if self.role == "sut" and os.environ.get("S8_TIMING_STORAGE") == "tmpfs":
             args[-4:-2] = ["--tmpfs", f"/data:rw,mode=0755,size={self.budget}"]
+        if self.role == "sut" and os.environ.get("S8_POWER_ENABLED"):
+            # Flush images count against the overall work budget, outside
+            # each participant data volume and its physical byte accounting.
+            images = self.work / "snapshots"
+            images.mkdir(mode=0o700, exist_ok=True)
+            args[-2:-2] = ["-v", f"{images}:/s8/snapshots:rw"]
         if self.peer:
             args[2:2] = ["--cap-add=NET_ADMIN"]
         if self.role == "client":

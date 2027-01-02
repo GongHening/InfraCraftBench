@@ -228,7 +228,9 @@ Pods. It needs no request from outside.
   deleted.
 * resume: only from CANCELLED or FAILED; continues the same job ID from the latest
   committed checkpoint, keeping version numbers, the content of every published version
-  and the event sequence. Resume of PENDING, RUNNING or SUCCEEDED is 409
+  and the event sequence. If returning the job to PENDING would exceed the tenant's
+  `max_active_jobs`, return 429 QUOTA_EXCEEDED and leave the job unchanged.
+  Resume of PENDING, RUNNING or SUCCEEDED is 409
   FAILED_PRECONDITION.
 
 ## Admission and quotas
