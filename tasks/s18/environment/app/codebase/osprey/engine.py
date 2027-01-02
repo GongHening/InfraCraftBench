@@ -75,7 +75,8 @@ class ReplicatedEngine:
     def end_slot(self, step: int, slot: int, loss: float) -> None:
         self.losses[slot] = loss
 
-    def step(self, step: int) -> dict:
+    def step(self, step: int, update) -> dict:
+        # The legacy optimizer still updates replicated state directly.
         dist.all_reduce(self.bucket, op=dist.ReduceOp.SUM)
         lr = self.optimizer.param_groups[0]["lr"]
         self.optimizer.step()

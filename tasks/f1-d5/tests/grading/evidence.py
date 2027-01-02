@@ -8,6 +8,8 @@ import json
 import math
 from pathlib import Path
 from model import Incomplete,Violation,require,check_history,b64
+from clock_evidence import CLOCK_OFFSETS
+from clock_replay import replay_windows
 from probes import validate_table
 from workload import schedule
 import re
@@ -49,6 +51,8 @@ def histories(record,minimum=20):
 def receipt(record):
     r=need(record,'fault');a,b=interval(r);require(r['scenario']==record['scenario'],'wrong injected fault scenario')
     targets=rows(r,'targets');w=need(r,'witness');kind=need(w,'kind')
+    if record['scenario'] in CLOCK_OFFSETS and kind != 'clock':
+        raise Incomplete('missing service clock fault witness')
     if kind=='process':
         require(int(w['pid_before'])>0 and w['alive_after'] is False,'process fault not independently witnessed')
     elif kind=='powerloss':
@@ -65,10 +69,14 @@ def receipt(record):
     elif kind=='freeze':
         require(w['state_while_frozen']=='FROZEN' and w['same_pid_after'] is True,'freeze not witnessed');require(0<b-a<=10_000_000_000,'freeze exceeds fault model')
     elif kind=='clock':
-        offsets=[p['server_realtime_ns']-p['reference_realtime_ns'] for p in rows(w,'clock_pairs',10)]
+        offsets=[ns(p,'server_realtime_ns')-ns(p,'reference_realtime_ns') for p in rows(w,'clock_pairs',10)]
         require(all(abs(x)<=210_000_000 for x in offsets),'clock outside model')
         if record['scenario']=='leader_clock_back':require(max(offsets)<=-170_000_000,'leader clock was not moved backward')
         elif record['scenario']=='follower_clock_forward':require(min(offsets)>=170_000_000,'follower clock was not moved forward')
+        if record['scenario'] in CLOCK_OFFSETS:
+            role = replay_windows(rows(w, 'service_events', 7), record['scenario'], need(record, 'seed'))
+            if targets != [role]:
+                raise Incomplete('service clock observations do not cover the fault target')
     elif kind=='disk':
         samples=rows(w,'syscalls')
         if record['scenario']=='fsync_eio':require(any(x['call'] in ('fsync','fdatasync') and x['errno']=='EIO' for x in samples),'fsync EIO absent')

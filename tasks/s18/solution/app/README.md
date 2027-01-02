@@ -25,7 +25,9 @@ world size bit for bit. The interfaces are in `task/interfaces/`.
 gradient only for the blocks it owns. After each slot the ranks send their
 gradient to the owners, who add the contributions in slot order. Of the memory
 table only the rows that a slot has read travel. The gradients of one slot are
-exchanged while the next slot computes.
+exchanged while the next slot computes. Each owner passes its local gradient
+and both moments to the immutable update callback once per active block,
+then broadcasts its updated parameters.
 
 **Saves.** `checkpoint()` copies the owned blocks and returns. A background
 thread writes and fsyncs the shard. Rank 0 collects the entries of all shards,

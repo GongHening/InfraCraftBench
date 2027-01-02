@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import socket
+import time
 
 SOCKET_PATH = "/run/idd/audit.sock"
 
@@ -28,5 +29,21 @@ class Audit:
         self.socket.sendall(data)
         self.sequence += 1
 
+    def stop_before(self) -> int:
+        """The process_start reply. Zero means no scheduled stop boundary."""
+        reply = self.socket.recv(1)
+        if not reply:
+            raise RuntimeError("missing process_start acknowledgement")
+        return reply[0]
+
     def close(self):
         self.socket.close()
+
+
+def poll_stop(engine, step, stop_before):
+    """At a scheduled boundary, wait for a real, rank-consistent stop."""
+    while not engine.should_stop():
+        if not stop_before or step < stop_before:
+            return False
+        time.sleep(0.05)
+    return True

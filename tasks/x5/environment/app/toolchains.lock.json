@@ -14,7 +14,7 @@
     "container_engine": "docker or podman with the evaluator's offline registry"
   },
   "external_assets": {
-    "simaccel": "SimAccel daemon interface 0.3 (task/interfaces/simaccel.md), provided per device worker",
+    "simaccel": "SimAccel daemon interface 0.3 and its result service (task/interfaces/simaccel.md and task/interfaces/simaccel-replay.md), provided per device worker",
     "runtime": "f3-runtime-v1 lock, frozen torch/numpy/safetensors wheels and image (task/interfaces/environment.md)",
     "corpus": "corpus-v1 (evaluator asset uploaded through the object API)",
     "witness": "evaluator lease service (task/interfaces/witness.md)",

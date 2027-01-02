@@ -10,6 +10,10 @@ cd "$stage"
 export PYTHONDONTWRITEBYTECODE=1
 export PYTHONPATH="$PWD/src:$PWD/infrastructure:$PWD/infrastructure/simaccel/oracle"
 python3 -m unittest discover -s tests
+replay_tests=infrastructure/simaccel/client/tests
+echo "Testing $replay_tests"
+PYTHONPATH="$PWD/infrastructure/simaccel/client/python:$PYTHONPATH" \
+    python3 -m unittest discover -s "$replay_tests" -p 'test_replay*.py'
 for tests in tasks/*/tests; do
     if [[ -d $tests/native_grader ]]; then
         python3 -m compileall -q "$tests/native_grader"

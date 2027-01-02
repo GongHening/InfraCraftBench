@@ -8,6 +8,8 @@ import struct
 HEADER = struct.Struct("<8sIIIIQ")
 SEQ = struct.Struct("<QQQQQQIIIHH")
 TOKEN = struct.Struct("<QQQQQIIIIQQ")
+STEP = struct.Struct("<QQQ8xQ88xII16x")  # id, epoch, accept, release, entries, sampled
+ENTRY = struct.Struct("<QQIII")
 
 
 def read_family(root, prefix, magic, expected_version, fields, sink, artifacts):
@@ -49,7 +51,35 @@ def release_catalogue(core, catalogue):
     return releases
 
 
-def sequences(root, sink, device, region, releases):
+def read_steps(root, sink, artifacts, observed, refs):
+    """Join every completed Step, including work with NO_SAMPLE, to its sequence."""
+    entries = read_family(root, "ent", b"SIMAENT1", 2, ENTRY, sink, artifacts)
+    sampled = {}
+    for inc, source, rec in read_family(root, "step", b"SIMASTP1", 1, STEP, sink, artifacts):
+        step, epoch, start, end, count, expected = rec
+        samples = 0
+        for _ in range(count):
+            entry_inc, entry_source, (ident, handle, pos, size, flags) = next(entries)
+            if (inc, step) != (entry_inc, ident):
+                raise ValueError("Step and entry logs disagree")
+            key = (inc, epoch, handle)
+            observed[key]["steps"].append({"step_id": step, "start_ns": start, "end_ns": end,
+                                           "pos_last": pos + size - 1})
+            refs[key].update((source, entry_source))
+            if not (flags & 2):
+                sampled.setdefault(key, []).append((step, end, pos + size - 1))
+                samples += 1
+        if samples != expected:
+            raise ValueError("Step sample count differs from the entry log")
+    if next(entries, None) is not None:
+        raise ValueError("entry without a Step")
+    for key, row in observed.items():
+        tokens = [(t["step_id"], t["end_ns"], t["pos_last"]) for t in row["tokens"]]
+        if sampled.get(key, []) != tokens:
+            raise ValueError("sampled Step entries differ from the token log")
+
+
+def sequences(root, sink, device, region, releases, *, detailed=False):
     tags_path = root / "tags.log"
     tags_record = sink.put(tags_path.read_bytes())
     tags = parse_tags(tags_path)
@@ -64,6 +94,8 @@ def sequences(root, sink, device, region, releases):
                 observed[identity] = {"tag": tags[(inc,tag)], "device": device, "region": region,
                                       "release": releases[model], "adapter": releases[lora], "seq_id": str(handle),
                                       "opened_ns": stamp, "closed_ns": None, "tokens": []}
+                if detailed:
+                    observed[identity].update(epoch=epoch, steps=[])
                 refs[identity] = set()
             elif flags & 1 == 0:
                 raise ValueError(f"duplicate sequence open for {identity}")
@@ -80,8 +112,10 @@ def sequences(root, sink, device, region, releases):
         row = observed[identity]
         if (row["tag"], row["release"], row["adapter"]) != (tags[(inc,tag)], releases[model], releases[lora]):
             raise ValueError("token identity differs from sequence open")
-        row["tokens"].append({"token": token, "pos_last": position, "end_ns": stamp})
+        row["tokens"].append({"token": token, "pos_last": position, "end_ns": stamp, "step_id": step})
         refs[identity].add(source)
+    if detailed:
+        read_steps(root, sink, artifacts, observed, refs)
     for identity, row in observed.items():
         document = {"incarnation": identity[0], "epoch": str(identity[1]), "sequence": str(identity[2]),
                     "tags": tags_record, "files": {name: artifacts[name] for name in sorted(refs[identity])}}

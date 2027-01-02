@@ -27,7 +27,8 @@ def build(build_server=None):
     out.mkdir(exist_ok=True)
     for name in ('bin','sdk/python','sdk/go','sdk/typescript','support','service','task/interfaces'):
         (out/name).mkdir(parents=True,exist_ok=True)
-    shutil.copy2(ROOT/'support/kvp.py',out/'support/kvp.py')
+    for helper in ('kvp.py', 'service_clock.py', 'service_clock.cjs'):
+        shutil.copy2(ROOT/'support'/helper, out/'support'/helper)
     shutil.copy2(ROOT/'sdk/python/testee.py',out/'sdk/python/testee.py')
     shutil.copy2(ROOT/'task/interfaces/kvp.json',out/'task/interfaces/kvp.json')
     if build_server is None:
@@ -66,7 +67,7 @@ def main(*, build_server=None, server_command=starter_server_command,
         # The inventory must be accessible at the same read-only path on every node.
         for n in nodes:
             command=server_command(n,path,inv['config'])
-            request(n,'POST','/v1/services',{'name':'storage','command':command,'env':{},'restart':'never'})
+            request(n,'POST','/v1/services',{'name':'storage','command':command,'env':{'PATH':'/usr/local/node/bin:/usr/local/bin:/usr/bin:/bin'},'restart':'never'})
         ds=[n for n in nodes if n['role']=='data']; cs=[n for n in nodes if n['role']=='control']
         eps={'services':{'kv':[n['address']+':7000' for n in ds[:2]],'data':[n['address']+':7001' for n in ds],'admin':[n['address']+':8000' for n in ds],'control':[n['address']+':8000' for n in cs],'metrics':[n['address']+':8000' for n in nodes]}}
         p=Path(a.out);p.parent.mkdir(parents=True,exist_ok=True);tmp=p.with_suffix('.tmp');tmp.write_text(json.dumps(eps));tmp.replace(p)

@@ -1600,6 +1600,22 @@
                 "workload",
                 "compound"
               ]
+            },
+            "clock_pairs": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "server_realtime_ns": {"type": "integer"},
+                  "reference_realtime_ns": {"type": "integer"}
+                },
+                "required": ["server_realtime_ns", "reference_realtime_ns"]
+              }
+            },
+            "service_events": {
+              "description": "Raw service clock observations in evaluator order. See evidence-v1.md.",
+              "type": "array",
+              "items": {"type": "object"}
             }
           },
           "required": [

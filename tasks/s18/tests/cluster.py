@@ -19,6 +19,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from device import mask_legacy_tools
+from schedule import stop_before
 
 PYTHON = "/opt/infracraftbench/torch-venv/bin/python"
 TRAIN = "/opt/osprey/workload/train.py"
@@ -203,6 +204,12 @@ class Audit:
                     with self.owner.changed:
                         self.owner.audit.append(dict(at_ns=stamp, node=self.node, pid=pid, record=event))
                         self.owner.changed.notify_all()
+                    if event.get("event") == "process_start":
+                        try:
+                            conn.sendall(bytes([stop_before(peer["job_spec"])]))
+                        except (BrokenPipeError, ConnectionResetError):
+                            # A rank can die between its first record and the reply.
+                            return
         except Exception as error:
             self.owner.tamper.append(dict(at_ns=clock(), node=self.node, pid=pid, uid=uid, reason=str(error)))
         finally:

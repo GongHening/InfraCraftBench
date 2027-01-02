@@ -183,6 +183,7 @@
     "text": "When a PUT with TtlMs = t is acknowledged, a GET of that key that is issued after the acknowledgment and completes no later than t \u2212 50 ms after the PUT was issued MUST return the key, and a GET issued at least t + 100 ms after the acknowledgment MUST return NOT_FOUND, provided no other write of the key intervenes; times are measured by the grader.",
     "checks": [
       "F1-D5-SEM-002",
+      "F1-D5-FLT-005",
       "F1-D5-SHD-002"
     ],
     "introduced_at": 2
@@ -561,7 +562,7 @@
   {
     "id": "REQ-F1-REP-009",
     "level": "MUST",
-    "text": "If the wall clock (CLOCK_REALTIME) seen by the server processes of one or more nodes is offset by up to 200 ms in either direction, then the history MUST still satisfy REQ-F1-REP-001.",
+    "text": "Every server process MUST use the application clock in `interfaces/deploy.md` for realtime. The history MUST satisfy REQ-F1-REP-001 when one or more nodes have offsets of up to 200 ms in either direction, including during restart and leadership transfer. Monotonic time MUST remain unaffected. Every data node MUST implement the deadline write in `interfaces/admin.md` with the receiving node's clock and the same storage as KVP.",
     "checks": [
       "F1-D5-FLT-005"
     ],
@@ -610,6 +611,7 @@
     "checks": [
       "F1-D5-MEM-001",
       "F1-D5-FLT-001",
+      "F1-D5-FLT-005",
       "F1-D5-SHD-002"
     ],
     "introduced_at": 4

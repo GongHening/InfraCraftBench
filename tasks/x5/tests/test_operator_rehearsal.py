@@ -143,6 +143,21 @@ class HostTests(unittest.TestCase):
         self.host = operator_host.Host()
         self.host.inventory = {"regions": {region: {"geo_format_max": 2, "registry": "r:5000"} for region in common.REGIONS}}
 
+    def test_the_result_socket_is_available_only_on_device_workers(self):
+        trial = operator_rehearsal.Rehearsal.__new__(operator_rehearsal.Rehearsal)
+        worker = {"name": "worker", "role": "device"}
+        trial.inventory = None, {"credentials": {"operator": "operator-key", "health": "health-key",
+                                                  "witness": {}, "replication": {}}, "tenants": {},
+                                 "regions": {r: {"workers": [worker]} for r in common.REGIONS}}
+        spec = {"nodeName": "worker", "containers": [{"name": "c", "resources": {"limits": {"cpu": 1, "memory": 1}}}],
+                "volumes": [{"hostPath": {"path": "/run/idd/simaccel-0.sock.replay"}}]}
+        trial.pods = lambda _: [{"metadata": {"name": "probe"}, "spec": spec}]
+        trial.objects = lambda *_: []
+        self.assertEqual(trial.placement(), {"east": 1, "west": 1})
+        worker["role"] = "training"
+        with self.assertRaisesRegex(common.Violation, "training worker"):
+            trial.placement()
+
     def call(self, tool, *argv, stdin=None, files=None):
         files = {"k": self.host.kubeconfig("east").encode(), **(files or {})}
         encode = lambda data: base64.b64encode(data).decode()

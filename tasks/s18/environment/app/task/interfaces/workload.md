@@ -47,8 +47,9 @@ depend on the world size or on the rank that computes the slot.
 2. The reduced gradient is the slot-ordered float32 fold of g_0..g_11 on
    canonical blocks (flat-layout.md). This differs from Gloo `all_reduce(SUM)`
    and from local accumulation followed by a cross-rank sum.
-3. Every active block is updated with `optim_math.adamw_block` (counters and
-   learning rates as in flat-layout.md).
+3. The owner calls the update callback of engine.md on each active block.
+   The callback executes `optim_math.adamw_block` with the counters and
+   learning rates of flat-layout.md.
 4. All ranks hold the updated parameters before step s+1 starts.
 5. The job loss is `optim_math.global_loss([loss_0, ..., loss_11])`.
 
@@ -80,11 +81,27 @@ process or null). Events:
 | process_start | seed, max_steps, slots, model, workload_sha256, runtime, determinism_env, threads, backend, dense_sha256, full_sha256 |
 | step_begin | step |
 | slot_end | step, slot, loss_hex (float32 bits), sample_digest, noise_digest |
-| step_end | step, slots (this rank's slots), loss_global_hex, dense_sha256, full_sha256 (rank 0 when (s+1) mod 10 = 0 or final) |
+| step_end | step, slots (this rank's slots), loss_global_hex, update, dense_sha256, full_sha256 (rank 0 when (s+1) mod 10 = 0 or final) |
 | eval_end | step, loss_hex, sample_digest (rank 0 only) |
 | checkpoint_call / checkpoint_return | step, due |
 | stopped | next_step |
 | process_end | next_step, dense_sha256 |
+
+The evaluator acknowledges `process_start` with one byte. A nonzero value
+bounds how many steps the first large-state attempt may complete before
+waiting for the controller's resize (measurements.md). The workload handles
+this exchange itself.
+
+`update` is computed by the immutable `updates.py`. It records the sorted block
+numbers, byte counts from the actual operand ranges and backing storages, and
+SHA-256 digests of the actual inputs and outputs. For the reduced gradient
+and each of the parameters and two moments before and after AdamW, it hashes
+the sequence of binary SHA-256 block digests in ascending block order. Three
+more SHA-256 digests cover the per-block group names (zero-terminated ASCII),
+learning rates (little-endian binary64) and incremented group counters
+(little-endian unsigned 64-bit integers), each in the same block order.
+The replay independently computes the expected values. The engine supplies
+no measurement fields.
 
 `dense_sha256`/`full_sha256` are `digest.tensor_digest` of the model state dict
 without/with the `memory.` parameters. Audit records are one input to the

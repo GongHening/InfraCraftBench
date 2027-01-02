@@ -11,6 +11,7 @@ import (
 
 	"kvref/internal/raft"
 	"kvref/internal/raftlog"
+	"kvref/support/wallclock"
 )
 
 // The raft loop: the only goroutine that touches the core. It takes input
@@ -198,7 +199,11 @@ func (n *Node) publish() {
 		return
 	}
 	if s.Role == raft.RoleLeader && n.pub.Role != raft.RoleLeader {
-		n.leaderBase, n.leaderMono = n.cfg.Clock.termClock(time.Now(), n.lastLogTs)
+		reading, err := wallclock.Read()
+		if err != nil {
+			panic(err)
+		}
+		n.leaderBase, n.leaderMono = n.cfg.Clock.termClock(reading, n.lastLogTs)
 		// The leadership clock may already be past an expiry after a restart.
 		// Only a timestamp actually present in the log can cover that expiry.
 		n.lastPropTs = n.fsm.clock.Load()

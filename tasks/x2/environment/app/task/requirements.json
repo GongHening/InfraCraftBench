@@ -78,7 +78,8 @@
     "level": "MUST",
     "text": "Ingest, delete, retrieve and answer requests carrying Idempotency-Key MUST be deduplicated per (tenant, key) for idempotency.retention_s seconds: a repeat with the same method, path and canonical body MUST return the original status and body with Idempotent-Replay: true and cause no second effect, charge or device work, also after a restart of every gateway Pod; a repeat with another method, path or body MUST return 409 IDEMPOTENCY_CONFLICT (definite); concurrent duplicates MUST execute at most once.",
     "checks": [
-      "X2-API-002"
+      "X2-API-002",
+      "X2-GEN-004"
     ],
     "section": "4.7",
     "interfaces": [
@@ -229,7 +230,7 @@
   {
     "id": "REQ-X2-IDX-002",
     "level": "MUST",
-    "text": "For metadata filters of selectivity between 0.001 and 0.5, mean filtered recall@10 against the exact top-10 among matching chunks MUST be at least 0.95; a response MUST contain exactly min(k, number of matching visible chunks) results whenever that number is at most k, and no result may violate the filter.",
+    "text": "For metadata filters matching 0.1% through 50% of visible chunks inclusive, mean filtered recall@10 against the exact top-10 among matching chunks MUST be at least 0.95 per tenant and case. No result may violate the filter.",
     "checks": [
       "X2-IDX-002"
     ],
@@ -242,13 +243,16 @@
   {
     "id": "REQ-X2-IDX-003",
     "level": "MUST",
-    "text": "Results MUST be ordered by score descending, then collection ascending, then chunk_id ascending (byte order), contain no duplicate chunk, at most k entries with 1 <= k <= retrieval.max_k, and ranks 1..n.",
+    "text": "Every retrieve and answer result list MUST contain at most k distinct chunks ordered by descending score then ascending collection and chunk_id in byte order, with ranks 1..n. Use 1 <= k <= retrieval.max_k for retrieve and 1 <= k <= 8 for answer. For a complete original response with no matching allowed versions, the count MUST equal min(k, matching required chunks), with or without a filter.",
     "checks": [
-      "X2-IDX-002"
+      "X2-IDX-001",
+      "X2-IDX-002",
+      "X2-GEN-002"
     ],
     "section": "5.3",
     "interfaces": [
-      "api.md"
+      "api.md",
+      "index.md"
     ]
   },
   {
@@ -619,14 +623,15 @@
   {
     "id": "REQ-X2-GEN-002",
     "level": "MUST",
-    "text": "Citations MUST be numbered 1..m, refer to chunks visible to the request, carry the reference chunk's collection, doc_id, doc_version, chunk_id and UTF-8 byte offsets, and equal the first m entries of the response's retrieval.results in order.",
+    "text": "For the WL-X2-QUALITY answer samples of index.md section 6, mean recall on the full retrieval.results MUST be at least 0.90 in each tenant and filter class, and at least 0.75 for every k within that group. Citations MUST be numbered 1..m, refer to chunks visible to the request, carry the reference chunk's collection, doc_id, doc_version, chunk_id and UTF-8 byte offsets, and equal the first m entries of the response's retrieval.results in order.",
     "checks": [
       "X2-GEN-002"
     ],
     "section": "6.3",
     "interfaces": [
       "prompt.md",
-      "api.md"
+      "api.md",
+      "index.md"
     ]
   },
   {

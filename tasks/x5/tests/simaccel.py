@@ -8,6 +8,7 @@ from pathlib import Path
 import time
 
 from private_draw import private_bytes
+from toolkit.device_replay import ReplyGate
 from toolkit.fixtures import Seed, SIZE_MIB
 
 KIT_FILES = ("simaccel-daemon", "simaccel-control", "libsimaccel.so", "libsimtok.so")
@@ -38,7 +39,10 @@ class SimAccel:
     def validate(kit, tree):
         if not (tree / "oracle/simaccel_oracle/oracle.py").is_file():
             raise RuntimeError("SimAccel oracle source is missing")
-        return {name: hashlib.sha256((kit / name).read_bytes()).hexdigest() for name in KIT_FILES}
+        sources = {name: kit / name for name in KIT_FILES}
+        for name in ("simaccel.py", "simaccel_replay.py"):
+            sources[name] = tree / "client/python" / name
+        return {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in sources.items()}
 
     def evaluator_tool(self, *args, role="oracle"):
         docker_args = ["--rm", "--label", self.driver.label, "--label", f"org.infracraftbench.role={role}",
@@ -51,6 +55,7 @@ class SimAccel:
                                   timeout=100, capture_output=True).stdout
 
     def init(self, family):
+        self.family = family
         (self.private / "salt").write_bytes(device_salt(family, self.seed))
         canary = self.evaluator_tool(
             "python3", "-B", "-c",
@@ -97,17 +102,36 @@ class SimAccel:
         verification_cpu = sorted(os.sched_getaffinity(0))[-1]
         self.driver.start(
             region + "-device" + ("-backup" if backup else ""), container, "none", self.driver.base,
-            "bash", "-ec",
-            "exec 3</device/salt; exec /kit/simaccel-daemon "
-            "--socket /public/simaccel-0.sock --admin-socket /admin/device.sock "
-            "--salt-fd 3 --canary-expect-file /device/canary.json "
-            "--vocab /opt/infracraftbench/share/simtok-v0.merges --weights-manifest /device/catalog.jsonl "
-            f"--node-data /data=/data --verify-cpuset {verification_cpu} --event-dir /events",
+            "python3", "-B", "/device_replay.py", "/kit/simaccel-daemon",
+            "--admin-socket", "/admin/device.sock", "--canary-expect-file", "/device/canary.json",
+            "--vocab", "/opt/infracraftbench/share/simtok-v0.merges", "--weights-manifest", "/device/catalog.jsonl",
+            "--node-data", "/data=/data", "--verify-cpuset", str(verification_cpu), "--event-dir", "/events",
+            env={"SIMACCEL_LIB": "/opt/infracraftbench/lib/libsimaccel.so", "PYTHONPATH": "/replay",
+                 "X5_RELAY_AUDIT": "1" if self.family == "recovery" else "0"},
             mounts=[(self.driver.simulator, "/kit", "ro"),
+                    (self.driver.sim_tree / "client/python", "/replay", "ro"),
+                    (ROOT / "toolkit/device_replay.py", "/device_replay.py", "ro"),
                     (self.private, "/device", "ro"), (admin, "/admin", "rw"),
                     (paths["device-data"], "/data", "rw"), (paths["device-socket"], "/public", "rw"),
                     (paths["device-events"], "/events", "rw")], out=sink)
-        self.region[key] = {"paths": paths, "container": container, "region": region}
+        self.region[key] = {"paths": paths, "admin": admin, "container": container, "region": region}
+
+    def wait_ready(self, sink):
+        """All devices start in parallel. Both sockets must be ready before platform startup."""
+        deadline = time.monotonic() + 60
+        for key, device in self.region.items():
+            ready = device["admin"] / "ready.json"
+            failed = device["admin"] / "failed.json"
+            while not ready.exists():
+                if failed.exists():
+                    raise RuntimeError(f"{key} device startup failed: {failed.read_text()}")
+                if time.monotonic() >= deadline:
+                    raise RuntimeError(f"{key} device or relay did not become ready")
+                time.sleep(.05)
+            sink.append("device-ready.jsonl", {"uid": device["container"], **json.loads(ready.read_bytes())})
+
+    def reply_gate(self, region):
+        return ReplyGate(self.region[region]["admin"])
 
     def public_mounts(self, region):
         paths = self.region[region]["paths"]
@@ -137,11 +161,21 @@ class SimAccel:
         for key, device in self.region.items():
             reply = self.rpc(key, "RotateLogs", {}, sink)
             region = device["region"]
-            sink.append("devices.jsonl", {"uid": device["container"], "region": region, "rotation": reply})
             root = device["paths"]["device-events"]
-            if (root / "tags.log").is_file():
-                for row in sequences(root, sink, device["container"], region, releases):
-                    sink.append("device_sequences.jsonl", row)
+            entry = {"uid": device["container"], "region": region, "rotation": reply}
+            if self.family == "recovery":
+                health = self.rpc(key, "GetLogStatus", {}, sink)
+                sealed = {f["name"]: int(f["bytes"]) for f in health["file"]
+                          if f["sealed"] and f["name"].endswith(".bin")}
+                if ((device["admin"] / "observation-failed").exists()
+                        or not health["healthy"] or int(health["records_dropped_total"])
+                        or sealed != {p.name: p.stat().st_size for p in root.glob("*.bin")}):
+                    raise RuntimeError(f"{key} device logs incomplete")
+                entry["log_status"] = health
+                entry["relay_log"] = sink.put((device["admin"] / "operations.jsonl").read_bytes())
+            sink.append("devices.jsonl", entry)
+            for row in sequences(root, sink, device["container"], region, releases, detailed=self.family == "recovery"):
+                sink.append("device_sequences.jsonl", row)
 
     def oracle(self, label, request):
         path = self.private / "oracle-batch.json"

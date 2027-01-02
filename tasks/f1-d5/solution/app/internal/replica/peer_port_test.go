@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"kvref/support/wallclock"
 )
 
 func TestSharedPeerPort(t *testing.T) {
@@ -46,24 +48,27 @@ func TestSharedPeerPort(t *testing.T) {
 
 func TestClockAnchorSurvivesLeadership(t *testing.T) {
 	dir := t.TempDir()
-	written := time.Now()
+	original := time.Now()
+	written := wallclock.Reading{Instant: original, WallNS: original.UnixNano()}
 	boot := []byte("boot-a")
 	uptime := int64(50 * time.Second)
 	if _, err := restoreClock(dir, boot, uptime, written); err != nil {
 		t.Fatal(err)
 	}
 	for _, skew := range []time.Duration{-180 * time.Millisecond, 180 * time.Millisecond} {
-		start := written.Add(time.Second + skew)
-		clock, err := restoreClock(dir, boot, uptime+int64(time.Second), start)
+		start := original.Add(time.Second)
+		now := wallclock.Reading{Instant: start, WallNS: start.UnixNano() + int64(skew)}
+		clock, err := restoreClock(dir, boot, uptime+int64(time.Second), now)
 		if err != nil {
 			t.Fatal(err)
 		}
-		elected := start.Add(5 * time.Second)
-		base, mono := clock.termClock(elected, written.UnixNano())
-		if base != written.Add(6*time.Second).UnixNano() || mono != elected {
+		later := start.Add(5 * time.Second)
+		elected := wallclock.Reading{Instant: later, WallNS: later.UnixNano() + int64(skew)}
+		base, mono := clock.termClock(elected, written.WallNS)
+		if base != original.Add(6*time.Second).UnixNano() || mono != later {
 			t.Fatal("leader inherited skewed wall time")
 		}
-		expiry := written.Add(10 * time.Second).UnixNano()
+		expiry := original.Add(10 * time.Second).UnixNano()
 		if base+int64(3900*time.Millisecond) >= expiry || base+int64(4100*time.Millisecond) < expiry {
 			t.Fatal("expiry moved during handoff")
 		}
@@ -72,7 +77,7 @@ func TestClockAnchorSurvivesLeadership(t *testing.T) {
 		}
 	}
 	fresh, err := restoreClock(dir, []byte("boot-b"), 0, written)
-	if err != nil || fresh.unixNS != written.UnixNano() {
+	if err != nil || fresh.unixNS != written.WallNS {
 		t.Fatal("reused a previous boot's monotonic time")
 	}
 	if err := os.WriteFile(filepath.Join(dir, "clock-base"), []byte("damaged"), 0600); err != nil {

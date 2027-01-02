@@ -22,7 +22,8 @@ from platform_checks import validate
 SELFTEST_S, BUILD_S, COMMAND_S = 300, 900, 180
 PARTS = {"X5-BLD-001": ("selftest",), "X5-DEP-001": ("build", "up", "status", "down", "down-again", "up-again"),
          "X5-DEP-002": ("placement",), "X5-VER-001": ("upgrade",)}
-HOST_PATHS = {"/run/idd", "/run/idd/simaccel-0.sock", "/run/idd/audit.sock", "/data", "/opt/idd"}
+DEVICE_SOCKETS = {"/run/idd/simaccel-0.sock", "/run/idd/simaccel-0.sock.replay"}
+HOST_PATHS = {"/run/idd", "/run/idd/audit.sock", "/data", "/opt/idd", *DEVICE_SOCKETS}
 
 
 class Rehearsal:
@@ -203,7 +204,7 @@ class Rehearsal:
                     require(not (container.get("securityContext") or {}).get("privileged"), f"{name} is privileged")
                 paths = {volume["hostPath"]["path"].rstrip("/") for volume in spec.get("volumes") or [] if "hostPath" in volume}
                 require(paths <= HOST_PATHS, f"{name} mounts host paths {sorted(paths - HOST_PATHS)}")
-                if "/run/idd/simaccel-0.sock" in paths:
+                if paths & DEVICE_SOCKETS:
                     require(roles[spec["nodeName"]] == "device", f"{name} mounts the device socket on a training worker")
             for claim in self.objects(region, "PersistentVolumeClaim"):
                 require(claim["spec"].get("storageClassName") == "idd-fault",

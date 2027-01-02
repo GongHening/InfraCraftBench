@@ -289,8 +289,8 @@ claims:
 - req: REQ-F1-REP-009
   status: partial
   p_pass: 0.65
-  evidence: []
-  note: "The leader advances from a monotonic clock. Clock offsets during elections remain unmeasured."
+  evidence: ["selftest:Admin.put_before"]
+  note: "The self-test checks admission on active and spare nodes. Skew during transfer requires an external clock controller."
 - req: REQ-F1-MEM-004
   status: partial
   p_pass: 0.71

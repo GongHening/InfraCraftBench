@@ -7,10 +7,11 @@ Use committed dependency locks and preinstalled toolchains only; vendor anything
 not in the fixed offline image. Output .idd-build/bin and .idd-build/sdk. No
 network install or mutable download. Every language is pinned in toolchains.lock;
 external dependencies require that language's normal lock file. The starter has
-no external dependencies. The build environment sets GOFLAGS to an `-overlay`
-option through which the evaluator offsets the realtime clock of Go services; Go
-builds must keep that value. The build must not change source files. A compiler
-failure is a submission failure, not a skip.
+no external dependencies. The build must not change source files. A compiler
+failure is a submission failure. Services run in the build image with the
+same installed runtimes. The starter sets the service PATH to
+`/usr/local/node/bin:/usr/local/bin:/usr/bin:/bin` for Node.js and Python.
+Use this PATH or an absolute interpreter path in your launcher.
 
 `./deploy.sh up --inventory FILE --out FILE` (95 s): validate inventory, use
 node-agent POST to start unprivileged service processes, and atomically write
@@ -66,8 +67,53 @@ reconnect within 500 ms.
 The node agent may append `--bind ADDRESS` to the command of `storage`. The server
 must then listen on ADDRESS on all its ports, while it keeps advertising the
 inventory address in endpoints, hints and the shard table and keeps using the
-inventory addresses to reach other nodes. The agent may also set
-F1D5_WALL_SOURCE; do not override it.
+inventory addresses to reach other nodes.
+
+## Application clock
+
+Every storage process on control and data nodes MUST use the following clock
+for application realtime, including absolute deadlines, wall-based timestamps
+and any realtime input to replication or expiry. The agent may supply the
+`F1D5_WALL_SOURCE` environment variable. Pass it unchanged to workers.
+
+- Absent or empty means zero offset. Otherwise it names a read-only file
+  containing a canonical signed decimal integer in ASCII, in **nanoseconds**,
+  from -200000000 to 200000000 inclusive. Zero is `0`. There is no leading
+  plus sign, whitespace, newline, leading zero or negative zero.
+- Reopen the path for each realtime sample, including the first after a
+  restart. The evaluator atomically replaces the file. A read overlapping a
+  replacement may see either complete value. Do not cache an open descriptor
+  or an earlier value. Treat an unreadable or invalid configured source as
+  an error. The evaluator supplies valid files.
+- Sample the local Unix wall time and add this signed offset exactly once.
+  Keep a separate monotonic clock for elapsed time. Its origin is arbitrary
+  and fixed within a process. Use at least millisecond resolution for both
+  values and express them as integer nanoseconds. Use a long-lived admission
+  process so repeated requests can sample the same monotonic origin across
+  offset changes. Multiple persistent workers are allowed. The evaluator
+  compares readings from the same worker across zero and nonzero offsets,
+  separately before and after a restart. In Node.js keep nanoseconds
+  in BigInt until decimal serialization. In Go, adding a duration to a
+  time.Time with a monotonic component also shifts that component.
+- The operating system clock and language runtime are unchanged. Do not
+  change system time, another process or the source file. Logical clocks,
+  timers and timeouts may use unshifted monotonic time. The KVP TTL guarantees
+  in [Section 1.5](kvp.md#ttl) apply across offset changes, restarts and
+  transfers without extra tolerance.
+
+The starter provides standard-library adapters. They can be replaced with an
+equivalent implementation. For the [deadline write](admin.md#deadline-write),
+take both fields from one call.
+
+| Runtime | Adapter and call from the application root |
+| --- | --- |
+| Go | Import `<your-module>/support/wallclock`. Use `reading, err := wallclock.Read()`, then `reading.WallNS` and `reading.MonotonicNS`. Use `reading.Instant` only for elapsed time. |
+| Python | `from support.service_clock import read` followed by `wall_ns, monotonic_ns = read()`. |
+| Node.js | `const [wall, mono] = require("./support/service_clock.cjs").read()`. Serialize with `String(wall)` and `String(mono)`. |
+
+The starter build copies the Python and Node.js adapters into
+`.idd-build/support/`. A launcher running outside the application root may
+import them relative to the launcher or set its module search path.
 
 ## Evaluated inventories
 

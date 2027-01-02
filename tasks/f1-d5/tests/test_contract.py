@@ -304,14 +304,14 @@ class ClockTest(unittest.TestCase):
             storage = Mock(events=[])
             probe = MagicMock()
             probe.call.return_value = probes.wire.Response("PUT", "OK", 1, dict(Version=1), 1, 0, 1, 0)
-            probe.conn.return_value.__enter__.return_value.get.side_effect = [early, late]
+            probe.conn.return_value.__enter__.return_value.get.side_effect = [early, early, late]
             now = [0]
             with patch("probes.transfer_leader") as transfer, patch("external.data_endpoint", return_value=target), \
                     patch("time.monotonic_ns", side_effect=lambda: now[0]), \
                     patch("time.sleep", side_effect=lambda delay: now.__setitem__(0, now[0] + round(delay * NS))):
                 external.clock_handoff(probe, storage, dict(leader="a"), target, "b", b"k")
             self.assertEqual(transfer.call_args.kwargs["target"], target)
-            self.assertEqual([row["start_ns"] for row in storage.events], [0, 9_890_000_000, 10_100_000_000])
+            self.assertEqual([row["start_ns"] for row in storage.events], [0, 9_830_000_000, 9_890_000_000, 10_100_000_000])
             probe.conn.assert_called_once_with(target)
 
         for target in ("a", "b"):

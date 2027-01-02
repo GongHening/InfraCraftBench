@@ -68,7 +68,7 @@ def http(addr,path,method='GET',body=None,timeout=10,redirects=0):
         return e.code,decode(raw)
 
 
-def transfer_leader(probe, shard, *, target=None, record=None):
+def transfer_leader(probe, shard, *, target=None, record=None, clock_fault=False):
     """Select an eligible voter, then confirm leadership locally and in the shard table."""
     record = record or getattr(probe, "record", lambda row: None)
     sid = shard["id"]
@@ -111,10 +111,19 @@ def transfer_leader(probe, shard, *, target=None, record=None):
             continue
         admin = probe.data_addr(leader, "admin")
         start = time.monotonic_ns()
-        code, result = http(admin, "/admin/v1/leader/transfer" + query, "POST", {"id": selected})
+        try:
+            code, result = http(admin, "/admin/v1/leader/transfer" + query, "POST", {"id": selected})
+        except OSError as error:
+            if clock_fault:
+                raise Incomplete("missing leader transfer response under clock skew") from error
+            raise
         end = time.monotonic_ns()
         record({"kind": "leader_transfer", "shard_id": sid, "from": leader, "to": selected,
                 "start_ns": start, "end_ns": end, "status": code, "result": result})
+        if clock_fault:
+            require(end - start <= 5_000_000_000, "leader transfer response exceeded 5 s")
+            if code == 504 or (code == 503 and result.get("error", {}).get("retryable") is not True):
+                raise Incomplete("leader transfer unavailable under clock skew")
         if code == 409 or (code == 503 and result.get("error", {}).get("retryable") is True):
             time.sleep(.1)
             continue

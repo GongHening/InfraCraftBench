@@ -20,6 +20,7 @@ from optim_math import adamw_block, fold_gradients, group_active, group_lr
 import osprey
 from osprey_format.layout import BLOCK, SECTIONS, layout
 from sampling import dropout_seed
+from updates import run_step
 
 
 def backward(model, job, step, slot, noise):
@@ -43,7 +44,10 @@ def run_rank(job):
         for slot in engine.local_slots(step):
             engine.begin_slot(step, slot)
             engine.end_slot(step, slot, backward(model, job, step, slot, engine.slot_noise(slot)))
-        engine.log(step, engine.step(step))
+        result, update = run_step(engine, step)
+        assert update["moment_bytes"] == len(update["blocks"]) * BLOCK * 8
+        assert update["storage_bytes"] <= 12 * (engine.end - engine.first)
+        engine.log(step, result)
         engine.checkpoint(step)
     engine.finish()
 

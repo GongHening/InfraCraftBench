@@ -108,11 +108,14 @@ func saveDefinition(dir string,def Shard)error{
     f,e:=os.OpenFile(tmp,os.O_CREATE|os.O_TRUNC|os.O_WRONLY,0644);if e!=nil{return e}
     if _,e=f.Write(b);e==nil{e=f.Sync()};c:=f.Close();if e!=nil{return e};if c!=nil{return c};return os.Rename(tmp,p)
 }
+// A failure before client.Go cannot hide a submitted mutation.
+type unsentRPC struct{ error }
+
 func (s *Service) rpcCall(id,method string,in,out any,timeout time.Duration)error{
-    if _,ok:=s.hosts[id];!ok{return errors.New("unknown peer")}
+    if _,ok:=s.hosts[id];!ok{return unsentRPC{errors.New("unknown peer")}}
     var client *rpc.Client
     if x,ok:=s.peers.Load(id);ok{client=x.(*rpc.Client)}else{
-        nc,e:=net.DialTimeout("tcp",net.JoinHostPort(s.hosts[id].Address,"8050"),min(timeout,400*time.Millisecond));if e!=nil{return e}
+        nc,e:=net.DialTimeout("tcp",net.JoinHostPort(s.hosts[id].Address,"8050"),min(timeout,400*time.Millisecond));if e!=nil{return unsentRPC{e}}
         fresh:=rpc.NewClient(nc);v,loaded:=s.peers.LoadOrStore(id,fresh);client=v.(*rpc.Client);if loaded{fresh.Close()}}
     call:=client.Go("Storage."+method,in,out,nil)
     select {case <-call.Done:if call.Error!=nil {s.peers.CompareAndDelete(id,client);client.Close()};return call.Error

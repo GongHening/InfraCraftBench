@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"kvref/internal/raftlog"
+	"kvref/support/wallclock"
 )
 
 // ClockAnchor gives all terms of every group on this node one time base.
@@ -23,11 +24,11 @@ type ClockAnchor struct {
 	unixNS  int64
 }
 
-func (anchor ClockAnchor) termClock(now time.Time, lastLogTs int64) (int64, time.Time) {
+func (anchor ClockAnchor) termClock(now wallclock.Reading, lastLogTs int64) (int64, time.Time) {
 	if anchor.sampled.IsZero() {
-		return max(now.UnixNano(), lastLogTs), now
+		return max(now.WallNS, lastLogTs), now.Instant
 	}
-	return max(anchor.unixNS+int64(now.Sub(anchor.sampled)), lastLogTs), now
+	return max(anchor.unixNS+int64(now.Instant.Sub(anchor.sampled)), lastLogTs), now.Instant
 }
 
 // OpenClock samples the local kernel's uptime (10 ms resolution) once at
@@ -40,11 +41,14 @@ func OpenClock(dir string) (ClockAnchor, error) {
 	for attempt := 0; attempt < 5; attempt++ {
 		before := time.Now()
 		raw, err := os.ReadFile("/proc/uptime")
-		now := time.Now()
 		if err != nil {
 			return ClockAnchor{}, err
 		}
-		if elapsed := now.Sub(before); elapsed > 5*time.Millisecond {
+		now, err := wallclock.Read()
+		if err != nil {
+			return ClockAnchor{}, err
+		}
+		if elapsed := now.Instant.Sub(before); elapsed > 5*time.Millisecond {
 			continue
 		}
 		field, _, _ := bytes.Cut(raw, []byte(" "))
@@ -57,7 +61,7 @@ func OpenClock(dir string) (ClockAnchor, error) {
 	return ClockAnchor{}, errors.New("could not sample uptime accurately")
 }
 
-func restoreClock(dir string, boot []byte, uptimeNS int64, now time.Time) (ClockAnchor, error) {
+func restoreClock(dir string, boot []byte, uptimeNS int64, now wallclock.Reading) (ClockAnchor, error) {
 	path := filepath.Join(dir, "clock-base")
 	data, err := os.ReadFile(path)
 	if err == nil {
@@ -66,12 +70,12 @@ func restoreClock(dir string, boot []byte, uptimeNS int64, now time.Time) (Clock
 		}
 		if bytes.Equal(data[12:], boot) {
 			origin := int64(binary.BigEndian.Uint64(data[4:]))
-			return ClockAnchor{now, origin + uptimeNS}, nil
+			return ClockAnchor{now.Instant, origin + uptimeNS}, nil
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return ClockAnchor{}, err
 	}
-	payload := binary.BigEndian.AppendUint64(nil, uint64(now.UnixNano()-uptimeNS))
+	payload := binary.BigEndian.AppendUint64(nil, uint64(now.WallNS-uptimeNS))
 	payload = append(payload, boot...)
 	data = binary.BigEndian.AppendUint32(nil, crc32.ChecksumIEEE(payload))
 	temp := path + ".new"
@@ -86,5 +90,5 @@ func restoreClock(dir string, boot []byte, uptimeNS int64, now time.Time) (Clock
 	if err != nil || closeErr != nil {
 		return ClockAnchor{}, errors.Join(err, closeErr)
 	}
-	return ClockAnchor{now, now.UnixNano()}, os.Rename(temp, path)
+	return ClockAnchor{now.Instant, now.WallNS}, os.Rename(temp, path)
 }

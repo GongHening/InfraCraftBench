@@ -151,7 +151,8 @@ def main() -> int:
             "slot_noise": [n.state_dict()["state"] for n in noise]}))
 
     permutations = EpochPermutations(corpus.train_samples, args.seed)
-    initial = {"step": start - 1, "dense_sha256": dense_digest(model), "full_sha256": full_digest(model)}
+    initial = {"step": start - 1, "dense_sha256": dense_digest(model), "full_sha256": full_digest(model),
+               "blocks": {"params": block_hashes(P), "exp_avg": block_hashes(M), "exp_avg_sq": block_hashes(V)}}
     records = []
     for step in range(start, args.max_steps):
         use_memory = step >= args.warmup
@@ -179,11 +180,13 @@ def main() -> int:
             slots.append({"slot": m, "loss_hex": f32(value), "sample_digest": sample_digest(ids),
                           "noise_digest": noise[m].digest()})
             losses.append(value)
+        rates = {}
         for group in ("dense", "memory"):
             if not group_active(group, step, args.warmup):
                 continue
             counters[group] += 1
             lr = group_lr(group, step, args.max_steps)
+            rates[group] = f64(lr)
             first = 0 if group == "dense" else lay.dense_blocks
             last = lay.dense_blocks if group == "dense" else lay.num_blocks
             for b in range(first, last):
@@ -194,11 +197,12 @@ def main() -> int:
             parameter.grad = None
         unflatten()
         row = {"step": step, "slots": slots, "loss_global_hex": f32(global_loss(losses)),
-               "lr_hex": f64(group_lr("dense", step, args.max_steps)),
+               "lr_hex": rates["dense"], "group_lr_hex": rates,
                "dense_sha256": dense_digest(model), "full_sha256": full_digest(model)}
         if (step + 1) % EVAL_INTERVAL == 0 or step + 1 == args.max_steps:
             value, ids = evaluate(model, corpus, eval_rng, use_memory)
             row["evaluation"] = {"loss_hex": f32(value), "sample_digest": sample_digest(ids)}
+        row["gradient_blocks"] = block_hashes(folded)
         row["state"] = state_record(step)
         records.append(row)
         if args.dump_at == step and args.dump_dir is not None:

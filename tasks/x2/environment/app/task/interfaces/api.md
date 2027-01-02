@@ -118,7 +118,9 @@ Response `200`:
 `results` are the visible chunks of the caller's tenant that satisfy the filter, ranked by the
 ranking key of `embedding.md` section 7 (score descending, then collection, then chunk_id, both
 ascending by bytes), at most k entries, ranks 1..n. `text` is the chunk's exact bytes.
-Retrieval quality, visibility and partial-result rules are in `index.md`. Each successful
+For a complete original response with no matching allowed versions, return exactly
+min(k, number of matching visible chunks). See `index.md` section 6 for visibility
+exceptions, retrieval quality and partial results. Each successful
 retrieve is charged (`metering.md`).
 
 ## 6. Answers
@@ -148,6 +150,8 @@ Non-streaming response `200`:
  "usage": {"prompt_tokens": 812, "completion_tokens": 64}}
 ```
 `citations` are the first m entries of `retrieval.results` (m from `prompt.md`), numbered 1..m.
+Keep the full retrieval list even if m is smaller. Quantity and ordinary answer recall@k
+are checked on this list for both JSON and SSE (`index.md` section 6).
 
 ### 6.2 Streaming (stream = true)
 

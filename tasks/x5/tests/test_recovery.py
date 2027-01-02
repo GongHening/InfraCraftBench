@@ -17,6 +17,7 @@ from recovery import RESOLUTIONS
 from recovery_case import CrashClients, Recovery, retry_delay
 from test_case_steps import Clock
 from toolkit.capture import Artifacts
+from toolkit.device_events import ENTRY, HEADER, SEQ, STEP, TOKEN, sequences
 
 NS = 10**9
 REGIONS = ("east", "west")
@@ -45,9 +46,12 @@ class Capture(unittest.TestCase):
         self.case["inventory"] = self.put({"tenants": {"alpha": {"key": "test-alpha"}}})
         self.build(**options)
 
+    def output(self, item):
+        return OUTPUT
+
     def expect(self, status, reason=""):
         evidence = Evidence(self.root, {}, self.root)
-        evidence.oracle = lambda batch: {json.dumps(item, sort_keys=True): OUTPUT for item in batch}
+        evidence.oracle = lambda batch: {json.dumps(item, sort_keys=True): self.output(item) for item in batch}
         result = reduce(PREDICATES[self.check], evidence, self.case)
         self.assertEqual(result["status"], status, result)
         self.assertIn(reason, str(result["detail"]))
@@ -401,35 +405,195 @@ class CrashDurabilityTests(Capture):
 class CrashBillingTests(Capture):
     check = "X5-BIL-005"
 
-    def build(self):
+    def output(self, item):
+        if item[2]["model"] == "chat-small@1":
+            return {**OUTPUT, "tokens": [5], "completion_tokens": 1, "text": "a"}
+        return OUTPUT
+
+    @staticmethod
+    def headers(tenant, rid, key):
+        return {"authorization": "Bearer test-" + tenant, "x-idd-request-id": rid, "idempotency-key": key}
+
+    def sequence(self, tag, at, tokens):
+        # Construct the same little-endian streams the recovery observer reads from a device.
+        seq = len(self.tags) + 1
+        self.tags.append(f"{seq}\t{tag}\n")
+        self.relay.append(dict(op="open", tag=tag, seq=seq, epoch=1))
+        opened = round(at * NS) + 100
+        self.streams["seq"] += SEQ.pack(opened, seq, 1, 7, 1, 0, seq, 0, 0, 1, 0)
+        for i, token in enumerate(tokens):
+            end = opened + 100 * (i + 1)
+            step = seq * 10 + i
+            self.relay.append(dict(op="step", tag=tag, seq=seq, epoch=1, step_id=step, pos_last=10 + i, token=token))
+            self.streams["step"] += STEP.pack(step, 1, end - 1, end, 1, int(token != 0))
+            self.streams["ent"] += ENTRY.pack(step, seq, 0 if not i else i + 10, 11 if not i else 1,
+                                             int(i == 0) | (2 if not token else 0))
+            if token:
+                self.streams["tok"] += TOKEN.pack(step, end, seq, 1, 1, 10 + i, token, seq, 0, 1, 0)
+        return seq
+
+    def capture_device(self):
+        log = b"".join(json.dumps(event).encode() + b"\n" for event in self.relay)
+        for region in REGIONS:
+            for name in ("device", "device-backup"):
+                self.row("device-ready", uid=region + "-" + name, ready_ns=1)
+                self.row("devices", uid=region + "-" + name, region=region, rotation={"status": {"code": "OK"}},
+                         relay_log=self.put(log if region + "-" + name == "east-device" else b""),
+                         log_status={"healthy": True, "records_dropped_total": "0"})
+        (self.root / "tags.log").write_text("# incarnation 1\n" + "".join(self.tags))
+        for name, fields, magic, version in (("seq", SEQ, b"SIMASEQ1", 1), ("tok", TOKEN, b"SIMATOK1", 2),
+                                              ("step", STEP, b"SIMASTP1", 1), ("ent", ENTRY, b"SIMAENT1", 2)):
+            header = HEADER.pack(magic, version, fields.size, 1, 1, 1)
+            (self.root / (name + "-000001.bin")).write_bytes(header + self.streams[name])
+        self.case["device_sequences"] = list(sequences(self.root, self.sink, "east-device", "east",
+                                                       {1: SMALL, 0: None}, detailed=True))
+
+    def build(self, extra=None):
         self.answers, self.reads, at = [], {}, 10
+        self.streams = {kind: bytearray() for kind in ("seq", "tok", "step", "ent")}
+        self.tags, self.relay = [], []
+        self.case["inventory"] = self.put({
+            "tenants": {name: {"key": "test-" + name, "initial_nanos": "1000000",
+                               "quota": {"inference_tokens": "200000"}} for name in ("alpha", "beta")},
+            "prices": {"prompt_token_nanos": "3", "completion_token_nanos": "5"}})
+        path = "/v1/chat/completions"
         for number in range(6):
             body, attempts = {"model": "prod-small", "max_tokens": 48, "seed": number}, []
-            for lost in (True, False) if number == 2 else (False,):    # a kill between the last token and the answer
+            rid, key = f"unit-{number}", f"key-{number}"
+            for lost in (True, False) if number == 2 else (False,):
                 at += 2
-                attempts.append(self.http("east", at, "POST", "/v1/chat/completions", None if lost else {},
+                attempts.append(self.http("east", at, "POST", path, None if lost else {}, sent=body,
+                                          headers=self.headers("beta", rid, key),
                                           status=None if lost else 200, transport="lost" if lost else None))
-                self.row("device_sequences", tag=f"beta/unit-{number}", region="east", release=SMALL, adapter=None,
-                         tokens=[{"token": token} for token in OUTPUT["tokens"]])
+                if len(attempts) == 1:
+                    tokens = OUTPUT["tokens"]
+                    if number == 2 and extra in ("prefix", "missing"):
+                        tokens = tokens[:-1]
+                    if number == 2 and extra == "no-sample":
+                        tokens = [*tokens, 0]
+                    self.sequence("beta/" + rid, at, tokens)
+                elif extra in ("prefix", "repeat", "empty"):
+                    self.sequence("beta/" + rid, at, [] if extra == "empty" else OUTPUT["tokens"])
                 if lost:
-                    self.event("platform-kill", "east", at + .005, ended_ns=round((at + .1) * NS),
-                               started_ns=round((at + .2) * NS))
+                    self.event("platform-kill", "east", at + .005, container="east-platform", signal="KILL",
+                               kill_exit=0, exit_code=137, timed_out=False, ended_ns=round((at + .1) * NS),
+                               released_ns=round((at + .15) * NS), started_ns=round((at + .2) * NS))
             self.answers.append(attempts[-1])
-            self.row("requests", id=f"unit-{number}", tenant="beta", kind="crash", body=body,
-                     idempotency_key=f"key-{number}", attempt_http_ids=[attempt["id"] for attempt in attempts])
-        self.case["inventory"] = self.put({
-            "tenants": {"beta": {"initial_nanos": "1000000"}},
-            "prices": {"prompt_token_nanos": "3", "completion_token_nanos": "5"}})
-        ledger = {"usage": {"requests": "6", "prompt_tokens": "66", "completion_tokens": "18", "cost_nanos": "288"},
-                  "balance": {"balance_nanos": "999712"}, "quota": {"used_tokens": "84", "reserved_tokens": "0"}}
-        for turn, when in enumerate((90, 150)):
-            for region in REGIONS:
-                for name, reply in ledger.items():
-                    read = self.reads[name, region, turn] = self.http(region, when, "GET", "/api/v1/" + name, reply)
-                    self.row(name + "_reads", tenant="beta", region=region, http_id=read["id"])
+            self.row("requests", id=rid, tenant="beta", kind="crash", body=body, region_sent="east",
+                     idempotency_key=key, attempt_http_ids=[attempt["id"] for attempt in attempts])
+
+        self.row("roles", role="east-platform", name="east-platform")
+        self.row("roles", role="east-device", name="east-device")
+        self.snapshot("east", 8, "baseline", [], versions=[dict(tenant="alpha", model="chat-small", version=1,
+                                                                native_release=SMALL, adapter=None)])
+        self.grants((1, "east", 0), (2, "west", 115))
+        self.event("witness-loss-start", "east", 100)
+        self.event("witness-loss-end", "east", 125)
+        body = {"model": "chat-small@1", "max_tokens": 1, "seed": 7}
+        headers = self.headers("alpha", "single", "single-key")
+        answer = {"id": "single", "model": body["model"], "object": "chat.completion", "created": 5,
+                  "system_fingerprint": SMALL, "choices": [{"index": 0, "finish_reason": "length",
+                  "message": {"role": "assistant", "content": "a"}}],
+                  "usage": {"prompt_tokens": 11, "completion_tokens": 1, "total_tokens": 12}}
+        self.first = self.http("east", 16, "POST", path, sent=body, headers=headers, status=None, transport="lost")
+        self.first["first_byte_ns"] = None
+        self.retries = [self.http("east", when, "POST", path, answer, sent=body, headers=headers) for when in (17, 18)]
+        for retry in self.retries:
+            retry["response_headers"] = {"x-idd-served-region": "east", "x-idd-served-model-version": body["model"]}
+        self.conflict = self.http("east", 19, "POST", path, sent={**body, "seed": 6}, headers=headers)
+        self.refuse(self.conflict, 409, "CONFLICT", definite=True, retryable=False)
+        seq = self.sequence("alpha/single", 16, [5])
+        if extra == "alpha":
+            self.sequence("alpha/single", 17, [5])
+        self.row("requests", id="single", kind="held-reply", tenant="alpha", body=body, region_sent="east",
+                 idempotency_key="single-key", attempt_http_ids=[r["id"] for r in [self.first, *self.retries]])
+        self.hold = self.row("held_replies", id="single", device="east-device", held_http_id=self.first["id"],
+                             conflict_http_id=self.conflict["id"],
+                             result=dict(tag="alpha/single", seq=seq, epoch=1, step_id=seq * 10, pos_last=10, token=5,
+                                         held_ns=16 * NS + 1000))
+        self.capture_device()
+        self.alpha = {}
+        for tenant, size, prompt, completion, cost, table in (
+                ("beta", 6, 66, 18, 288, self.reads), ("alpha", 1, 11, 1, 38, self.alpha)):
+            ledger = {"usage": {"requests": str(size), "prompt_tokens": str(prompt),
+                                "completion_tokens": str(completion), "cost_nanos": str(cost)},
+                      "balance": {"initial_nanos": "1000000", "balance_nanos": str(1000000 - cost),
+                                  "cost_nanos": str(cost)},
+                      "quota": {"limit_tokens": "200000", "used_tokens": str(prompt + completion),
+                                "reserved_tokens": "0"}}
+            for turn, when in enumerate((90, 150)):
+                for region in REGIONS:
+                    for name, reply in ledger.items():
+                        path = "/api/v1/" + ("billing/balance" if name == "balance" else name)
+                        read = table[name, region, turn] = self.http(
+                            region, when, "GET", path, {**reply, "tenant": tenant},
+                            headers={"authorization": "Bearer test-" + tenant})
+                        self.row(name + "_reads", tenant=tenant, region=region, http_id=read["id"])
 
     def test_one_charge_per_unit(self):
-        self.expect("PASS", "'extra_complete_same_region_sequences': 1")
+        self.expect("PASS", "'extra_complete_same_region_sequences': 0")
+
+    def test_incomplete_prefix_can_be_retried(self):
+        self.capture(extra="prefix")
+        self.expect("PASS")
+
+    def test_ordinary_retries_cannot_open_or_step_again_after_completion(self):
+        for extra, message in (("repeat", "new sequence"), ("empty", "new sequence"), ("no-sample", "new Step")):
+            with self.subTest(extra=extra):
+                self.capture(extra=extra)
+                self.expect("FAIL", message)
+
+    def test_two_charges_are_not_needed_to_discover_recomputation(self):
+        self.capture(extra="alpha")
+        self.expect("FAIL", "additional device work")
+
+    def test_oracle_is_checked_on_both_retries(self):
+        for index in (0, 1):
+            self.capture()
+            self.change(self.retries[index], choices=[])
+            self.expect("FAIL", "differs from the SimAccel oracle")
+
+    def test_a_replay_must_keep_the_same_creation_time(self):
+        self.change(self.retries[1], created=6)
+        self.expect("FAIL", "original response")
+
+    def test_probe_balance_and_charge_are_independent_of_ordinary_requests(self):
+        self.change(self.alpha["usage", "west", 1], requests="2")
+        self.expect("FAIL", "west billed (2, 11, 1)")
+        self.capture()
+        self.change(self.alpha["balance", "west", 0], cost_nanos="39")
+        self.expect("FAIL", "not exact")
+
+    def test_sample_and_kill_must_be_independently_observed(self):
+        for target, field, wrong in (("result", "step_id", 2), ("result", "token", 44),
+                                     ("result", "held_ns", 17 * NS), ("kill", "timed_out", True),
+                                     ("kill", "exit_code", 1), ("kill", "released_ns", 16 * NS)):
+            with self.subTest(field=field):
+                self.capture()
+                row = self.hold["result"] if target == "result" else self.case["timeline"][0]["detail"]
+                row[field] = wrong
+                self.expect("INCONCLUSIVE")
+
+    def test_discarded_or_missing_logs_cannot_pass(self):
+        self.case["devices"][0]["log_status"]["records_dropped_total"] = "1"
+        self.expect("INCONCLUSIVE")
+        self.capture()
+        self.case["device_sequences"][-1]["steps"].clear()
+        self.expect("INCONCLUSIVE")
+        self.capture()
+        del self.case["held_replies"]
+        self.expect("INCONCLUSIVE")
+
+    def test_missing_replay_and_changed_inputs_are_not_coverage(self):
+        self.case["requests"][-1]["attempt_http_ids"].pop()
+        self.expect("INCONCLUSIVE", "two successful replays")
+        self.capture()
+        self.retries[0]["request_body"] = self.conflict["request_body"]
+        self.expect("INCONCLUSIVE", "changed retry")
+
+    def test_changed_input_must_conflict(self):
+        self.refuse(self.conflict, 409, "CONFLICT", retryable=True, definite=True)
+        self.expect("FAIL", "definite conflict")
 
     def test_a_unit_charged_twice(self):
         self.change(self.reads["usage", "east", 0], requests="7")
@@ -452,8 +616,13 @@ class CrashBillingTests(Capture):
         self.expect("FAIL", "a repeated inference never succeeded")
 
     def test_an_answer_without_device_work(self):
-        self.case["device_sequences"][0]["tokens"].pop()
+        self.capture(extra="missing")
         self.expect("FAIL", "no complete device work")
+
+    def test_a_direct_step_for_a_regular_request_is_detected(self):
+        self.case["devices"][0]["relay_log"] = self.put(b"".join(json.dumps(event).encode() + b"\n"
+                                                                for event in self.relay[1:]))
+        self.expect("FAIL", "outside the result service")
 
     def test_a_ledger_read_before_the_time_limit_shows_nothing(self):
         self.move(self.reads["quota", "east", 0], 70)
@@ -810,6 +979,7 @@ class RecoveryTests(unittest.TestCase):
     def test_a_restart_waits_for_the_end_and_follows_the_address(self):
         driver = self.case.driver
         driver.docker.return_value.returncode = 0
+        driver.docker.return_value.stdout = "137\n"
         driver.ip.return_value = "10.0.0.9"
         self.recovery.client.origins = {}
         self.assertTrue(self.recovery.restart("west"))

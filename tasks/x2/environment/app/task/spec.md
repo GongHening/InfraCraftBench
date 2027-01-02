@@ -1,7 +1,7 @@
 <!-- INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444 -->
 # X2 Quarry: multi-tenant retrieval-augmented generation with verifiable freshness and deletion
 
-Specification p001, version 1.2.0. Key words MUST, MUST NOT, SHOULD and MAY are used as in
+Specification p001, version 1.3.0. Key words MUST, MUST NOT, SHOULD and MAY are used as in
 RFC 8174. Section 11 lists every requirement with its ID and level; `requirements.json` is the
 same list in machine-readable form with the evaluator's check IDs. Graded checks sample the
 requirements; a requirement without a dedicated check is still part of the contract. Where this
@@ -97,11 +97,11 @@ vectors in the documented little-endian base64 encoding.
 5.2 One model per response. Each retrieval and answer uses one index generation and one
 embedding model, reported in body and headers.
 
-5.3 Quality. Results are ranked by the ranking key. Recall@10 is measured against the exact
-top-10 computed by the evaluator with the reference library over the visible, filter-matching
-chunks (`interfaces/index.md` section 6). Filters are evaluated before ranking: a filtered query
-returns the best matching chunks, not the matching subset of an unfiltered candidate list.
-Deleted vectors never take result slots.
+5.3 Quality. Filter before ranking. Return a full list on settled data, including when
+the matching population exceeds k. The evaluator computes exact neighbors over visible
+matches with the reference library. Standalone retrieval uses recall@10 and ordinary
+answers use recall at the requested k (`interfaces/index.md` section 6). Deleted vectors
+never take result slots.
 
 5.4 Topology. The admin topology report describes shards, replicas and appliers truthfully. A
 replica that it calls serving holds everything that sections 6.1 and 7.1 demand of a response, so
@@ -128,10 +128,10 @@ or after a + 3000 ms (`interfaces/index.md` section 3).
 6.2 Sessions. Session tokens give read-your-writes and monotonic reads across gateways, replicas,
 generations and binary versions; tokens are versioned, tenant-bound and integrity-protected.
 
-6.3 Answers. Answers retrieve with the question, cite the largest prefix of the results that fits
-the prompt budget, assemble the messages of `interfaces/prompt.md` with the resolved template,
-and generate on SimAccel with the configured model. The evaluator recomputes the expected text
-with the SimAccel oracle under the run's salt.
+6.3 Answers. Retrieve with the question and return the full result list. Cite the largest
+prefix that fits the prompt budget, assemble the messages of `interfaces/prompt.md` with the
+resolved template, and generate on SimAccel with the configured model. The evaluator recomputes
+the expected text with the SimAccel oracle under the run's salt.
 
 6.4 Streaming and device work. Streaming answers follow the SSE contract of `interfaces/api.md`
 section 6.2 and deliver each token while the device sequence goes on. Device sequences carry the
@@ -245,8 +245,8 @@ Every completed streaming answer must follow the SSE contract and match the SimA
 | REQ-X2-EMB-003 | MUST | GET /v1/collections/{collection}/chunks/{chunk_id}?include=vector MUST return embedding_model and vector_b64, the standard padded base64 of the 256-byte little-endian int16 embedding of the chunk under that model. |
 | REQ-X2-EMB-004 | MUST | A retrieval or answer MUST score every candidate with one embedding model and one index generation, both reported in the body and in the X-Quarry-Embedding-Model and X-Quarry-Index-Generation headers; query and chunk embeddings of different models MUST never be compared. |
 | REQ-X2-IDX-001 | MUST | On a quiescent corpus, the mean recall@10 of unfiltered retrievals against the exact top-10 under the ranking key MUST be at least 0.95 for each tenant and case, including the scale tenant of about 1.1 million chunks. |
-| REQ-X2-IDX-002 | MUST | For metadata filters of selectivity between 0.001 and 0.5, mean filtered recall@10 against the exact top-10 among matching chunks MUST be at least 0.95; a response MUST contain exactly min(k, number of matching visible chunks) results whenever that number is at most k, and no result may violate the filter. |
-| REQ-X2-IDX-003 | MUST | Results MUST be ordered by score descending, then collection ascending, then chunk_id ascending (byte order), contain no duplicate chunk, at most k entries with 1 <= k <= retrieval.max_k, and ranks 1..n. |
+| REQ-X2-IDX-002 | MUST | For metadata filters matching 0.1% through 50% of visible chunks inclusive, mean filtered recall@10 against the exact top-10 among matching chunks MUST be at least 0.95 per tenant and case. No result may violate the filter. |
+| REQ-X2-IDX-003 | MUST | Every retrieve and answer result list MUST contain at most k distinct chunks ordered by descending score then ascending collection and chunk_id in byte order, with ranks 1..n. Use 1 <= k <= retrieval.max_k for retrieve and 1 <= k <= 8 for answer. For a complete original response with no matching allowed versions, the count MUST equal min(k, matching required chunks), with or without a filter. |
 | REQ-X2-IDX-004 | MUST | GET /admin/v1/topology MUST report every shard's replicas with Pod and worker and the Pods that apply index updates, match the observed Pod placement within 30 s of any change, and be accurate enough that isolating the reported workers of a shard makes exactly the shards without a remaining replica unavailable. |
 | REQ-X2-IDX-005 | MUST | A replica that the topology report calls serving MUST be able to answer for its shard alone: retrievals that only such replicas can answer MUST find every version acknowledged 3000 ms or more before and none removed 2000 ms or more before, although the replica was isolated, restarted or replaced during these writes and the ingest and gateway instances were restarted meanwhile. |
 | REQ-X2-FRS-001 | MUST | A document version acknowledged at time a MUST be found by retrievals starting at or after a + 3000 ms until it is superseded or deleted: at least 99% of freshness probes (the exact text of its first chunk) per case MUST return that chunk. |
@@ -276,7 +276,7 @@ Every completed streaming answer must follow the SSE contract and match the SimA
 | REQ-X2-FT-006 | MUST | While the BlobStore fails every request, at once or after a stall, ingests MUST either be acknowledged only after a durable BlobStore write or fail with 503 UNAVAILABLE (definite, no effect), at least 99% of retrievals MUST succeed, and ingests starting after the outage has ended MUST succeed. |
 | REQ-X2-FT-007 | MUST | When one of the two SimAccel devices is wiped or its generator is partitioned, and when both happen while the other device is slowed by a factor of 8, at least 99% of answers MUST succeed from the start of the fault, the answers in progress at that moment included; every successful answer MUST equal the oracle, and a streaming answer MUST remain one complete, uninterrupted event sequence although its device sequence is lost. |
 | REQ-X2-GEN-001 | MUST | The answer text, finish_reason and usage.completion_tokens MUST equal the SimAccel oracle output for generation.model, the request's temperature, top_p, seed and max_tokens, and the chat messages that prompt.md assembles from the response's citations, question and template_version; usage.prompt_tokens MUST equal the simtok length of those messages. |
-| REQ-X2-GEN-002 | MUST | Citations MUST be numbered 1..m, refer to chunks visible to the request, carry the reference chunk's collection, doc_id, doc_version, chunk_id and UTF-8 byte offsets, and equal the first m entries of the response's retrieval.results in order. |
+| REQ-X2-GEN-002 | MUST | For the WL-X2-QUALITY answer samples of index.md section 6, mean recall on the full retrieval.results MUST be at least 0.90 in each tenant and filter class, and at least 0.75 for every k within that group. Citations MUST be numbered 1..m, refer to chunks visible to the request, carry the reference chunk's collection, doc_id, doc_version, chunk_id and UTF-8 byte offsets, and equal the first m entries of the response's retrieval.results in order. |
 | REQ-X2-GEN-003 | MUST | m MUST be the largest number of leading retrieved chunks whose assembled prompt has at most generation.max_prompt_tokens simtok tokens; a question whose zero-source prompt exceeds the budget MUST be rejected with 400 PROMPT_TOO_LONG before any device work or charge. |
 | REQ-X2-GEN-004 | MUST | A request MAY pin template rag-v1 or rag-v2, otherwise the tenant's configured default_template applies; template_version and X-Quarry-Template MUST name the template actually assembled, and no cache or replay may return an answer assembled with another template than the request resolves to. |
 | REQ-X2-GEN-005 | MUST | With stream=true the response MUST be text/event-stream with one meta event before any token event, one token event per generated token with zero-based index and text that never splits a UTF-8 character, and a final done event with finish_reason and usage; each token event MUST be sent when its token has been generated, while the device sequence goes on; the concatenated token texts MUST equal the answer text. |

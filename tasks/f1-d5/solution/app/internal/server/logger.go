@@ -7,6 +7,8 @@ import (
 	"os"
 	"sync"
 	"time"
+
+	"kvref/support/wallclock"
 )
 
 // Logger writes JSON lines (interfaces/observability.md Section 4).
@@ -20,7 +22,7 @@ func NewLogger(service, node string) *Logger { return &Logger{service: service, 
 
 func (l *Logger) log(level, msg string, kv ...any) {
 	rec := map[string]any{
-		"ts":      time.Now().UTC().Format("2006-01-02T15:04:05.000Z07:00"),
+		"ts":      time.Unix(0, wallclock.UnixNano()).UTC().Format("2006-01-02T15:04:05.000Z07:00"),
 		"level":   level,
 		"service": l.service,
 		"node":    l.node,

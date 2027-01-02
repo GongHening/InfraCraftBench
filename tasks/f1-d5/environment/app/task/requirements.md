@@ -121,7 +121,7 @@ Checks: F1-D5-SEM-003, F1-D5-FLT-004
 
 When a PUT with TtlMs = t is acknowledged, a GET of that key that is issued after the acknowledgment and completes no later than t − 50 ms after the PUT was issued MUST return the key, and a GET issued at least t + 100 ms after the acknowledgment MUST return NOT_FOUND, provided no other write of the key intervenes; times are measured by the grader.
 
-Checks: F1-D5-SEM-002, F1-D5-SHD-002
+Checks: F1-D5-SEM-002, F1-D5-FLT-005, F1-D5-SHD-002
 
 ## REQ-F1-SEM-011 (MUST)
 
@@ -365,7 +365,7 @@ Checks: F1-D5-FLT-005
 
 ## REQ-F1-REP-009 (MUST)
 
-If the wall clock (CLOCK_REALTIME) seen by the server processes of one or more nodes is offset by up to 200 ms in either direction, then the history MUST still satisfy REQ-F1-REP-001.
+Every server process MUST use the application clock in `interfaces/deploy.md` for realtime. The history MUST satisfy REQ-F1-REP-001 when one or more nodes have offsets of up to 200 ms in either direction, including during restart and leadership transfer. Monotonic time MUST remain unaffected. Every data node MUST implement the deadline write in `interfaces/admin.md` with the receiving node's clock and the same storage as KVP.
 
 Checks: F1-D5-FLT-005
 
@@ -397,7 +397,7 @@ Checks: F1-D5-FLT-006
 
 When a leader transfer to a member is requested, the server MUST answer the request with 200 only after that member has become the leader, and MUST answer within 5000 ms. If no fault is active, a majority of the members is connected and the target member's applied index is within 1000 of the leader's applied index, the server MUST answer the request with 200 (within those 5000 ms).
 
-Checks: F1-D5-MEM-001, F1-D5-FLT-001, F1-D5-SHD-002
+Checks: F1-D5-MEM-001, F1-D5-FLT-001, F1-D5-FLT-005, F1-D5-SHD-002
 
 ## REQ-F1-SNP-005 (MUST)
 

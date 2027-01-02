@@ -50,6 +50,40 @@ A failure carries the above error object in error; pending HTTP operations may
 be retried only when their identity is known. Split <=35 s, move <=40 s and
 join/retire <=45 s, measured from accepted response. A no-op duplicate join is 409.
 
+## Deadline write
+
+Every data node MUST accept `POST /admin/v1/put-before` on its admin endpoint.
+The request is `{"key_b64":"aw==","value_b64":"dg==","deadline_ns":"1900000000000000000"}`.
+Use each case-sensitive field exactly once. Key and value have the KVP PUT byte limits
+(1–1024 and 0–1048576 respectively). The deadline is a canonical u64 string
+in Unix nanoseconds. Malformed requests, including bad base64, out-of-range
+integers and unknown fields, return 400 without an effect.
+
+After validation and before forwarding or submitting a write, the **receiving**
+node samples its [application clock](deploy.md#application-clock) once, even
+when it is a follower or spare. This endpoint does not redirect.
+
+- If `wall_ns >= deadline_ns`, return EXPIRED with version `"0"`. Do not submit
+  a write or change the value, version, TTL, tombstone or session history.
+- Otherwise route and execute one ordinary KVP PUT without flags, in the same
+  key space and version sequence as ordinary clients. Apply the same ordering,
+  durability, capacity and TTL-clearing rules. The deadline bounds admission
+  only. Do not recheck it at another node or cancel an admitted write at the
+  deadline. On success return OK with the assigned version. Each invocation
+  is a distinct write attempt, without a session or retry identity.
+
+Both outcomes use HTTP 200. The exact fields are
+`{"status":"OK","version":"2","wall_ns":"1899999999999000000","monotonic_ns":"1510000000","pid":27}`.
+The version and the two readings are canonical u64 strings. The two readings
+are the realtime and monotonic nanoseconds of admission. The positive integer
+PID identifies the sampling process in the node's PID namespace. Treat each
+new process as having a new monotonic origin. Missing capacity is 409,
+an unavailable clock, route or quorum before submission is 503, and an
+unconfirmed submission is 504. A lost response after forwarding may conceal
+a committed write. Use the standard error body above.
+
+## Per-shard administration
+
 Inherited operations below require `?shard_id=s0`, including snapshot and stats;
 without it GET stats gives local node totals. Unknown shard is 404. On any data
 node, `GET /admin/v1/cluster?shard_id=s0` returns its own state:

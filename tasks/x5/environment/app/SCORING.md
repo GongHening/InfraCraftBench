@@ -28,7 +28,8 @@ it, dangling links, sockets, or device files; such a tree scores 0.
   (`steady`, `switchover`, `regionloss`, `partition`, `upgrade`, `recovery`, see `task/faults/plans.json`). The
   evaluator builds the platform image from `deploy/Platform.Dockerfile` and starts, stops, kills, restarts and
   reconfigures the containers itself. Every graded check runs once with one fixed seed, and its result is the result of
-  that run. The seed is **11**; the moments of the kills, the names and the contents of the recovery case are random.
+  that run. The seed is **11**. The recovery case varies kill offsets, names and request bodies. One kill
+  occurs while the device result service holds the last Step reply (see `task/spec.md` section 11).
   Each family uses a fresh deployment, and a check passes only if it passes in every assigned case. The upgrade
   replaces the configuration of west between 60 and 75 seconds after the start of the case and is followed by at least
   180 seconds of observation.

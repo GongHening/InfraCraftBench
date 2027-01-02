@@ -6,7 +6,8 @@ import json
 from common import NS, REGIONS, REUNITED_S, coverage, decimal, need, other, require, rows
 from dr import (STATE_ORDER, mutations, normalize_conflict, planned_outcome, readback_index, require_put,
                 require_readback, switchover_record)
-from ledger import feasible_completions, quiescent_reads, units
+from held_reply import attempts as inference_attempts, held_reply, verify_logs
+from ledger import feasible_completions, units
 from platform_checks import validate
 from serving import final_record, served
 
@@ -245,50 +246,88 @@ def crash_durability(e, c):
     return {"operations": len(work), "repeated_attempts": len(attempts) - len(work), "kills": len(kills)}
 
 
+def crash_ledger(e, c, inventory, tenant, count, prompt, completions, settled, loss, takeover):
+    """One read of each endpoint on each side before and after the primary changes."""
+    account = inventory["tenants"][tenant]
+    prices = inventory["prices"]
+    initial = decimal(account["initial_nanos"])
+    prompt_price, completion_price = (decimal(prices[name + "_token_nanos"]) for name in ("prompt", "completion"))
+    paths = {"usage": "/api/v1/usage", "balance": "/api/v1/billing/balance", "quota": "/api/v1/quota"}
+    reports = {}
+    for kind, path in paths.items():
+        for read in rows(c, kind + "_reads"):
+            if read["tenant"] != tenant:
+                continue
+            record = e.http(c, read["http_id"])
+            region = read["region"]
+            if record["send_ns"] < settled:
+                continue
+            before = record["end_ns"] < loss
+            key = (region, before, kind)
+            coverage((before or record["send_ns"] >= takeover) and key not in reports
+                     and record["method"] == "GET" and record["path"] == path
+                     and record["region"] == region in REGIONS
+                     and e.request_header(record, "authorization") == "Bearer " + account["key"],
+                     "unbound or mistimed recovery ledger read")
+            body = e.json_body(c, record)
+            require(e.ok(record) and record["status"] == 200 and isinstance(body, dict) and body.get("tenant") == tenant,
+                    f"{path} unavailable or wrong tenant in {region}")
+            reports[key] = body
+    for region in REGIONS:
+        for before in (True, False):
+            coverage(all((region, before, kind) in reports for kind in paths),
+                     f"the ledger of {tenant} in {region} was not read twice after the kills")
+            used, balance, share = (reports[region, before, kind] for kind in paths)
+            billed = tuple(decimal(used.get(name)) for name in ("requests", "prompt_tokens", "completion_tokens"))
+            require(billed[:2] == (count, prompt) and billed[2] in completions,
+                    "%s billed %s requests, prompt and completion tokens for %d answered requests with %d and %s" % (
+                        region, billed, count, prompt, sorted(completions)[:3]))
+            cost = prompt * prompt_price + billed[2] * completion_price
+            require(decimal(used.get("cost_nanos")) == decimal(balance.get("cost_nanos")) == cost
+                    and decimal(balance.get("initial_nanos")) == initial
+                    and decimal(balance.get("balance_nanos"), signed=True) == initial - cost,
+                    "the cost or the balance in %s is not exact" % region)
+            tokens = decimal(share.get("used_tokens")), decimal(share.get("reserved_tokens"))
+            require(tokens == (prompt + billed[2], 0) and share.get("limit_tokens") == account["quota"]["inference_tokens"],
+                    "the quota in %s has %d tokens used and %d reserved, %d were charged" % (
+                        region, *tokens, prompt + billed[2]))
+
+
 def crash_billing(e, c):
-    """X5-BIL-005 (REQ-X5-BIL-008)."""
+    """X5-BIL-005 (REQ-X5-BIL-006, REQ-X5-BIL-008)."""
+    inventory = e.inventory(c)
     asked = [request for request in rows(c, "requests") if request.get("kind") == "crash"]
-    coverage(len(asked) >= 4, "inference requests during the kills: %d" % len(asked))
-    [tenant] = {request["tenant"] for request in asked}
-    attempts = [e.http(c, identity) for request in asked for identity in request["attempt_http_ids"]]
+    coverage(len(asked) >= 4 and all(request["tenant"] == "beta" for request in asked),
+             "inference requests during the kills: %d" % len(asked))
+    attempts = [attempt for request in asked
+                for attempt in inference_attempts(e, c, request, inventory["tenants"]["beta"]["key"])]
     kills = kills_during(e, c, attempts)
     coverage(any(interrupted(attempt, kill) for attempt in attempts for kill in kills),
              "a kill interrupted no inference request")
     for request in asked:
         answer = final_record(e, c, request)
         require(e.ok(answer), "a repeated inference never succeeded, the last answer was %s" % answer_of(answer))
-    charges = units(e, c)[tenant]
-    require(all(unit["charged"] for unit in charges), "an answered request has no complete device work")
-    count, prompt, completions = len(charges), sum(unit["prompt"] for unit in charges), feasible_completions(charges)
-    inventory = e.inventory(c)
-    prompt_price, completion_price = (decimal(inventory["prices"][name + "_token_nanos"])
-                                      for name in ("prompt", "completion"))
-    initial = decimal(inventory["tenants"][tenant]["initial_nanos"])
 
-    settled = max(kill["detail"]["ended_ns"] for kill in kills) + 60 * NS
-    usage, balance, quota = (quiescent_reads(e, c, name, settled)
-                             for name in ("usage_reads", "balance_reads", "quota_reads"))
-    for region in REGIONS:
-        rounds = [[body for _, body in reads.get((tenant, region), [])] for reads in (usage, balance, quota)]
-        coverage(min(map(len, rounds)) >= 2, "the ledger of %s was not read twice after the kills" % region)
-        for used, account, share in zip(*rounds):
-            billed = tuple(decimal(used.get(name)) for name in ("requests", "prompt_tokens", "completion_tokens"))
-            require(billed[:2] == (count, prompt) and billed[2] in completions,
-                    "%s billed %s requests, prompt and completion tokens for %d answered requests with %d and %s" % (
-                        region, billed, count, prompt, sorted(completions)[:3]))
-            cost = prompt * prompt_price + billed[2] * completion_price
-            require(decimal(used.get("cost_nanos")) == cost
-                    and decimal(account.get("balance_nanos"), signed=True) == initial - cost,
-                    "the cost or the balance in %s is not exact" % region)
-            tokens = decimal(share.get("used_tokens")), decimal(share.get("reserved_tokens"))
-            require(tokens == (prompt + billed[2], 0),
-                    "the quota in %s has %d tokens used and %d reserved, %d were charged" % (
-                        region, *tokens, prompt + billed[2]))
-    # The device does not report whether the platform received the last sample
-    # before a kill. Retain distinct executions independently of the charge count.
+    verify_logs(e, c)
+    charges = units(e, {**c, "requests": asked}, check_replays=True)["beta"]
+    coverage(len(charges) == len(asked), "reused crash billing key")
+    require(all(unit["charged"] for unit in charges), "an answered request has no complete device work")
     repeated = sum(len(u["completed_regions"]) - len(set(u["completed_regions"])) for u in charges)
+    require(repeated == 0, "more than one complete execution in the same region")
+    count, prompt, completions = len(charges), sum(unit["prompt"] for unit in charges), feasible_completions(charges)
+    single_prompt, single_completion, conflict_end = held_reply(e, c, inventory["tenants"]["alpha"])
+
+    cut = e.event(c, "witness-loss-start")
+    loss, takeover = cut["at_ns"], e.event(c, "witness-loss-end")["at_ns"]
+    coverage(any(loss <= g["granted_ns"] <= takeover and g["holder"] == other(cut["region"]) for g in e.grants(c)),
+             "no independent takeover between ledger reads")
+    settled = max(k["detail"]["ended_ns"] for k in e.events(c, "platform-kill") if k["at_ns"] < loss) + 60 * NS
+    coverage(conflict_end < settled, "the input conflict was not probed before reconciliation")
+    crash_ledger(e, c, inventory, "beta", count, prompt, completions, settled, loss, takeover)
+    # The later divergent-registry probes also use alpha, after both ledger sweeps.
+    crash_ledger(e, c, inventory, "alpha", 1, single_prompt, {single_completion}, settled, loss, takeover)
     return {"units": count, "repeated_attempts": len(attempts) - len(asked),
-            "extra_complete_same_region_sequences": repeated}
+            "extra_complete_same_region_sequences": repeated, "held_reply": {"charged_units": 1, "replays": 2}}
 
 
 def listed_conflicts(e, c, record):

@@ -14,10 +14,9 @@ import threading
 import time
 
 import simaccel
-from completions import MAX_TOKENS, PENDING, TOKEN, output_buffer, recover, response
+from completions import MAX_TOKENS, TOKEN, Replay
 from lease import APIError
 
-REQUEST_ID = re.compile(r"[A-Za-z0-9._-]{1,48}")
 REFERENCE = re.compile(r"([a-z0-9-]{1,32})@([1-9][0-9]{0,15})")
 STEP_DEADLINE_MS = 2000
 IDLE_PROBE_INTERVAL_S = 4
@@ -45,12 +44,41 @@ class Inference:
         self.ready = False
         self.last_step = time.monotonic()
         self.pending_cleanup = []
+        self.blocked = None
+        self.deferred_blocks = None
 
     def connection(self):
         return simaccel.Client(self.socket, connect_timeout_ms=300, call_deadline_ms=500,
                                step_deadline_ms=STEP_DEADLINE_MS, load_deadline_ms=25000)
 
+    def restore(self, ledger):
+        """Resolve the previous owner before any Reset, credit transfer or new execution."""
+        if ledger is None:
+            return
+        with self.device_lock:
+            self.blocked = Replay.pending(ledger, self.socket)
+            if self.blocked is None:
+                return
+            try:
+                self.blocked.recover(self.tokenizer)
+            except APIError as error:
+                if error.code != "UNAVAILABLE":
+                    raise
+                # An outstanding Step can outlive the app's timeout. Keep its
+                # reservation and let the health loop poll for a sealed result.
+                self.ready = False
+                return
+            if self.deferred_blocks is not None:
+                blocks, epoch = self.deferred_blocks
+                seq = self.blocked.header.get("seq")
+                self.pending_cleanup.append(([seq] if seq is not None else None, blocks, epoch))
+                self.deferred_blocks = None
+            self.recheck = 0.
+            self.blocked = None
+
     def healthy(self):
+        if self.blocked is not None:
+            return False
         with self.health_lock:
             if time.monotonic() >= self.recheck:
                 self.recheck = time.monotonic() + 0.75
@@ -96,7 +124,7 @@ class Inference:
         if not self.device_lock.acquire(blocking=False):
             return
         try:
-            if time.monotonic() - self.last_step < IDLE_PROBE_INTERVAL_S:
+            if self.blocked is not None or time.monotonic() - self.last_step < IDLE_PROBE_INTERVAL_S:
                 return
             with self.connection() as client:
                 report = client.device_info()
@@ -153,9 +181,7 @@ class Inference:
                 raise APIError("VERSION_NOT_IN_REGION", ref=ref) from error
             raise
 
-    def request(self, raw, request_id):
-        if request_id is None or not REQUEST_ID.fullmatch(request_id):
-            raise APIError("BAD_REQUEST")
+    def request(self, raw):
         body = json.loads(raw)
         if body.get("stream") or not isinstance(body["model"], str) or not isinstance(body["messages"], list):
             raise APIError("BAD_REQUEST")
@@ -237,49 +263,49 @@ class Inference:
         return model, lora
 
     @staticmethod
-    def samples(client, device, sequence, blocks, prompt, maximum, buffer):
-        def slot(index):
-            return (buffer, index * TOKEN.size) if buffer is not None else None
-
+    def samples(replay, device, blocks, prompt, maximum, buffer):
         index = 0
         while index < len(prompt):
             tokens = prompt[index:index + device.max_step_tokens]
             last = index + len(tokens) == len(prompt)
             flags = simaccel.SA_STEP_PREFILL | (0 if last else simaccel.SA_STEP_NO_SAMPLE)
             appended = blocks if index == 0 else []
-            token = client.step(sequence, [flags], [index], [len(tokens)], [0 if appended else len(blocks)],
-                                [len(appended)], tokens, appended, token_output=slot(0) if last else None)[0][0]
+            token = replay.step(flags, index, 0 if appended else len(blocks), tokens, appended,
+                                (buffer, 0) if last else None)
             index += len(tokens)
         yield token
         for i in range(1, maximum):
-            token = client.step(sequence, [0], [len(prompt) + i - 1], [1], [len(blocks)], [0], [token], [],
-                                token_output=slot(i))[0][0]
+            token = replay.step(0, len(prompt) + i - 1, len(blocks), [token], [], (buffer, i * TOKEN.size))
             yield token
 
-    def step(self, client, model, lora, device, request_id, parsed, ledger, header):
+    def step(self, client, model, lora, device, parsed, ledger, header):
         _, prompt, stops, maximum, seed, temperature, top_p = parsed
         if not prompt or len(prompt) + maximum - 1 > model.max_context:
             raise APIError("BAD_REQUEST")
         required = math.ceil((len(prompt) + maximum - 1) / device.block_tokens)
         blocks, _, epoch = client.alloc_blocks(required)
-        sequence = None
         try:
-            sequence, _ = client.open_seqs([(request_id, model.model, lora, temperature, top_p, seed)])
             header.update(prompt=len(prompt), maximum=maximum, eos=device.eos_token, stops=stops)
-            with output_buffer(ledger, header) as buffer:
-                tokens = self.samples(client, device, sequence, blocks, prompt, maximum, buffer)
-                result = response(self.tokenizer, header, tokens)
-                if result is None:
-                    raise APIError("UNAVAILABLE")
-                if ledger is not None:
-                    ledger.complete(*header["unit"], result)
-                return result
+            replay = Replay.prepare(ledger, self.socket, header, model.model, lora, epoch)
+            replay.open(temperature, top_p, seed)
+            return replay.execute(self.tokenizer, lambda buffer: self.samples(
+                replay, device, blocks, prompt, maximum, buffer))
+        except BaseException:
+            # No other client may reuse the blocks while an unobserved Step
+            # could still be writing into them.
+            self.blocked = Replay.pending(ledger, self.socket)
+            if self.blocked is not None:
+                self.ready = False
+                self.deferred_blocks = blocks, epoch
+            raise
         finally:
             self.last_step = time.monotonic()
-            self.release_sequence(client, sequence, blocks, epoch)
+            if self.blocked is None:
+                sequence = [header["seq"]] if "seq" in header else None
+                self.release_sequence(client, sequence, blocks, epoch)
 
     def complete(self, tenant, rid, parsed, version, ledger, unit, fingerprint):
-        if not self.healthy():
+        if ledger is None or not self.healthy():
             raise APIError("NOT_SERVING")
         release = version["native_release"]
         if version["adapter"]:
@@ -291,16 +317,9 @@ class Inference:
         try:
             # LoadModel requires an empty block pool. This lock guards the release cache and the pool together.
             with self.device_lock:
-                if ledger is not None and (ledger.journal.directory / PENDING).exists():
-                    recover(ledger, self.tokenizer)
-                    with ledger.journal.lock:
-                        replay = ledger.replay(tenant, unit, fingerprint)
-                        if replay is not None:
-                            ledger.abort(tenant, unit)
-                            return replay
                 if self.device is None:
                     self.device = self.connection()
-                if not self.healthy():
+                if self.blocked is not None or not self.healthy():
                     raise APIError("NOT_SERVING")
                 report = self.device.device_info()
                 self.clean_pending(self.device, report.epoch)
@@ -308,7 +327,7 @@ class Inference:
                     raise APIError("NOT_SERVING")
                 model, lora = self.load(self.device, tenant, version, report)
                 started = True
-                return self.step(self.device, model, lora, report, tenant + "/" + rid, parsed, ledger, header)
+                return self.step(self.device, model, lora, report, parsed, ledger, header)
         except simaccel.SimAccelError as error:
             with self.device_lock:
                 if self.device is not None:

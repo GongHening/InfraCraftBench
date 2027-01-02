@@ -290,7 +290,11 @@ A request names an alias (`prod-large`) or a pinned version (`chat-large@2`). Gl
 route document (`interfaces/routes.schema.json`) served by every region: epoch, primary, per-region health, and per
 alias the target, weight and serving flag of each region. Gateways forward requests they cannot serve locally to
 the other region when it can. Every successful response names the serving region and version in headers, and the
-device request tag of all its device work is `<tenant>/<X-IDD-Request-Id>`.
+device request tag of all its device work is `<tenant>/<X-IDD-Request-Id>`. For REQ-X5-INF-002 the
+evaluator measures admission at request send time. A same-region replay under section 11 retains the original
+device tag. When both exchanges succeeded, the evaluator links them by authenticated tenant, key, request
+bytes and receiving region. The replay must match the original response body and both serving headers.
+The evaluator uses the original send and response times even if the alias changed before the replay.
 
 The evaluator recomputes every successful response with the SimAccel oracle and the run's private salt for the
 native release and adapter named by the response, and joins it with the device's own sequence records. A device fault
@@ -303,7 +307,7 @@ Requirements of this section:
 
 - **REQ-X5-INF-001** (MUST) Both regions MUST serve `POST /v1/chat/completions` for aliases and pinned versions; every successful response MUST equal the SimAccel oracle output for the served native release and adapter, MUST be computed by a device of the region named in `X-IDD-Served-Region`, and `X-IDD-Served-Model-Version` and `system_fingerprint` MUST name the version and native release that the device computed.
 
-- **REQ-X5-INF-002** (MUST) A region MUST NOT serve a model version it lacks: a request pinned to a version that is not visible in the receiving region MUST be answered 404 VERSION_NOT_IN_REGION (definite, no device work in that region) or be forwarded to a region where that version is visible; an alias request served in region R MUST be served with a target that R's registry returned for that alias at some evaluator read from 10 s before admission until the response.
+- **REQ-X5-INF-002** (MUST) A region MUST NOT execute a version it lacks. For a new execution pinned to a version missing locally, the gateway MUST return a definite 404 VERSION_NOT_IN_REGION without local device work or forward the request to a region where that version is visible. Each new alias execution, including one in another region, MUST use a target returned by the serving region's registry for that tenant and alias in a read overlapping the interval from 10 s before admission through the end of the response. A verified same-region replay MUST preserve the original version and use the original execution's interval.
 
 - **REQ-X5-INF-003** (MUST) Every region MUST serve route documents whose epoch never decreases per issuing region and whose `ttl_ms` is between 500 and 5000; they MUST reflect `PUT /geo/v1/traffic/{alias}` within 10 s and a change of a region's serving health within 15 s; with both regions healthy and weights 70/30 the share of route-following requests served by each region over at least 400 requests MUST be within 7 percentage points of its weight.
 
@@ -327,9 +331,17 @@ tenant with a limit of 1024 tokens until its first refusal: sequentially against
 steady case, and concurrently against both regions during the WAN partition of the partition case and, before the loss
 in the region loss case, while the replication links are cut. Each region must refuse within 120 requests.
 
-In the recovery case a third tenant sends inference to the primary while its platform is killed and started again. The
-client repeats an unanswered request with the same `Idempotency-Key`, `X-IDD-Request-Id` and body until it succeeds.
-The evaluator reads both ledgers 61 s after the last kill, and again after the other region has become primary.
+The device result service in [simaccel-replay.md](interfaces/simaccel-replay.md) retains the sampled tokens
+across a platform exit. Use the replay rules in [geo-api.md section 8](interfaces/geo-api.md#8-usage-billing-and-quota)
+even if the client received no response. An incomplete execution may be retried after its prefix has been sealed.
+
+In the recovery case clients send inference to the primary while its platform is killed and started again.
+They repeat unanswered requests with the same `Idempotency-Key`, `X-IDD-Request-Id` and body until success.
+During one kill the evaluator holds the final Step reply of a separate tenant's single-token request. Both
+the pinned model and a healthy local device are available. The primary must serve this request locally.
+After restarting the same platform on the same device, the evaluator repeats that request twice, then sends
+a different body under the same key. It compares the replies and device work and reads both regions' ledgers
+61 s after the last kill and again after the other region becomes primary.
 
 In the partition case a separate tenant starts with 100 equal units of quota. A unit is P+1 tokens for a
 single-turn prompt of P tokens and one generated token (`max_tokens=1`, including EOS). Both regions already
@@ -363,7 +375,7 @@ Requirements of this section:
 
 - **REQ-X5-BIL-005** (MUST) Costs and balances MUST use exact integer nanocredits: `balance_nanos` MUST equal `initial_nanos` minus the tenant's `cost_nanos` exactly, `cost_nanos` MUST equal prompt and completion tokens times the inventory prices, and all such values MUST be canonical decimal strings, also above 2^53.
 
-- **REQ-X5-BIL-006** (MUST) A request repeated with the same Idempotency-Key in the same region after the first execution completed MUST return the original response without new device work or charge.
+- **REQ-X5-BIL-006** (MUST) For billable inference the platform MUST use the device result service of `simaccel-replay.md` for OpenSeq and every Step. After a complete execution, even if its last Step reply was lost, a same-region retry of that unit and body MUST return the original response without new device work or charge. Reusing that unit with different body bytes in that region MUST return 409 CONFLICT without new device work or charge.
 
 - **REQ-X5-BIL-007** (MUST) In the two-round partition probe each region MUST return local device-backed 200 responses for every in-budget request, including the old primary after promotion. Both regions MUST reconcile usage, balance and quota within 60 s of each heal or rejoin to exactly 60-D and then 100 charged units, with zero reservations. All four over-limit requests MUST return definite, non-retryable 429 QUOTA_EXCEEDED without opening any device sequence in either region.
 

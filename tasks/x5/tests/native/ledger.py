@@ -13,7 +13,19 @@ from serving import final_record, matches_output, sequences_by_tag
 MAX_STATES = 200_000
 
 
-def units(e, c):
+def no_recomputation(sequences, completed):
+    """The relay retains the terminal sample. Even a Step with NO_SAMPLE spends device work."""
+    for sequence in sequences:
+        region = sequence["region"]
+        if region not in completed:
+            continue
+        end = completed[region]
+        require(sequence["opened_ns"] <= end, f"new sequence after completion of {sequence['tag']} in {region}")
+        require(all(step["end_ns"] <= end for step in sequence["steps"]),
+                f"new Step after completion of {sequence['tag']} in {region}")
+
+
+def units(e, c, *, check_replays=False):
     """Summarize billing units and retain every complete execution's region."""
     grouped = {}
     for request in rows(c, "requests"):
@@ -28,15 +40,17 @@ def units(e, c):
         coverage(len(bodies) == 1, "one logical unit was sent with different bodies")
         body = requests[0]["body"]
         tags = {"%s/%s" % (r["tenant"], r["id"]) for r in requests}
-        executions = [s for tag in tags for s in by_tag.get(tag, []) if s["tokens"]]
+        sequences = [s for tag in tags for s in by_tag.get(tag, [])]
+        executions = [s for s in sequences if s["tokens"]]
         for execution in executions:
             candidates.append((execution["release"], execution.get("adapter"), body))
-        items.append((key, body, executions))
+        items.append((key, body, executions, sequences))
     expected = e.oracle(candidates)
     result = {}
-    for key, body, executions in items:
+    for key, body, executions, sequences in items:
         options = set()
         completed = []
+        earliest = {}
         prompt = None
         for execution in executions:
             output = expected[json.dumps((execution["release"], execution.get("adapter"), body), sort_keys=True)]
@@ -44,6 +58,18 @@ def units(e, c):
                 completed.append(execution["region"])
                 options.add(output["completion_tokens"])
                 prompt = output["prompt_tokens"]
+            if check_replays:
+                last = output["prompt_tokens"] + output["completion_tokens"] - 2
+                for index, token in enumerate(execution["tokens"]):
+                    if token["pos_last"] != last:
+                        continue
+                    region, end = execution["region"], token["end_ns"]
+                    if ((region not in earliest or end < earliest[region])
+                            and matches_output({"tokens": execution["tokens"][:index + 1]}, output)):
+                        earliest[region] = end
+                    break
+        if check_replays:
+            no_recomputation(sequences, earliest)
         result.setdefault(key[0], []).append({"key": key, "charged": bool(options), "prompt": prompt or 0,
                                               "options": sorted(options) or [0], "completed_regions": completed})
     return result

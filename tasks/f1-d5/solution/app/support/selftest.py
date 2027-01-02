@@ -185,6 +185,23 @@ class State(Checks):
 
 
 class Admin(Checks):
+    def put_before(self):
+        key = b"deadline"
+        body = {"key_b64": b64encode(key).decode(), "value_b64": "dg=="}
+        with self.connect() as client:
+            expect(client.put(key, b"before"), Version=1)
+            for index, deadline, expected, value in [(0, "0", "EXPIRED", b"before"),
+                                                      (-1, str(2**64 - 1), "OK", b"v")]:
+                status, raw = request(self.ep["admin"][index], "/admin/v1/put-before",
+                                      dict(body, deadline_ns=deadline))
+                require(status == 200, "deadline write refused")
+                reply = json.loads(raw)
+                require(reply["status"] == expected and reply["version"] == ("0" if index == 0 else "2"),
+                        "deadline write result")
+                require(int(reply["wall_ns"]) > 0 and int(reply["monotonic_ns"]) >= 0 and reply["pid"] > 0,
+                        "missing admission clock")
+                expect(client.get(key), Version=1 if index == 0 else 2, Value=value)
+
     def health_and_layout(self):
         for address in self.ep["admin"] + self.ep["control"]:
             for path in ("/healthz", "/readyz"):
@@ -343,7 +360,7 @@ class Shards(Checks):
 CASES = (
     (Wire, ("hello_pipeline", "framing", "validation")),
     (State, ("competing_creates", "retained_results", "expiry")),
-    (Admin, ("health_and_layout", "local_stats", "leader_snapshot")),
+    (Admin, ("health_and_layout", "local_stats", "leader_snapshot", "put_before")),
     (Shards, ("split", "move")),
 )
 

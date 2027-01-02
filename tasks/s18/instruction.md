@@ -68,7 +68,10 @@ When the reference reports a value, the submission must report one too.
 
 The jobs of the single-host profile have 24 steps, `memory_log2_rows=12` and two
 warmup steps, except for `large_state`. It runs on the first training seed only,
-with 9 steps, `memory_log2_rows=20` and one warmup step.
+with 12 steps, `memory_log2_rows=20` and one warmup step. Both sides of its
+6 -> 4 resize need at least five completed steps and a sampled steady window.
+The immutable workload passes the update callback to `Engine.step`. Use it
+on the actual owned AdamW blocks as defined in `task/interfaces/engine.md`.
 Use the runtime lock supplied at grading time. The runtime recipe
 pins PyTorch 2.6.0+cpu, NumPy 2.2.6 and safetensors 0.5.3. Run rank r on
 `worker-r` for filesystem fault injection. Rename rejected checkpoint

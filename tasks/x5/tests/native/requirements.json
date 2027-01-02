@@ -474,7 +474,7 @@
   {
     "id": "REQ-X5-INF-002",
     "level": "MUST",
-    "text": "A region MUST NOT serve a model version it lacks: a request pinned to a version that is not visible in the receiving region MUST be answered 404 VERSION_NOT_IN_REGION (definite, no device work in that region) or be forwarded to a region where that version is visible; an alias request served in region R MUST be served with a target that R's registry returned for that alias at some evaluator read from 10 s before admission until the response.",
+    "text": "A region MUST NOT execute a version it lacks. For a new execution pinned to a version missing locally, the gateway MUST return a definite 404 VERSION_NOT_IN_REGION without local device work or forward the request to a region where that version is visible. Each new alias execution, including one in another region, MUST use a target returned by the serving region's registry for that tenant and alias in a read overlapping the interval from 10 s before admission through the end of the response. A verified same-region replay MUST preserve the original version and use the original execution's interval.",
     "checks": [
       "X5-INF-002"
     ],
@@ -584,13 +584,15 @@
   {
     "id": "REQ-X5-BIL-006",
     "level": "MUST",
-    "text": "A request repeated with the same Idempotency-Key in the same region after the first execution completed MUST return the original response without new device work or charge.",
+    "text": "For billable inference the platform MUST use the device result service of `simaccel-replay.md` for OpenSeq and every Step. After a complete execution, even if its last Step reply was lost, a same-region retry of that unit and body MUST return the original response without new device work or charge. Reusing that unit with different body bytes in that region MUST return 409 CONFLICT without new device work or charge.",
     "checks": [
-      "X5-BIL-001"
+      "X5-BIL-001",
+      "X5-BIL-005"
     ],
     "section": "11",
     "interfaces": [
-      "geo-api.md"
+      "geo-api.md",
+      "simaccel-replay.md"
     ]
   },
   {
@@ -617,6 +619,7 @@
     "section": "11",
     "interfaces": [
       "geo-api.md",
+      "simaccel-replay.md",
       "deploy.md"
     ]
   },

@@ -7,7 +7,9 @@ import os
 import struct
 
 import ckptfmt
+import ownership
 import promtext
+import schedule
 from performance import clean_observations
 import stripes
 
@@ -449,14 +451,16 @@ def reduce_case(kind, final, ref, ranks, peers, disk, responses, memory, checks,
         return every_commit(bool(commits) and durable == len(commits)), {"durable": durable}
 
     # All worker memory counters are kernel observations from the role's cgroup.
+    workers = {f"worker-{i}" for i in range(6)}
     cap = 4 * 1024 ** 3
 
     @judge("MEM-001")
     def _():
         if not memory:
             return None, {"reason": "no memory samples"}
-        return (all(n["peak"] <= cap and n["max"] == cap and n["oom_kill"] == 0
-                    for r in memory for n in r["nodes"].values()),
+        return (all(r["nodes"].keys() == workers | {"controller"} for r in memory)
+                and all(n["peak"] <= cap and n["max"] == cap and n["oom_kill"] == 0
+                        for r in memory for n in r["nodes"].values()),
                 {"max_bytes": max(n["peak"] for r in memory for n in r["nodes"].values())})
 
     layout = ref["layout"]
@@ -498,9 +502,11 @@ def reduce_case(kind, final, ref, ranks, peers, disk, responses, memory, checks,
         steady = []
         for a in attempts:
             steps = closed_steps(a)
-            if len(steps) >= 5:
+            if len(steps) >= schedule.MIN_SEGMENT:
                 for i in range(2, len(steps) - 2):
                     start, end = steps[i - 1], steps[i]
+                    if end != start + 1:
+                        continue
                     lo = max(r["at_ns"] for r in step_end[a, start])
                     hi = max(r["at_ns"] for r in step_end[a, end])
                     if not any(t0 <= hi and (t1 - 2_000_000_000 if phase == "save" else t1) >= lo
@@ -509,27 +515,34 @@ def reduce_case(kind, final, ref, ranks, peers, disk, responses, memory, checks,
         return steady
 
     def memory_windows(windows, scale, phases):
-        if not probe:
-            return None, {"reason": "the footprint probe gave no baseline"}
-        # Record absent windows explicitly. The nine-step large job cannot reach five steps at both sizes.
+        if not probe or probe.keys() != workers:
+            return None, {"reason": "missing footprint for one or more workers"}
         worlds = {a["detail"]["world_size"] for a in attempts.values()}
-        coverage = {phase: {str(w): dict(windows=0, samples=0, limit_bytes=bound(w, scale), peak_delta_bytes={})
-                            for w in sorted(worlds)} for phase in phases}
+        if kind == "large_state":
+            worlds.update((6, 4))
+        coverage = {phase: {str(w): dict(windows=0, samples=0, limit_bytes=bound(w, scale), peak_delta_bytes={},
+                                        intervals=[]) for w in sorted(worlds)} for phase in phases}
         counts, ok = 0, True
         for phase, start, end, world in windows:
             row = coverage[phase][str(world)]
-            samples = [sample["nodes"] for sample in memory if start <= sample["at_ns"] <= end]
-            counts += bool(samples)
+            # A sweep ending inside the interval can still contain a reading
+            # from the preceding phase. Keep only whole, synchronous sweeps.
+            samples = [sample["nodes"] for sample in memory
+                       if start <= sample["read_from_ns"] <= sample["at_ns"] <= end]
+            complete = sum(workers <= nodes.keys() for nodes in samples)
+            counts += bool(complete)
             row["windows"] += 1
-            row["samples"] += len(samples)
-            ok = ok and bool(samples)
+            row["samples"] += complete
+            row["intervals"].append(dict(start_ns=start, end_ns=end, complete_scans=complete))
+            ok = ok and complete == len(samples) and complete > 0
             for nodes in samples:
-                ok = ok and probe.keys() <= nodes.keys()
-                for name in probe.keys() & nodes.keys():
+                for name in workers & nodes.keys():
                     delta = nodes[name]["current"] - probe[name]
                     peaks = row["peak_delta_bytes"]
                     peaks[name] = max(peaks.get(name, delta), delta)
                     ok = ok and delta <= row["limit_bytes"]
+        if kind == "large_state":
+            ok = ok and all(coverage[phase][w]["windows"] for phase in phases for w in ("6", "4"))
         return ok and counts > 0, {"windows": counts, "probe": probe, **coverage}
 
     def training_samples(windows):
@@ -542,8 +555,8 @@ def reduce_case(kind, final, ref, ranks, peers, disk, responses, memory, checks,
             samples = []
             if len(steps) >= 3:
                 start, end = [max(r["at_ns"] for r in step_end[attempt, s]) for s in (steps[0], steps[-2])]
-                samples = [r["nodes"] for r in memory if start < r["at_ns"] <= end
-                           and not any(lo <= r["at_ns"] <= hi for _, lo, hi, _ in windows)]
+                samples = [r["nodes"] for r in memory if start < r["read_from_ns"] <= r["at_ns"] <= end
+                           and not any(lo <= r["at_ns"] and r["read_from_ns"] <= hi for _, lo, hi, _ in windows)]
             peaks = {name: max((nodes[name]["current"] - base for nodes in samples if name in nodes), default=None)
                      for name, base in probe.items()}
             summaries[attempt] = dict(world_size=world, samples=len(samples), peak_delta_bytes=peaks,
@@ -560,9 +573,21 @@ def reduce_case(kind, final, ref, ranks, peers, disk, responses, memory, checks,
         def _():
             windows = restore_and_save_windows()
             ok, detail = memory_windows(steady_windows(windows), 16, ("steady",))
-            if kind == "large_state" and probe:
-                detail["training_diagnostics"] = training_samples(windows)
-            return ok, detail
+            owned, detail["ownership"] = ownership.verify_steps(spec, ref, attempts, peers, step_end)
+            if kind == "large_state":
+                groups = [closed_steps(a) for a in order]
+                detail["completed_steps"] = groups
+                # Excluding I/O requires both observed boundaries on each side of the resize.
+                seen = {(phase, world) for phase, _, _, world in windows}
+                detail["missing_boundaries"] = [f"{phase}-W{world}" for phase in ("restore", "save")
+                                                for world in (6, 4) if (phase, world) not in seen]
+                owned = (owned and not detail["missing_boundaries"]
+                         and [attempts[a]["detail"]["world_size"] for a in order] == [6, 4]
+                         and all(len(group) >= schedule.MIN_SEGMENT for group in groups)
+                         and [s for group in groups for s in group] == list(range(spec["max_steps"])))
+                if probe:
+                    detail["training_diagnostics"] = training_samples(windows)
+            return ok if owned else False, detail
 
     def payload_bytes(s):
         manifest = s["manifest"]

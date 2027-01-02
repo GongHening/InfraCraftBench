@@ -518,6 +518,8 @@ class Driver:
                              ",".join(map(str, PORTS.values()))]
                 platform_specs[region] = (platform, arguments, mounts, environment)
                 runtime[region] = (regional, config)
+            if simulator:
+                simulator.wait_ready(sink)
             platform_started = True
             for region, (platform, arguments, mounts, environment) in platform_specs.items():
                 self.start(region + "-platform", names[region], networks[region], platform, *arguments,
@@ -562,6 +564,8 @@ class Driver:
                 sink.append("cleanup-errors.jsonl", {"detail": f"{type(error).__name__}: {error}"})
 
         def remove(role):
+            if "-device" in role:
+                attempt(lambda: self.docker("stop", "--time", "5", names[role], capture_output=True, check=False))
             with (traces / f"{role}.log").open("w") as log:
                 self.docker("logs", names[role], stdout=log, stderr=subprocess.STDOUT, check=False)
             self.docker("rm", "-f", names[role], capture_output=True, check=False)

@@ -203,7 +203,7 @@ claims:
 - req: REQ-X2-GEN-002
   status: done
   p_pass: 0.95
-  evidence: ["platform/generation.py", "platform/leader.py"]
+  evidence: ["platform/generation.py", "platform/leader.py", "platform/index.py", "platform/replicas.py"]
 - req: REQ-X2-GEN-003
   status: done
   p_pass: 0.95

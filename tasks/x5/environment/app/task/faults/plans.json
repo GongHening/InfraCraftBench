@@ -64,7 +64,7 @@
       "id": "process-kill",
       "kind": "lifecycle",
       "scope": "the platform container of one region",
-      "method": "SIGKILL at a random moment, then start the same container with its /journal, device and /data"
+      "method": "SIGKILL under load, once with the final Step reply held by the device result service, then start the same container with its /journal, device and /data"
     },
     {
       "id": "rolling-upgrade",
@@ -160,6 +160,7 @@
         "request a switchover while an object of 12 MiB replicates at 1 MB/s, and cut every link between the regions right after the 202 response",
         "request it again more than 30 s after the cut, restore the links, then switch over",
         "kill the primary three times and the secondary once under mutations and inference of clients that repeat unanswered requests; the secondary cannot reach the witness while the primary is killed",
+        "replay the held inference twice in the same region and reuse its key with a different body",
         "repeat answered mutations of every kind, then read everything they changed in both regions",
         "HANG on every device of the secondary, then request a switchover to it",
         "read both ledgers 61 s after the last kill, and again after the next change of the primary",

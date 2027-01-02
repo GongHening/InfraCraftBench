@@ -25,7 +25,7 @@ little-endian IDs; sample i is the 129-token interval starting at 129 i. Your pl
 from its regional object store, verifies them against the manifest and mounts them read-only at
 `/datasets/corpus-v1` on both ranks.
 
-SimAccel daemons, their sockets and release manifests, the witness, the WAN proxy, the OTLP collectors and the
-audit collectors are evaluator services outside your Pods' CPU and memory limits. The evaluator also provides the
-training runtime image digest and the container registry address in the inventory. `deploy.md` section 7 describes how
-the platform and the ranks reach these services in graded runs.
+SimAccel daemons, their result services, sockets and release manifests, the witness, the WAN proxy, the OTLP
+collectors and the audit collectors are evaluator services outside your Pods' CPU and memory limits. The evaluator
+also provides the training runtime image digest and the container registry address in the inventory. Section 7 of
+`deploy.md` describes how the platform and the ranks reach these services in graded runs.

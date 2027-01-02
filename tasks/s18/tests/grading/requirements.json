@@ -254,11 +254,13 @@
     "id": "REQ-S18-MEM-002",
     "level": "MUST",
     "section": "5.5",
-    "text": "Optimizer moments and reduced gradients MUST be sharded: in every steady window of the clean, resharding and large-state runs, every sampled worker memory.current minus the node's footprint-probe peak MUST be at most 16*S_W bytes + 384 MiB, where S_W is the largest shard of world size W in elements.",
+    "text": "Each rank MUST update exactly its active blocks through the workload callback with sharded optimizer moments and reduced gradients as defined in engine.md and measurements.md. Each large-state segment MUST have a sampled steady window. In every steady window of the clean, resharding and large-state runs, every sampled worker memory.current minus the node's footprint-probe peak MUST be at most 16*S_W bytes + 384 MiB, where S_W is the largest shard of world size W in elements.",
     "checks": [
       "S18-MEM-002"
     ],
     "interfaces": [
+      "engine.md",
+      "workload.md",
       "measurements.md",
       "flat-layout.md"
     ]

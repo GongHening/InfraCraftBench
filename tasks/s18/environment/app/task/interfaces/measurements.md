@@ -8,8 +8,9 @@ seed, including the reference run. A submission must reach at least 95% of
 the correct reference's performance on the same machine and configuration for
 each applicable metric. For throughput, `candidate >= 0.95 * reference`. For
 durations, `candidate * 0.95 <= reference`. The supervisor compares the two
-runs. The reference run itself has no speed requirement. Each case has a
-600 s watchdog. A job that has not reached a terminal state by then is cancelled
+runs. The reference run itself has no speed requirement. The watchdog is
+800 s for `large_state` and 600 s for every other case. A job that has
+not reached a terminal state by then is cancelled
 and fails the checks of its case.
 
 ## Single-host metrics
@@ -104,12 +105,54 @@ The limits apply to every `memory.current` sample of all six workers taken insid
 a window, with W the world size of the window's attempt: steady
 `current - F <= 16*S_W + 384 MiB`; save and restore
 `current - F <= 28*S_W + 384 MiB` (bytes). Every window needs at least one
-sample. Hard bound on every node in every case: `memory.peak <= 4294967296` and
-no `oom_kill`. At 2^12 rows the constant dominates these limits. The large-state
-run applies them to a state of 276.5 MiB per float32 copy, sharded over 6 and
-then 4 ranks. The 4-rank segment has at most four steps and thus no steady
-window. The save, restore and hard limits still apply. Cgroup totals measure
-memory consumption and cannot identify the tensors contributing to it.
+complete scan of all six workers, including idle workers. The evaluator
+timestamps the beginning and end of each scan and uses only scans wholly
+inside the window, including its endpoints. Each worker needs its own
+footprint. Every node in every case must have `memory.peak <= 4294967296`
+and no `oom_kill`.
+
+The large-state run has 12 steps, one warm-up step, and one checkpoint at
+the end of each attempt. The evaluator requests W=4 when the W=6 job view
+first reports `last_completed_step >= 4`. If seven steps finish before the
+ranks observe the request, the immutable workload waits before step 7,
+polling `should_stop()` until the controller signals a stop. The workload
+does not initiate the stop. The first attempt must therefore complete five
+to seven steps, and the W=4 successor must complete all remaining steps.
+Each size must provide at least one steady window as well as save and
+restore observations. A scan of another window or size cannot fill a gap.
+
+## Sharded updates (MEM-002)
+
+In the clean, resharding and large-state runs the evaluator checks every
+rank's update on every step, including warm-up and the steps adjoining a
+resize. The callback in engine.md accepts ordinary CPU `torch.Tensor` or
+`torch.nn.Parameter` blocks (one-dimensional, contiguous float32). The
+rank must supply exactly its active blocks from flat-layout.md. The evaluator
+checks the reduced gradient, the parameters and both moments before and
+after the update, the group, the exact learning rate and the incremented
+group counter against the independent slot-ordered replay. Inputs come
+from the initial or imported state on the replay's first step and from
+the preceding step's output thereafter, including across a resize.
+
+The following byte rules apply to each rank and step. They cover the two
+moment sections and the reduced gradient presented to AdamW. The model,
+per-slot gradients, communication and checkpoint buffers remain subject
+to the cgroup limits.
+
+* Moment blocks need distinct, non-overlapping byte ranges. A reduced
+  gradient block must be disjoint from all moment blocks. A rank may reuse
+  gradient scratch between calls, pack sections in one allocation or split
+  a section across multiple allocations.
+* Count the entire underlying PyTorch storage of each operand, including
+  any unused space. A storage used by d of these three sections may span
+  at most `4*d*S_W` bytes. The union of the backing stores may span at most
+  `12*S_W` bytes. Equal-size buffers padded to the largest shard are allowed.
+  The workload retains storage references until the step returns, so views
+  of a whole replicated vector and separate allocations are both measurable.
+* Only the owner may retain the reduced gradient and optimizer state for
+  its blocks. No additional full replicas are permitted. The callback
+  observes the actual update operands. The cgroup measurements bound other
+  memory but cannot identify every additional allocation.
 
 ## Restore read volume and parity
 

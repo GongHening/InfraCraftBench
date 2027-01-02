@@ -31,6 +31,11 @@ labels and regenerate the text. Labels are `region` (`r0`..`r9`), `tier` (`gold`
 `bronze` 60%), `year` (`2018`..`2026`) and `lang` (`en` or `mixed`); `FILTERS` lists the filter mix
 with selectivities from about 0.001 to 0.4.
 
+The ordinary answer sample pairs distinct generated question texts with a rotation of
+eligible filters. The rotation uses the chunk counts on the single-host corpus. An
+unfiltered sample of the same size is scored independently. See [index.md section 6](../interfaces/index.md#6-retrieval-quality-and-result-rules)
+for the coverage and the separate small-set controls.
+
 The evaluator sends exactly `ingest_body`, `retrieve_body` and `answer_body` bytes (sorted keys,
 ASCII with JSON escapes, so astral characters arrive as surrogate-pair escapes). Freshness and
 deletion probes use the exact text of a version's first chunk as the query; that requires your

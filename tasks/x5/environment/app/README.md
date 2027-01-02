@@ -14,7 +14,7 @@ doing so through planned switchovers, region loss, partitions, clock faults and 
 | Path | Status |
 |---|---|
 | `task/spec.md`, `task/requirements.json` | the normative brief and the requirement list |
-| `task/interfaces/` | API, replication, witness, DR semantics, SDK, CLI, observability, deployment and training cards; JSON schemas; SimAccel 0.3 and tokenizer cards copied unchanged from the F2 family |
+| `task/interfaces/` | API, replication, witness, DR semantics, SDK, CLI, observability, deployment and training cards; JSON schemas, SimAccel 0.3, its [result service](task/interfaces/simaccel-replay.md) and the tokenizer |
 | `task/workload/` | synthetic workload plan and its deterministic generator |
 | `task/faults/plans.json`, `task/topology.json` | the faults of the graded cases; the target kind topology |
 | `codebase/workload/` | the immutable GPT/Gloo training workload (do not modify) |

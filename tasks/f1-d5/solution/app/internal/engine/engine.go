@@ -14,6 +14,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"kvref/support/wallclock"
 )
 
 // Result is an engine-level outcome; the server maps it to a KVP status.
@@ -122,7 +124,7 @@ func New(capacity int64) *Engine {
 		m:        make(map[string]*entry, 1<<16),
 		idx:      newSkiplist(),
 		capacity: capacity,
-		now:      func() int64 { return time.Now().UnixNano() },
+		now:      wallclock.UnixNano,
 		stop:     make(chan struct{}),
 	}
 }

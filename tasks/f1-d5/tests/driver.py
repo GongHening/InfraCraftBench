@@ -24,6 +24,13 @@ sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
 TASK = HERE.parent              # the task directory: environment/, solution/, tests/
 GRADING = HERE / "grading"      # the native grading sources
+sys.path.insert(0, str(GRADING))
+try:
+    from clock_evidence import CLOCK_OFFSETS
+    from clock_replay import replay_windows
+    from model import Incomplete, Violation
+finally:
+    sys.path.pop(0)
 PROFILE = json.loads((HERE / "profile.json").read_text())
 HOST_UNFIT = 3                  # the supervisor's exit status for a host that cannot run the task
 BUILD_IMAGE = os.environ.get("CB_F1_D5_BUILD_IMAGE", "infracraftbench-build:dev")
@@ -89,7 +96,7 @@ class CandidateFailure(Exception):
 
 class Cluster:
     def __init__(self, source, out, *, run_id=None, shared_app=None, config=None, relay=None,
-                 tools=None, shared_clock=None):
+                 tools=None):
         self.out = out
         self.source = source
         self.grading = GRADING
@@ -117,7 +124,6 @@ class Cluster:
         self.sidecar = None
         self.sdk_auth = out / "sdk-auth.json"
         self.agent_token_path = out / "node-grader-token"
-        self.clock_build = shared_clock or out / "clock-build"
         self.clock_controls = out / "clock-controls"
         self.oplogs = out / "storage-observations"
         self.deploy_problems = []       # breaches of the deploy.sh contract that leave the deployment usable
@@ -128,15 +134,19 @@ class Cluster:
     def bind(self, source, target, writable=False):
         return ("--mount", f"type=bind,src={source},dst={target}" + ("" if writable else ",readonly"))
 
-    def job(self, role, args, mounts, image=BUILD_IMAGE, network="none", timeout=120, log=None):
+    def job(self, role, args, mounts, image=BUILD_IMAGE, network="none", timeout=120, log=None, node_agent=False):
         name = f"{self.network}-{role}-{secrets.token_hex(3)}"
+        # The trusted adapter calibration builds and runs a Go reader in /tmp.
+        tmp = "/tmp:rw,exec,nosuid,nodev,size=2g,mode=1777" if node_agent else "/tmp:rw,size=2g,mode=1777"
         opts = ["--rm", "--pull=never", "--name", name, "--network", network, "--read-only",
                 "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                 "--label", self.label, "--label", "org.infracraftbench.role=" + role,
-                "--user", self.ownership, "--memory", "3g", "--pids-limit", "384",
-                "--tmpfs", "/tmp:rw,size=2g,mode=1777", "-e", "HOME=/tmp", "-e", "GOCACHE=/tmp/go-cache",
+                "--user", "0:0" if node_agent else self.ownership, "--memory", "3g", "--pids-limit", "384",
+                "--tmpfs", tmp, "-e", "HOME=/tmp", "-e", "GOCACHE=/tmp/go-cache",
                 "-e", "GOTOOLCHAIN=local", "-e", "GOPROXY=off", "-e", "GOSUMDB=off",
                 "-e", "PYTHONDONTWRITEBYTECODE=1"]
+        if node_agent:
+            opts += ["--cap-add", "SETUID", "--cap-add", "SETGID", "--cap-add", "KILL"]
         try:
             if log is None:
                 return self.docker("run", *opts, *mounts, image, *args, timeout=timeout, capture_output=True, text=True)
@@ -157,7 +167,7 @@ class Cluster:
                         log=f"deploy-{action}.log" if action != "status" else None)
 
     def prepare(self):
-        """Check the host and the grading assets, and build the clock overlay, before the candidate is touched."""
+        """Check the host, grading assets and service runtimes before the candidate is touched."""
         for module in ("jsonschema", "yaml"):
             if importlib.util.find_spec(module) is None:
                 raise RuntimeError(f"python3 cannot import {module}")
@@ -178,9 +188,8 @@ class Cluster:
         source_hash = digest(self.source)
         shutil.copytree(self.source, self.app, symlinks=True,
                         ignore=shutil.ignore_patterns(".git", ".idd-build", "__pycache__"))
-        self.job("build", ["bash", "-ec", "export GOFLAGS=-overlay=/clock-tools/overlay.json; "
-                           "cd /app; ./deploy.sh build; test -x .idd-build/bin/server"],
-                 [*self.bind(self.app, "/app", True), *self.bind(self.clock_build, "/clock-tools")],
+        self.job("build", ["bash", "-ec", "cd /app; ./deploy.sh build; test -x .idd-build/bin/server"],
+                 [*self.bind(self.app, "/app", True)],
                  timeout=240, log="build.log")
         if digest(self.app) != source_hash:
             raise CandidateFailure("deploy.sh build changed source files")
@@ -227,7 +236,9 @@ class Cluster:
         for node in inv["nodes"]:
             clock = self.clock_controls / node["id"]
             clock.mkdir(mode=0o755)
+            clock.chmod(0o755)
             (clock / "offset").write_text("0")
+            (clock / "offset").chmod(0o644)
         for node in inv["nodes"]:
             self.start_node(node)
         self.deploy_attempted = True
@@ -268,14 +279,14 @@ class Cluster:
         raise CandidateFailure("deploy.sh status never reported ready")
 
     def prepare_clock(self):
-        self.clock_build.mkdir(mode=0o755)
-        mounts = [*self.bind(HERE / "wall-overlay.py", "/wall-overlay.py"),
+        mounts = [*self.bind(self.tools / "idnode", "/idnode"),
+                  *self.bind(TASK / "environment/app/support", "/app/support"),
+                  *self.bind(HERE / "clock_preflight.py", "/clock_preflight.py"),
                   *self.bind(HERE / "wall-probe.go", "/wall-probe.go"),
-                  *self.bind(self.clock_build, "/clock-tools", True)]
-        self.job("preflight", ["bash", "-ec",
-                 "python3 /wall-overlay.py /clock-tools; "
-                 "go build -overlay=/clock-tools/overlay.json -trimpath -o /clock-tools/wall-probe /wall-probe.go"],
-                 mounts, timeout=180, log="clock-build.log")
+                  *self.bind(GRADING / "clock_evidence.py", "/grading/clock_evidence.py"),
+                  *self.bind(GRADING / "model.py", "/grading/model.py")]
+        self.job("preflight", ["python3", "-B", "/clock_preflight.py", "/app/support", "--agent"],
+                 mounts, timeout=180, log="clock-build.log", node_agent=True)
 
     def start_relay(self, node, aliases, token):
         directory = self.out / "relay"
@@ -314,7 +325,7 @@ class Cluster:
         self.docker("run", "-d", "--pull=never", "--name", name,
                     "--label", self.label, "--label", "org.infracraftbench.role=" + node["id"],
                     "--network", self.network, "--ip", node["actual_address"], *limits, *mounts,
-                    NODE_IMAGE, "/idnode", "--name", node["id"], "--listen", node["actual_address"] + ":7070",
+                    "--user", "0:0", BUILD_IMAGE, "/idnode", "--name", node["id"], "--listen", node["actual_address"] + ":7070",
                     "--address", node["address"], "--token", node["agent_token"], *agent_auth, "--app-dir", "/app",
                     "--data-dir", "/data", "--tmp-dir", "/tmp", "--log-dir", "/tmp/agent-logs",
                     "--run-as", "1000:1000", "--nodes-api", node["agent_url"],
@@ -372,7 +383,6 @@ class Cluster:
                 *self.bind(HERE / "performance.py", "/performance.py"),
                 *self.bind(HERE / "capture.py", "/capture.py"),
                 *self.bind(HERE / "sdk_migration.py", "/sdk_migration.py"),
-                *self.bind(self.clock_build, "/clock-tools"),
                 *self.bind(self.clock_controls, "/clock-controls", True),
                 *self.bind(self.oplogs, "/storage-observations"),
                 *self.bind(self.out / "deployment/endpoints.json", "/endpoints.json"),
@@ -522,7 +532,21 @@ def case_rows(row, directory, out):
             trace = directory / "observations" / name
             try:
                 if scenarios is not None:
-                    count = observation_count(json.loads(trace.read_text()))
+                    records = json.loads(trace.read_text())
+                    if (row["id"] == "F1-D5-FLT-005" and scenario["scenario"] in CLOCK_OFFSETS
+                            and scenario["status"] == "PASS"):
+                        try:
+                            target = replay_windows(records, scenario["scenario"], observation["seed"])
+                            if target != scenario.get("faulted_role"):
+                                raise Incomplete("clock target does not match the scenario")
+                        except (Incomplete, Violation) as error:
+                            status = "FAIL" if isinstance(error, Violation) else "INCONCLUSIVE"
+                            scenario.update(status=status, detail=str(error))
+                            if observation["status"] != "FAIL":
+                                observation["status"] = status
+                            if status == "INCONCLUSIVE":
+                                continue
+                    count = observation_count(records)
                 elif trace.is_file():
                     with trace.open() as stream:
                         count = sum(bool(line.strip()) for line in stream)
@@ -808,7 +832,7 @@ def main():
         record("deliverables", ["F1-D5-DEP-001"], "FAIL", problem)
     for phase, directory, modes, config, covers in plans:
         directory.mkdir(exist_ok=True)
-        cluster = Cluster(source, directory, shared_app=base.app, shared_clock=base.clock_build, config=config,
+        cluster = Cluster(source, directory, shared_app=base.app, config=config,
                           relay=None if qualifications else phase.startswith(("seed-", "fault-", "topology-")),
                           **common)
         problem = None
@@ -834,8 +858,8 @@ def main():
                 errors.append({"phase": phase, "detail": f"cleanup: {exc!r}"})
         for row in cluster.observed():
             seen.add(row["id"])
-            grouped[row["id"]].extend({"phase": phase, **observation} for observation in row["observations"])
             case_evidence.extend(case_rows(row, directory, out))
+            grouped[row["id"]].extend({"phase": phase, **observation} for observation in row["observations"])
         if problem:
             (directory / "error.log").write_text(problem[1] + "\n")
             errors.append({"phase": phase, "detail": problem[1]})
@@ -858,8 +882,7 @@ def main():
                                       "missing_cases": missing_cases})
     evidence = ["phase-summary.json", "coverage-observations.jsonl"] + [
         path.relative_to(out).as_posix()
-        for path in ([out / name for name in ("artifacts.json", "build.log", "clock-build.log",
-                                              "clock-build/source-provenance.json")] + [
+        for path in ([out / name for name in ("artifacts.json", "build.log", "clock-build.log")] + [
             path for _, directory, *_ in plans
             for path in ([directory / relative for relative in (
                 "topology.json", "observations/checks.json", "cleanup.json", "error.log", "evaluator.log",

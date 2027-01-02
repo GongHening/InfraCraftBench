@@ -155,12 +155,18 @@ have is 404 NOT_FOUND, with the same body whether or not another tenant has an a
 Success: 200 `{"id","object":"chat.completion","created","model","system_fingerprint","choices":[{"index":0,
 "message":{"role":"assistant","content"},"finish_reason"}],"usage":{"prompt_tokens","completion_tokens",
 "total_tokens"}}` with headers `X-IDD-Served-Region` and `X-IDD-Served-Model-Version: <model>@<n>`.
-`system_fingerprint` is the native release, or `<native release>+<adapter release>`. The content, finish reason
-and usage are those of the SimAccel oracle (`simaccel.md` section 15) for that release and adapter. All device
-work of the request uses the request tag `<tenant>/<X-IDD-Request-Id>`, including forwarded and retried work.
+The response `id` is the request ID of the original execution. Its `model` is the resolved version in the
+served-version header. `system_fingerprint` is the native release, or `<native release>+<adapter release>`.
+The content, finish reason and usage are those of the SimAccel oracle (`simaccel.md` section 15) for
+that release and adapter. All device work of the request uses the request tag
+`<tenant>/<X-IDD-Request-Id>`, including forwarded and retried work.
 
 This task differs from the generic cards `simaccel.md` and `tokenizer.md` in these points:
 
+- Every device has the [result service](simaccel-replay.md). REQ-X5-BIL-006 governs its use for tenant
+  inference. System probes and warm-up may use the ordinary SimAccel socket directly. Finish sealing
+  outstanding work before startup Reset. For a lost Step reply use the service's seal operation in place
+  of the Step retry described in section 7.4 of `simaccel.md`.
 - An injected device fault stands for broken hardware and lasts until the evaluator ends it. `Reset` belongs to the
   start-up of a platform (`simaccel.md` section 7.2); a platform never calls it because of a fault, so step 3 of
   section 7.1 and the `Reset` of section 7.3 do not apply. After a DEVICE_ERROR the evaluator itself resets the device.
@@ -171,12 +177,17 @@ This task differs from the generic cards `simaccel.md` and `tokenizer.md` in the
 - The package has no `simtok-corpus.json` and no `vectors/` directory, and `interfaces/` has no `simtok-v0.merges`.
   The vocabulary file is `/opt/infracraftbench/share/simtok-v0.merges` in the base image.
 
-A region serves an alias with the alias target that its own registry holds. A pinned ref that is not visible in
-the receiving region is 404 VERSION_NOT_IN_REGION, unless the gateway forwards the request to a region where it is
-visible. A gateway that cannot serve a request locally (no healthy device holds or can load the release) forwards
-it once to the other region if that region's route entry for the model is serving; otherwise it answers 503
-NOT_SERVING before any device work. Forwarding keeps all request headers and the request tag, and the forwarded
-response is returned unchanged except for hop-by-hop headers.
+For each new execution, including one in the other region, resolve the alias in the serving region's
+registry at that execution's admission. A same-region replay under section 8 returns the original response
+before any fresh admission or forwarding. The alias observation window in REQ-X5-INF-002 stays with that
+original execution even if the alias now points elsewhere. For a new execution pinned to a ref that is missing
+in the receiving region, return 404 VERSION_NOT_IN_REGION unless the gateway forwards the request to a
+region where that version is visible.
+
+If no healthy local device holds or can load the release, the gateway forwards the request once to the
+other region if its route entry for the model is serving. Otherwise the gateway answers 503 NOT_SERVING
+before any device work. Forwarding keeps all request headers and the request tag, and the forwarded response
+is returned unchanged except for hop-by-hop headers.
 
 ## 8. Usage, billing and quota
 
@@ -195,9 +206,21 @@ A unit without a complete execution is not charged. `balance_nanos` = `initial_n
 The quota counts charged prompt plus completion tokens, plus reservations of admitted units that have not
 settled; a refused admission (429 QUOTA_EXCEEDED) starts no device work.
 
-A repeated request with the same unit in the same region after its execution completed returns the original
-response body and headers without device work; while the original is in flight it may wait for it or answer 409
-CONFLICT with `Retry-After-Ms`.
+The original execution completes at the device, including when the final Step reply never reached the
+platform. A same-region replay of that unit with identical body bytes returns the original 200 JSON body
+(including `id`, `created` and the resolved `model`) and both serving headers from section 7. This holds even
+if the request ID changes under an explicit key or the alias now resolves to another version. For a different
+body use the conflict rule of REQ-X5-BIL-006. Neither case may open a new sequence or run another Step for
+the unit, including a NO_SAMPLE Step. Looking up or releasing stored results and closing sequences or
+freeing blocks do not count as new device work. While the original execution is still in flight, a repeat
+may wait for it or receive 409 CONFLICT with `Retry-After-Ms`.
+
+Compare the sealed samples with the original request and pinned release, using the original stop strings,
+EOS and maximum length. Only a confirmed incomplete prefix may be discarded without charge. A timeout
+or an unknown device outcome cannot establish incompleteness. Retain complete results until the replay
+response and usage are committed together. Use local execution records for same-region replay. Independent
+executions in different regions may have different request IDs and served versions, and still represent
+one global charge.
 
 For the two-round partition probe (`spec.md` section 11), clients pin a version present in both regions.
 The same cross-region key can have two executions with different request tags. Deduplicate the resulting

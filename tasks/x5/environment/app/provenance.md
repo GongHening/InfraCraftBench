@@ -14,7 +14,8 @@ are textbook and industry-wide notions; no specific system's implementation was 
 Reused InfraCraftBench material: the SimAccel 0.3 device and tokenizer cards (`task/interfaces/simaccel.*`,
 `simaccel_core.h`, `sac_pow.c`, `simtok.h`, `tokenizer.md`) are copied unchanged from the repository's F2 family;
 the immutable training workload (`codebase/workload/`) is copied from the repository's F3 family with only the
-benchmark canary comment line added, and the runtime lock schema is copied unchanged from it. Everything else
+benchmark canary comment line added, and the runtime lock schema is copied unchanged from it. The result service
+contract (`task/interfaces/simaccel-replay.md`) comes from the shared SimAccel infrastructure. Everything else
 (interface cards, SDK and CLI starters, development tools, generator, tests) was written for this task.
 
 Realism limits, stated plainly:

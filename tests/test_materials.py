@@ -102,10 +102,16 @@ class MaterialTests(unittest.TestCase):
             ("x3", "task/workload/gen_jobs.py", "tests/grading/contracts/gen_jobs.py"),
             ("x3", "task/requirements.json", "tests/grading/requirements.json"),
             ("x5", "task/workload/generate.py", "tests/native/workload_gen.py"),
+            ("x5", "task/requirements.json", "tests/native/requirements.json"),
         ):
             with self.subTest(task=task, source=source):
                 home = TASKS / task
                 self.assertEqual((home / "environment/app" / source).read_bytes(), (home / copy).read_bytes())
+
+    def test_x5_device_contract(self):
+        published = TASKS / "x5/environment/app/task/interfaces/simaccel-replay.md"
+        interface = ROOT / "infrastructure/simaccel/docs/simaccel-replay.md"
+        self.assertEqual(published.read_bytes(), interface.read_bytes())
 
     def test_f2_limits(self):
         for home in sorted(TASKS.glob("f2-d*")):

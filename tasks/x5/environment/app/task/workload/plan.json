@@ -48,7 +48,8 @@
     "evaluator_max_tokens": 6,
     "client_timeout_ms": 6000,
     "during_kills": {"clients": 2, "max_tokens": 48, "client_timeout_ms": 8000},
-    "billing_patterns": ["single", "replay-same-region", "retry-other-region", "repeat-unanswered"]
+    "held_reply": {"tenant": "alpha", "model": "chat-small@1", "max_tokens": 1, "same_region_replays": 2, "changed_body_conflicts": 1},
+    "billing_patterns": ["single", "replay-same-region", "retry-other-region", "repeat-unanswered", "held-reply"]
   },
   "training": {
     "world_size": 2,

@@ -7,8 +7,10 @@ ROWS = 12
 WARMUP = 2
 STEPS = 24
 IMPORT_STEP = 7
-# The largest table runs once. Report memory by world size, including phases with no steady window.
-LARGE = dict(rows=20, warmup=1, steps=9)
+# Leave at least five completed steps on each side of the resize.
+LARGE = dict(rows=20, warmup=1, steps=12)
+MIN_SEGMENT = 5
+LARGE_WATCHDOG = 800
 
 # A storage fault on the shard that one rank writes. The platform need not reach an optional one.
 Fault = namedtuple("Fault", "rank mode phase step ms optional", defaults=(0, False))
@@ -64,6 +66,13 @@ def cases(seed):
         table["large_state"] = dict(spec=spec(seed, 6, interval=LARGE["steps"], keep=2, **LARGE),
                                     resize=[Resize("completed", 4, 4)])
     return table
+
+
+def stop_before(job):
+    """Latest safe resize boundary for a large job. All other ranks run freely."""
+    if job == spec(job["seed"], 6, interval=LARGE["steps"], keep=2, **LARGE):
+        return LARGE["steps"] - MIN_SEGMENT
+    return 0
 
 
 def last_save(case):

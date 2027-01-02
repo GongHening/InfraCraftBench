@@ -1,4 +1,6 @@
 """Offline regression fixtures for the single-host grader."""
+from contextlib import contextmanager
+from functools import lru_cache
 import io
 import json
 from pathlib import Path
@@ -12,6 +14,9 @@ from urllib.error import HTTPError
 
 HERE = Path(__file__).resolve().parent
 with patch.object(sys, "path", [str(HERE / "grading"), *sys.path]):
+    import clock_evidence
+    import clock_replay
+    import evidence
     import external
     import performance
     import probes
@@ -96,6 +101,229 @@ def shard_table(starts=(b"", b"\x40", b"\x80", b"\xc0"), epoch="3"):
             "nodes": [{"id": f"n{i}", "state": "active" if i < 5 else "spare"} for i in range(1, 6)],
             "shards": [{"id": f"s{i}", "start_b64": probes.enc(start), "end_b64": end, "epoch": "1", "leader": "n1",
                         "replicas": ["n1", "n2", "n3"]} for i, (start, end) in enumerate(zip(starts, ends))]}
+
+
+class ClockCluster:
+    """In-memory storage and a controlled observer for the real replication collector."""
+    clock = external.Storage.clock
+
+    def __init__(self, root, *, agent_ms=0, start_ms=30, get_ms=1, moving=False):
+        self.nodes = {r["id"]: r for r in INVENTORY["nodes"]}
+        self.relay_tokens = {r: True for r in self.nodes}
+        self.epochs = {r: 0 for r in self.nodes}
+        self.root, self.store, self.events = root, {}, []
+        self.now, self.control, self.index = 10_000_000_000, "n1", 0
+        self.lock = threading.RLock()
+        self.probe = probes.Probe(SERVICES, INVENTORY, 17)
+        self.probe.conn, self.probe.call = self.conn, self.call
+        self.restarting, self.ready_at = None, None
+        self.agent_ms, self.start_ms, self.get_ms, self.moving = agent_ms, start_ms, get_ms, moving
+        for role in self.nodes:
+            (root / role).mkdir()
+            (root / role / "offset").write_text("0")
+
+    def monotonic_ns(self):
+        with self.lock:
+            self.now += 1000
+            return self.now
+
+    def monotonic(self):
+        return self.monotonic_ns() / 1e9
+
+    def sleep(self, seconds):
+        with self.lock:
+            self.now += int(seconds * 1e9)
+
+    def process(self, role):
+        pid = 1000 + 10 * int(role[1]) + self.epochs[role]
+        return {"state": "running" if self.restarting != role else "exited",
+                "pid": pid, "pids": [pid], "restarts": self.epochs[role]}
+
+    def node(self, role, path):
+        return {"/grader/clock": {"offset_ms": 0, "services": {"storage": [{"offset_ns": 0}]}},
+                "/v1/services/storage": self.process(role),
+                "/grader/procstat": {"services": {"storage": self.process(role)}}}[path]
+
+    def signal(self, role, name):
+        assert name == "KILL"
+        self.restarting = role
+
+    def restart(self, role):
+        self.epochs[role] += 1
+        self.sleep(self.agent_ms / 1000)
+        self.ready_at = self.monotonic_ns() + self.start_ms * 1_000_000
+        self.restarting = None
+        return self.process(role)
+
+    def http(self, address, path, method="GET", body=None, **kw):
+        if path == "/readyz":
+            return (200 if self.monotonic_ns() >= self.ready_at else 503), {}
+        if path == "/admin/v1/shards":
+            table = shard_table()
+            table["shards"][-1]["leader"] = self.control
+            self.index += int(self.moving)
+            return 200, table
+        if path.startswith("/admin/v1/leader/transfer"):
+            self.control = body["id"]
+        role = "n" + address[1]
+        applied = self.index - int(self.moving and self.control != role)
+        members = [{"id": r, "applied_index": str(applied)} for r in ("n1", "n2", "n3")]
+        return 200, {"shard_id": "s3", "leader": self.control, "members": members, "commit_index": str(applied)}
+
+    @contextmanager
+    def conn(self, addr, *args, **kwargs):
+        assert addr == self.probe.data_addr(self.control)
+        yield self
+
+    def get(self, key):
+        return self.call("GET", {"Key": key})
+
+    def call(self, operation, fields, flags=(), addr=None):
+        with self.lock:
+            key, status = fields["Key"], "OK"
+            version, value, ttl = self.store.get(key, (0, None, None))
+            if operation == "PUT":
+                version += 1
+                self.index += 1
+                ttl = self.monotonic_ns() + fields["TtlMs"] * 1_000_000 if "TTL" in flags else None
+                self.store[key] = version, fields["Value"], ttl
+                result = {"Version": version}
+            else:
+                self.sleep(self.get_ms / 1000)
+                if not version or ttl and self.monotonic_ns() >= ttl:
+                    result, status = {}, "NOT_FOUND"
+                else:
+                    result = {"Version": version, "Value": value}
+            return probes.wire.Response(operation, status, 1, result, 1, 0, 1, 0)
+
+    def admit(self, conn, key, value, margin, row):
+        role = "n" + conn.host[1]
+        start = self.monotonic_ns()
+        offset = int((self.root / role / "offset").read_text())
+        stamp = 10**18 + start
+        version = self.call("PUT", {"Key": key, "Value": value})["Version"] if margin > offset else 0
+        self.sleep(.001)
+        end = self.monotonic_ns()
+        row.update(start_ns=start, end_ns=end, utc_start_ns=stamp, utc_end_ns=stamp + end - start, http=200,
+                   request={"key_b64": probes.enc(key), "value_b64": probes.enc(value), "deadline_ns": str(stamp + margin)},
+                   reply={"status": "OK" if version else "EXPIRED", "version": str(version),
+                          "wall_ns": str(stamp + offset), "monotonic_ns": str(start), "pid": self.process(role)["pid"]})
+
+    def run(self, scenario):
+        with patch.object(external, "CLOCK_CONTROLS", self.root), patch.object(external, "time", self), \
+                patch.object(probes, "time", self), patch.object(clock_evidence, "time", self), \
+                patch.object(probes, "http", self.http), patch.object(clock_evidence, "sample_request", self.admit):
+            try:
+                return external.replication(self.probe, self, scenario, 0)
+            finally:
+                assert all((self.root / r / "offset").read_text() == "0" for r in self.nodes)
+
+
+@lru_cache
+def clock_trace(scenario, **settings):
+    with tempfile.TemporaryDirectory() as directory:
+        cluster = ClockCluster(Path(directory), **settings)
+        result = cluster.run(scenario)
+        return result["faulted_role"], json.dumps(cluster.events)
+
+
+class ReplayTest(unittest.TestCase):
+    def test_two_directions_and_scheduling_jitter(self):
+        for scenario in clock_evidence.CLOCK_OFFSETS:
+            for settings in ({}, {"moving": True}, {"get_ms": 90}):
+                role, trace = clock_trace(scenario, **settings)
+                self.assertEqual(clock_replay.replay_windows(json.loads(trace), scenario, 17), role)
+            role, trace = clock_trace(scenario, agent_ms=400, start_ms=14_800)
+            self.assertEqual(clock_replay.replay_windows(json.loads(trace), scenario, 17), role)
+            with self.assertRaisesRegex(Incomplete, "missed 15 s"):
+                clock_trace(scenario, agent_ms=400, start_ms=15_200)
+
+    def test_replay_needs_all_observations(self):
+        scenario = "leader_clock_back"
+        _, trace = clock_trace(scenario)
+        for field in ("clock_role", "clock_progress", "clock_control", "clock_report", "clock_restart", "ttl_ms", "history"):
+            records = [r for r in json.loads(trace) if field not in r]
+            with self.subTest(field=field), self.assertRaises(Incomplete):
+                clock_replay.replay_windows(records, scenario, 17)
+        for kind in ("leader_transfer", "leader_sample"):
+            records = [r for r in json.loads(trace) if r.get("kind") != kind]
+            with self.subTest(kind=kind), self.assertRaises(Incomplete):
+                clock_replay.replay_windows(records, scenario, 17)
+        records = json.loads(trace)
+        next(r for r in records if "clock_role" in r)["requests"][0].pop("readback")
+        with self.assertRaises(Incomplete):
+            clock_replay.replay_windows(records, scenario, 17)
+        records = json.loads(trace)
+        next(r for r in records if "clock_progress" in r)["views"]["n1"]["view"]["commit_index"] = "0"
+        with self.assertRaises(Incomplete):
+            clock_replay.replay_windows(records, scenario, 17)
+
+    def test_multihost_clock_pairs_alone_cannot_pass(self):
+        scenario = "follower_clock_forward"
+        role, trace = clock_trace(scenario)
+        witness = {"kind": "clock", "clock_pairs": [{"server_realtime_ns": 180000000, "reference_realtime_ns": 0}] * 10}
+        fault = {"start_ns": 1, "end_ns": 2, "scenario": scenario, "targets": [role], "witness": witness}
+        record = {"scenario": scenario, "fault": fault, "seed": 17}
+        with self.assertRaises(Incomplete):
+            evidence.receipt(record)
+        witness["service_events"] = json.loads(trace)
+        self.assertEqual(evidence.receipt(record), (1, 2))
+        witness["kind"] = "process"
+        with self.assertRaises(Incomplete):
+            evidence.receipt(record)
+
+    def test_allowed_transfer_refusal_is_not_a_service_failure(self):
+        class Refused(ClockCluster):
+            def http(self, address, path, method="GET", body=None, **kw):
+                if path.startswith("/admin/v1/leader/transfer"):
+                    self.sleep(self.delay)
+                    return 504, {"error": {"retryable": True}}
+                return super().http(address, path, method, body, **kw)
+
+        for delay, error in ((.005, Incomplete), (5.001, Violation)):
+            with tempfile.TemporaryDirectory() as name, self.assertRaises(error):
+                cluster = Refused(Path(name))
+                cluster.delay = delay
+                cluster.run("leader_clock_back")
+
+    def test_multiple_workers_and_process_binding(self):
+        class Workers(ClockCluster):
+            count = 0
+
+            def process(self, role):
+                proc = super().process(role)
+                proc["pids"].extend(proc["pid"]*1000 + i for i in range(22))
+                return proc
+
+            def admit(self, conn, key, value, margin, row):
+                super().admit(conn, key, value, margin, row)
+                if self.rotate or not hasattr(conn, "worker"):
+                    self.count += 1
+                    conn.worker = self.count % 22
+                row["reply"]["pid"] = row["reply"]["pid"]*1000 + conn.worker
+                row["reply"]["monotonic_ns"] = str(int(row["reply"]["monotonic_ns"]) + conn.worker * 100_000_000)
+
+        for rotate in (True, False):
+            with tempfile.TemporaryDirectory() as name:
+                cluster = Workers(Path(name))
+                cluster.rotate = rotate
+                scenario = "follower_clock_forward"
+                result = cluster.run(scenario)
+                trace = json.loads(json.dumps(cluster.events))
+                self.assertEqual(clock_replay.replay_windows(trace, scenario, 17), result["faulted_role"])
+                counts = [len(r["requests"]) for r in trace if "clock_role" in r]
+                self.assertTrue(max(counts) > 30 if rotate else max(counts) == 10)
+
+    def test_preflight_mounts_are_private_and_executable(self):
+        with tempfile.TemporaryDirectory() as name:
+            cluster = driver["Cluster"](Path(name), Path(name))
+            with patch.object(cluster, "docker") as docker:
+                cluster.prepare_clock()
+                args = docker.call_args.args
+            self.assertEqual(args[args.index("--network") + 1], "none")
+            self.assertIn("/tmp:rw,exec,nosuid,nodev,size=2g,mode=1777", args)
+            self.assertIn(driver["BUILD_IMAGE"], args)
+            self.assertTrue(all("readonly" in a for a in args if a.startswith("type=bind,")))
 
 
 class ContractProbeTest(unittest.TestCase):
@@ -996,6 +1224,26 @@ class VerifiedTTLTest(unittest.TestCase):
                 self.assertEqual(proof["check"], "F1-D5-SEM-002")
                 self.assertIn(proof["evidence"][0], result["evidence"])
 
+    def test_driver_replays_the_clock_trace_before_aggregating_results(self):
+        class Altered(FixtureCluster):
+            def rows(self):
+                rows = super().rows()
+                for path in self.directory.glob("observations/*-follower_clock_forward.json"):
+                    records = json.loads(path.read_text())
+                    if self.missing:
+                        records = [{"offset_ns": 180_000_000}]
+                    else:
+                        batch = next(r for r in records if r.get("phase") == "skewed restart")
+                        batch["requests"][0]["reply"]["wall_ns"] = "0"
+                    path.write_text(json.dumps(records))
+                return rows
+
+        for missing, expected in ((False, "FAIL"), (True, "INCONCLUSIVE")):
+            Altered.missing = missing
+            _, result, _ = self.run_main("replay-" + expected, Altered)
+            check = next(row for row in result["checks"] if row["id"] == "F1-D5-FLT-005")
+            self.assertEqual((result["status"], check["status"]), (expected, expected))
+
     def test_isolated_faults_cover_each_case_once(self):
         class Isolated(FixtureCluster):
             details = {}
@@ -1151,7 +1399,7 @@ class FixtureCluster:
 
     def __init__(self, source, directory, **kwargs):
         self.directory = directory
-        self.app = self.clock_build = directory
+        self.app = directory
 
     def prepare(self):
         pass
@@ -1187,8 +1435,11 @@ class FixtureCluster:
                 rows = []
                 for name in names:
                     trace = f"{check['id']}-17-{name}.json"
-                    (self.directory / "observations" / trace).write_text("[{}]")
                     rows.append({"scenario": name, "status": status, "evidence": trace})
+                    raw = "[{}]"
+                    if name in clock_evidence.CLOCK_OFFSETS:
+                        rows[-1]["faulted_role"], raw = clock_trace(name)
+                    (self.directory / "observations" / trace).write_text(raw)
                     if check["id"] == "F1-D5-SLO-001":
                         row = rows[-1]
                         row["workload_sha256"] = "d" * 64

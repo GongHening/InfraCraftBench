@@ -12,7 +12,7 @@ that `task/spec.md` requires, and the cards that define them:
 | replication sender/receiver, format negotiation, lag accounting | both regions | `replication.md` |
 | registry (versions, aliases) | both regions (writes in primary) | `geo-api.md` sections 5-6 |
 | training controller and `idtrain` (rank launch, corpus staging, checkpoint groups, resume, fencing) | primary | `training.md`, `environment.md` |
-| inference gateway (auth, admission, quota, forwarding) and engine on SimAccel | both regions | `geo-api.md` sections 7-8, `simaccel.md`, `tokenizer.md` |
+| inference gateway (auth, admission, quota, forwarding) and engine on SimAccel | both regions | `geo-api.md` sections 7-8, `simaccel.md`, `simaccel-replay.md`, `tokenizer.md` |
 | ledger and quota (usage events, reconciliation, escrow) | both regions | `geo-api.md` section 8, `dr-semantics.md` section 6 |
 | telemetry (metrics, alerts, OTLP spans) | both regions | `observability.md` |
 | deployment (images, manifests for both clusters, upgrade) | operator host | `deploy.md` |

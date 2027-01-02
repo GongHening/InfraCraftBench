@@ -28,6 +28,7 @@ INFERENCE_RETURN_S = 20    # a kill waits this long for the return of inference,
 DETECTED_S = 31    # longer than any detection_ms (30000) and than the 15 s for a changed serving health
 SETTLED_LEDGER_S = 61
 CRASH_TENANT = "beta"    # no other part sends inference for it
+PROBE_TENANT = "alpha"    # its only inference until after both ledger reads
 SMALL, LARGE, ADAPTER = "sim-1b-v1", "sim-3b-v1", "lora-alpha-v1"
 CONFLICT_NAME = {"object": "key", "delete": "key", "version": "version", "alias": "alias"}
 
@@ -68,7 +69,7 @@ class CrashClients:
         self.ref = None
         self.move_alias()
 
-    def repeat(self, name, tenant, method, path, payload, headers):
+    def repeat(self, name, tenant, method, path, payload, headers, *, stop_after=None):
         """All attempts of one request and the body of the last response."""
         attempts, deadline = [], time.monotonic() + PATIENCE_S
         while True:
@@ -76,7 +77,7 @@ class CrashClients:
                                            payload=payload, headers=headers, name="crash-" + name, timeout_s=8)
             attempts.append(record)
             delay = retry_delay(record, raw)
-            if delay is None or time.monotonic() >= deadline:
+            if delay is None or time.monotonic() >= deadline or (stop_after and stop_after()):
                 return attempts, raw
             time.sleep(delay)
 
@@ -244,18 +245,24 @@ class Recovery:
     def cut_peers(self, first=None):
         return [self.change(link, cut=True) for link in sorted(self.peer_links, key=lambda link: link != first)]
 
-    def restart(self, region):
+    def restart(self, region, gate=None):
         """SIGKILL the platform of a region and start the same container again. Returns whether it was running."""
         driver, name, begun = self.case.driver, self.case.names[region], time.monotonic_ns()
         killed = driver.docker("kill", "--signal", "KILL", name, capture_output=True, check=False)
-        driver.docker("wait", name, capture_output=True)    # `start` does nothing while the container still ends
+        stopped = driver.docker("wait", name, capture_output=True)
         self.killed_ns = time.monotonic_ns()
-        driver.docker("start", name, capture_output=True)
+        detail = {"container": name, "signal": "KILL", "kill_exit": killed.returncode,
+                  "exit_code": int(stopped.stdout.strip()), "ended_ns": self.killed_ns}
+        try:
+            if gate is not None:
+                gate.release()
+                detail.update(gate.released())
+        finally:
+            driver.docker("start", name, capture_output=True)
         base = f"http://{driver.ip(name)}"
         self.client.origins[region] = {kind: f"{base}:{port}" for kind, port in PORTS.items()}
-        self.case.timeline("platform-kill", region, {"ended_ns": self.killed_ns, "started_ns": time.monotonic_ns()},
-                           at_ns=begun)
-        return killed.returncode == 0
+        self.case.timeline("platform-kill", region, {**detail, "started_ns": time.monotonic_ns()}, at_ns=begun)
+        return killed.returncode == 0 and detail["exit_code"] == 137
 
     def settled(self):
         """(primary, secondary, epoch) once both regions agree on them and the secondary has everything."""
@@ -428,6 +435,47 @@ class Recovery:
         case.marker(target, source, "after-interruption")
 
     # ------------------------------------------------------------------------------------------ killed platforms
+    def held_reply(self, clients):
+        """Lose a complete device result before the calling process receives it."""
+        region, tenant = self.primary, PROBE_TENANT
+        identity = clients.name + "-result"
+        rng = private_rng("recovery/held-reply")
+        body = {"model": "chat-small@1", "messages": [{"role": "user", "content": rng.randbytes(12).hex()}],
+                "temperature": .65, "top_p": .9, "max_tokens": 1, "seed": rng.getrandbits(31)}
+        headers = {"X-IDD-Request-Id": identity, "Idempotency-Key": identity + "-unit"}
+        credential, path = self.client.tenants[tenant], "/v1/chat/completions"
+        gate = self.case.simulator.reply_gate(region)
+        gate.arm(f"{tenant}/{identity}")
+        try:
+            with ThreadPoolExecutor(1) as pool:
+                original = pool.submit(clients.repeat, "held-reply", tenant, "POST", path, body, headers,
+                                       stop_after=gate.triggered)
+                held = gate.wait(original)
+                self.case.require(self.restart(region, gate if held else None), "the primary exited before SIGKILL")
+                attempts, _ = original.result()
+                first = attempts[-1]
+        finally:
+            gate.release()
+            clients.dense.clear()
+        if not held:
+            self.case.observed(first["transport"] is None,
+                               "no final Step or HTTP response was observed for the recovery request")
+            raise AssertionError(f"the recovery request answered {first['status']} without a held final Step")
+        for _ in range(2):
+            repeated, _ = clients.repeat("held-reply", tenant, "POST", path, body, headers)
+            attempts.extend(repeated)
+            clients.finished("held-reply", repeated)
+        conflict, _ = self.client.call(region, "api", credential, "POST", path, headers=headers,
+                                       payload={**body, "seed": body["seed"] ^ 1}, name="crash-conflict", timeout_s=8)
+        self.sink.append("requests.jsonl", {
+            "id": identity, "tenant": tenant, "kind": "held-reply", "body": body,
+            "idempotency_key": headers["Idempotency-Key"], "region_sent": region,
+            "attempt_http_ids": [record["id"] for record in attempts], "scheduled_ns": attempts[0]["send_ns"],
+            "replay_of": None, "final_status": attempts[-1]["status"]})
+        self.sink.append("held_replies.jsonl", {"id": identity, "device": self.case.names[region + "-device"],
+                                                "result": held, "held_http_id": first["id"],
+                                                "conflict_http_id": conflict["id"]})
+
     def crash(self):
         """Kill the primary several times and the secondary once under clients that repeat unanswered requests."""
         case, primary, secondary = self.case, self.primary, self.secondary
@@ -450,7 +498,10 @@ class Recovery:
                         time.sleep(private_rng(f"recovery/kill/{index}").uniform(.2, 2))
                         clients.dense.set()
                         time.sleep(.2)
-                        case.require(self.restart(primary), "the platform of the primary had ended by itself")
+                        if index == 0:
+                            case.step("held-reply", lambda: self.held_reply(clients))
+                        else:
+                            case.require(self.restart(primary), "the platform of the primary had ended by itself")
                         clients.dense.clear()
                     clients.require_progress(mutations)
                 finally:
@@ -467,7 +518,7 @@ class Recovery:
 
     def ledger(self):
         time.sleep(max(0, SETTLED_LEDGER_S - (time.monotonic_ns() - self.killed_ns) / 1e9))
-        self.case.ledger_reads((CRASH_TENANT,))
+        self.case.ledger_reads((CRASH_TENANT, PROBE_TENANT))
 
     # ------------------------------------------------------------------------------------------ target without devices
     def unhealthy_target(self):

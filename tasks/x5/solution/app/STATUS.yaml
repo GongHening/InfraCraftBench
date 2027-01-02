@@ -249,7 +249,8 @@ claims:
   status: done
   p_pass: 0.95
   evidence:
-  - "codebase/platform/ledger.py: replay() returns the stored response of the unit."
+  - "codebase/platform/ledger.py checks the local input fingerprint before replaying a committed response."
+  - "tests/test_inference.py exercises final Step reply loss, concurrent replays, key conflicts and independent regional executions."
 - req: REQ-X5-BIL-007
   status: done
   p_pass: 0.85
@@ -259,8 +260,8 @@ claims:
   status: done
   p_pass: 0.85
   evidence:
-  - "codebase/platform/ledger.py: complete() stores the response and the charge in one transaction. Reservations exist only in memory."
-  - "codebase/platform/inference.py: healthy() clears the device once after a start."
+  - "codebase/platform/completions.py seals the prior sequence and reconstructs its response before device Reset."
+  - "codebase/platform/ledger.py commits response and charge together. tests/test_inference.py covers rollback and repeated recovery."
 - req: REQ-X5-FBK-001
   status: done
   p_pass: 0.9

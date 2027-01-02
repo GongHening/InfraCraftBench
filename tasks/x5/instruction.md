@@ -55,7 +55,8 @@ WAN proxy (baseline 40 ms RTT, 50 MB/s), an evaluator witness, OTLP collectors a
 per region with 2 CPUs and 2 GiB, one SimAccel device and two training ranks per region, and the same evaluator
 services (`task/interfaces/deploy.md` section 7). The evaluator injects the faults of `task/faults/plans.json`. The
 partition case includes the two-round quota probe of `task/spec.md` section 11. Both regions must keep serving their
-shares after the second cut, including the fenced old primary. The recovery case kills the platforms under load,
+shares after the second cut, including the fenced old primary. Billable inference uses the device result service in
+`task/interfaces/simaccel-replay.md` (REQ-X5-BIL-006). The recovery case kills the platforms under load,
 interrupts a switchover, takes only the witness from the primary, and lets the registry diverge (`task/spec.md`
 sections 3, 6, 7, 9 and 11).
 

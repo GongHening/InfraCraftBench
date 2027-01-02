@@ -226,11 +226,17 @@ class EvidenceQuality(unittest.TestCase):
             self.assertGreaterEqual(sum(0 < n <= 8 for n in counts),5)
 
     def test_empty_controls_and_other_tenants_cannot_raise_recall(self):
-        rows = [Row(tenant=t, required_count=5 if i<5 else 30 if i<24 else 0, k=10, results=[], recall=1)
+        rows = [Row(tenant=t, x=Row(header=lambda name: None),
+                    required_count=5 if i<5 else 30 if i<24 else 0, k=10, results=[], recall=1)
                 for t in quality.CORPUS for i in range(30)]
         def recall():
             return quality.tenant_recall(rows, 24, "filtered", dict.fromkeys(quality.CORPUS,100))
         self.assertEqual(recall()["alpha"]["count"], 24)
+        for i in (0, 24):
+            with patch.object(rows[i].x, "header", return_value="true"), self.assertRaisesRegex(Violation, "replay"):
+                recall()
+        with patch.object(rows[0].x, "header", return_value="true"), self.assertRaisesRegex(Violation, "replay"):
+            quality.tenant_recall([r for r in rows if r.required_count], 24, "unfiltered")
         for row in rows[5:20]:
             row.recall = .9
         self.assertGreaterEqual(sum(r.recall for r in rows[:30])/30, .95)
@@ -239,22 +245,92 @@ class EvidenceQuality(unittest.TestCase):
         with self.assertRaises(Violation):
             quality.tenant_recall([r for r in rows if r.required_count],6,"post-switch")
 
-    def test_filtered_answer_evidence_and_unfiltered_recall(self):
-        checked = [(Row(tenant=t, x=Row(header=lambda name:None), k=8 if i==0 else 3,
-                        filter={"doc_id_prefix":"a"} if i==0 else None, allowed_present=False,
-                        required_count=4 if i==0 else 20, violations=[], recall=1), [])
-                   for t in ("alpha", "beta") for i in range(50)]
-        probes = [Row(id=str(i), request_id=str(i)) for i in range(3)]
-        with patch.object(pred,"_answer_problems",return_value=checked), \
-                patch.object(pred,"device_sequences",return_value={}), patch.object(pred,"ops_of",return_value=probes), \
-                patch.object(pred,"final"), patch.object(pred,"error_problem",return_value=None):
-            checked[1][0].recall = .5
-            recalls = pred.citations(None,None)["answer_recall_at_k"]
-            self.assertLess(recalls["alpha"]["3"],1)
-            self.assertEqual(recalls["beta"],{"3":1, "8":1})
-            checked[0][0].recall = .75
-            with self.assertRaises(Violation):
-                pred.citations(None,None)
+    def test_answer_sample_and_replay_coverage(self):
+        profile = json.loads((HERE.parent / "environment/app/task/workload/profiles.json").read_text())
+        plan = profile["profiles"]["WL-X2-QUALITY"]
+        for seed in (5, 1001, 1002, 1003):
+            work = Workload(Mock(), seed, CONFIG)
+            captured = []
+            work.answer = lambda **kw: captured.append((threading.get_ident(), kw))
+            quality.send_answers(work)
+            last = {}
+            for worker, row in captured:
+                if row["purpose"] == "template:replay":
+                    self.assertEqual(last[worker], row["key"])
+                last[worker] = row["key"]
+            self.assertLessEqual(len(last), 4)
+            calls = [row for _, row in captured]
+            first = {r["key"]: r for r in calls if r["purpose"] != "template:replay"}
+            repeats = [r for r in calls if r["purpose"] == "template:replay"]
+            self.assertEqual(len(calls), len(first) + len(repeats))
+            self.assertEqual(len(first), plan["answers"])
+            self.assertEqual(sum(r["stream"] for r in first.values()), plan["streaming_answers"])
+            self.assertEqual(len(repeats), plan["answer_replays"])
+            self.assertEqual(len(set(r["key"] for r in repeats)), 12)
+            for row in repeats:
+                original = first[row["key"]]
+                self.assertEqual(row, dict(original, gateway=1-original["gateway"], purpose="template:replay"))
+            for tenant in ("alpha", "beta"):
+                docs, sizes = quality.corpus_sizes(work, tenant, quality.CORPUS[tenant])
+                large, controls = [], Counter()
+                for row in first.values():
+                    if row["tenant"] != tenant:
+                        continue
+                    count = sum(n for d, n in zip(docs, sizes) if quality.workload.matches(d, row["condition"]))
+                    if count > row["k"]:
+                        self.assertGreater(count, 8)
+                        if row["condition"]:
+                            self.assertTrue(.001 <= count/sum(sizes) <= .5)
+                        large.append(row)
+                    else:
+                        controls["empty" if not count else "equal" if count == row["k"] else "smaller"] += 1
+                self.assertEqual(controls, plan["answer_evidence"]["controls_per_tenant"])
+                self.assertEqual(len({r["text"] for r in large}), 192)
+                for k in range(1, 9):
+                    for filtered in (False, True):
+                        rows = [r for r in large if r["k"] == k and bool(r["condition"]) == filtered]
+                        self.assertEqual(len(rows), 12)
+                        self.assertEqual(sum(r["stream"] for r in rows), 6)
+                        self.assertEqual(sum(r["gateway"] for r in rows), 6)
+                        self.assertEqual(sum(r["template"] is None for r in rows), 3)
+                        self.assertEqual(Counter(r["max_tokens"] for r in rows), {8: 3, 2: 9})
+                        default = CONFIG["tenants"][tenant]["default_template"]
+                        self.assertEqual(Counter(r["template"] or default for r in rows), {"rag-v1": 6, "rag-v2": 6})
+
+    def test_replay_immediately_even_when_the_batch_outlives_key_retention(self):
+        work = Workload(Mock(), 5, CONFIG)
+        questions = quality.answer_questions(work)
+        for duration_ms in (1, 38_000, 59_900):
+            # Each worker takes the next item when it becomes free. No real sleeps.
+            clocks = [0] * 4
+            worker = None
+            first, repeats = {}, set()
+
+            def parallel(call, numbers, workers):
+                nonlocal worker
+                self.assertEqual(workers, 4)
+                for number in numbers:
+                    worker = min(range(workers), key=clocks.__getitem__)
+                    call(number)
+                worker = None
+
+            def answer(key, gateway, purpose, **request):
+                self.assertIsNotNone(worker, "replay escaped the four-client pool")
+                if purpose == "template:replay":
+                    self.assertNotIn(key, repeats)
+                    self.assertEqual(first[key], (worker, clocks[worker], 1 - gateway, request))
+                    repeats.add(key)
+                    clocks[worker] += 100
+                else:
+                    self.assertNotIn(key, first)
+                    clocks[worker] += duration_ms
+                    first[key] = worker, clocks[worker], gateway, request
+
+            work.parallel, work.answer = parallel, answer
+            with self.subTest(duration_ms=duration_ms), patch.object(quality, "answer_questions", return_value=questions):
+                quality.send_answers(work)
+                self.assertEqual((len(first), len(repeats)), (396, 12))
+                self.assertEqual(max(clocks) > CONFIG["idempotency"]["retention_s"] * 1000, duration_ms > 1)
 
     def test_removal_requires_refill_even_at_threshold(self):
         rows = [Row(k=10, required_count=20, recall=r, results=[None]*10, allowed_present=False, violations=[])

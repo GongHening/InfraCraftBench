@@ -6,7 +6,9 @@ collectors, and it does not run `grader.py` or the `evidence.py` reducers. The
 rest of this file, evidence-v1.md and the scales in `evidence.py` describe the
 separate multi-host verifier; `checks.json` and `workload-fixtures/` describe the
 single-host procedure. The SLO reducer of the multi-host verifier expects
-full-scale descriptors instead.
+full-scale descriptors instead. Both entry points use `clock_evidence.py` and
+`clock_replay.py` for [service clock observations](evidence-v1.md#service-clock-observations).
+A multi-host clock receipt also requires the original paired readings.
 
 Run the multi-host verifier in a clean maintainer-controlled sandbox:
 
@@ -53,8 +55,8 @@ not an implicit implemented fixture. It must provide:
 * Eight isolated nodes/addresses/volumes, separate control/data CPU budgets,
   read-only mounted built worktree and inventory, and authenticated node agents.
 * Independently verified process kill/restart/freeze, one-way partitions,
-  netem loss/delay/reordering, monotonic-safe realtime offset injection, and
-  slow-volume controls. Fault receipts must include independent probes.
+  netem loss/delay/reordering, per-node application clock controls with
+  independent deadline writes and KVP readbacks, and slow-volume controls. Fault receipts must include independent probes.
 * A verified idfs/LazyFS-equivalent power-loss device that discards unsynced
   bytes with the documented prefix-tear semantics. SIGKILL alone is insufficient.
 * A separately verified ENOSPC/EIO fault layer and a trusted I/O dependency

@@ -78,6 +78,35 @@ def check_integrity(e, c, request, record):
         raise Incomplete("the request record differs from the bytes sent")
 
 
+def execution(e, c, requests, request, record):
+    """Bind a same-region replay to the admission that fixed its version and produced its response."""
+    if request.get("kind") != "replay":
+        return request, record
+    original = requests.get(request.get("replay_of"))
+    coverage(original and original["id"] != request["id"] and original.get("kind") != "replay"
+             and original.get("replay_of") is None, "same-region replay without an original execution")
+    first = final_record(e, c, original)
+    coverage(e.ok(first) and first["status"] == 200 and first["end_ns"] <= record["send_ns"],
+             "same-region replay without a previously successful original")
+    tenant, key = request["tenant"], request.get("idempotency_key")
+    credential = e.inventory(c)["tenants"][tenant]["key"]
+    coverage(tenant == original["tenant"] and credential and key and original.get("idempotency_key") == key
+             and original["region_sent"] == first["region"] == request["region_sent"] == record["region"] in REGIONS
+             and all(r["method"] == "POST" and r["path"] == "/v1/chat/completions"
+                     and e.request_header(r, "authorization") == "Bearer " + credential
+                     and e.request_header(r, "idempotency-key") == key
+                     and e.request_header(r, "x-idd-request-id") == q["id"]
+                     for q, r in ((original, first), (request, record)))
+             and e.sent(c, first) == e.sent(c, record), "unbound same-region replay request")
+    first_region, first_version, _, _, first_body = served(e, c, first)
+    region, version, _, _, body = served(e, c, record)
+    require(record["status"] == 200 and first_body.get("id") == original["id"]
+            and first_body.get("model") == first_version and "created" in first_body
+            and (first_region, first_version, first_body) == (region, version, body),
+            "same-region replay does not match the previously captured execution")
+    return original, first
+
+
 def oracle_responses(e, c):
     """X5-INF-001 (REQ-X5-INF-001)."""
     items = successes(e, c)
@@ -135,25 +164,13 @@ def verify_outputs(e, c, items):
                           "total_tokens": output["prompt_tokens"] + output["completion_tokens"]}
                 and all(type(value) is int for value in usage.values()),
                 "usage of %s differs from the oracle" % request["id"])
-        tag = "%s/%s" % (request["tenant"], request["id"])
-        first_send = e.http(c, request["attempt_http_ids"][0])["send_ns"]
-        if request.get("kind") == "replay":
-            original = requests.get(request["replay_of"])
-            coverage(original, "same-region replay without a captured successful original")
-            first = final_record(e, c, original)
-            first_region, first_version, _, _, first_body = served(e, c, first)
-            same_unit = (e.request_header(first, "idempotency-key") == e.request_header(record, "idempotency-key")
-                         == request["idempotency_key"] and original["tenant"] == request["tenant"])
-            require(same_unit and e.sent(c, first) == e.sent(c, record)
-                    and (first_region, first_version, first_body) == (region, version, body)
-                    and first["end_ns"] <= record["send_ns"],
-                    "same-region replay does not match the previously captured execution")
-            tag = "%s/%s" % (original["tenant"], original["id"])
-            first_send = e.http(c, original["attempt_http_ids"][0])["send_ns"]
+        original, first = execution(e, c, requests, request, record)
+        tag = "%s/%s" % (original["tenant"], original["id"])
+        first_send = e.http(c, original["attempt_http_ids"][0])["send_ns"]
         backing = [s for s in by_tag.get(tag, []) if regions.get(s["device"]) == region and s["region"] == region
                    and s["release"] == release and s.get("adapter") == adapter
                    and matches_output(s, output)
-                   and s["tokens"] and first_send <= s["opened_ns"] <= s["tokens"][-1]["end_ns"] <= record["end_ns"]]
+                   and s["tokens"] and first_send <= s["opened_ns"] <= s["tokens"][-1]["end_ns"] <= first["end_ns"]]
         require(backing, "response %s is not backed by matching device work in %s" % (request["id"], region))
         e.path(backing[0]["raw"])
 
@@ -199,27 +216,28 @@ def version_presence(e, c):
                 and isinstance(body.get("ref"), str) and body["ref"],
                 "invalid registry response for %s/%s in %s" % (tenant, alias, region))
         polls.setdefault((tenant, region, alias), []).append((record["send_ns"], record["end_ns"], body["ref"]))
+    requests = {r["id"]: r for r in rows(c, "requests")}
+    coverage(len(requests) == len(c["requests"]), "ambiguous inference request IDs")
     checked = 0
     for request, record in successes(e, c):
-        region, version, _, _, _ = served(e, c, record)
         model = bind_request(request, record)
-        tenant = request["tenant"]
+        original, first = execution(e, c, requests, request, record)
+        region, version, _, _, _ = served(e, c, first)
+        tenant = original["tenant"]
         require(region in REGIONS and version, "response lacks X-IDD-Served-Region/Model-Version")
         if "@" in model:
             require(version == model, "pinned %s served as %s" % (model, version))
         else:
-            admitted = record["send_ns"]
             window = [ref for start, end, ref in polls.get((tenant, region, model), [])
-                      if admitted - 10 * NS <= end and start <= record["end_ns"]]
+                      if first["send_ns"] - 10 * NS <= end and start <= first["end_ns"]]
             coverage(window, "no alias read of %s/%s in %s around request %s" % (
-                tenant, model, region, request["id"]))
+                tenant, model, region, original["id"]))
             require(version in window, "%s served alias %s/%s as %s but its registry returned %s" % (
                 region, tenant, model, version, sorted(set(window))))
         checked += 1
     coverage(checked >= 100, "responses checked: %d" % checked)
     by_tag = sequences_by_tag(c)
     regions = device_regions(c)
-    requests = {r["id"]: r for r in rows(c, "requests")}
     valid = 0
     for probe in c.get("version_probes", []):
         request = requests.get(probe["request_id"])

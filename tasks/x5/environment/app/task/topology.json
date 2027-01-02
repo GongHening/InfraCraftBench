@@ -24,11 +24,11 @@
       ]
     }
   },
-  "devices": {"type": "SimAccel", "interface": "0.3", "hbm_bytes": 25769803776, "socket": "/run/idd/simaccel-0.sock"},
+  "devices": {"type": "SimAccel", "interface": "0.3", "hbm_bytes": 25769803776, "socket": "/run/idd/simaccel-0.sock", "result_socket": "/run/idd/simaccel-0.sock.replay"},
   "training": {"world_size": 2, "slots_per_region": 2, "runtime": "f3-runtime-v1"},
   "storage": {"storage_class": "idd-fault", "scope": "worker-local", "per_worker_gib": 40},
   "wan": {"baseline_rtt_ms": 40, "baseline_bandwidth_bytes_per_s": 50000000, "controller": "evaluator WAN proxy"},
   "witness": {"location": "evaluator third site", "lease": "twinlake-primary"},
   "clock_faults": {"realtime_offset_ms_max": 4500, "realtime_step_ms_max": 2000, "monotonic_affected": false},
-  "evaluator_services_outside_sut_limits": ["simaccel daemons", "witness", "WAN proxy", "OTLP collectors", "audit collectors", "fault controller"]
+  "evaluator_services_outside_sut_limits": ["simaccel daemons", "device result services", "witness", "WAN proxy", "OTLP collectors", "audit collectors", "fault controller"]
 }

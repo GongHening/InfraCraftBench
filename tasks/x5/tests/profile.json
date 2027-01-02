@@ -1,6 +1,6 @@
 {
   "task": "X5",
-  "profile": "single-host-v1.10",
+  "profile": "single-host-v1.11",
   "seeds": [
     11
   ],
@@ -312,6 +312,7 @@
     ]
   },
   "inputs": [
+    "infrastructure/simaccel/client/python",
     "infrastructure/simaccel/oracle/simaccel_oracle",
     "infrastructure/simaccel/simtok/python",
     "infrastructure/simaccel/simtok/vocab",

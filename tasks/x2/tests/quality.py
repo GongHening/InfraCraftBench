@@ -4,6 +4,7 @@ import math
 import subprocess
 import time
 
+import answer_quality
 import predicates as pred
 from common import Incomplete, InfraError, need, require
 import chunker
@@ -38,11 +39,16 @@ def frozen_devices(work, name):
     return path
 
 
-def filtered_queries(work, tenant, count):
-    """Keep 24 in-band probes and six empty controls. Use small nonempty sets for answer probes too."""
+def corpus_sizes(work, tenant, count):
     docs = [work.doc(tenant, i) for i in range(count)]
     chunk = work.config["chunk"]
     sizes = [len(chunker.chunk(doc.text.encode(), chunk["max_bytes"], chunk["overlap_bytes"])) for doc in docs]
+    return docs, sizes
+
+
+def filtered_queries(work, tenant, count):
+    """Keep 24 in-band probes and six empty controls."""
+    docs, sizes = corpus_sizes(work, tenant, count)
     total = sum(sizes)
     selected = [(work.first(doc)[:180], {"doc_id_prefix": doc.doc_id})
                 for doc, size in zip(docs, sizes) if .001 <= size / total <= .5 and size <= 8][:5]
@@ -60,6 +66,8 @@ def filtered_queries(work, tenant, count):
 
 def tenant_recall(analyses, minimum, purpose, visible=None):
     """Selectivity uses the tenant's quiescent, visible chunk population."""
+    require(all(a.x.header("idempotent-replay") != "true" for a in analyses),
+            f"{purpose}: unexpected replay of a standalone quality request")
     report = {}
     for tenant in CORPUS:
         rows = [a for a in analyses if a.tenant == tenant and a.recall is not None]
@@ -83,6 +91,76 @@ def tenant_recall(analyses, minimum, purpose, visible=None):
     return report
 
 
+def answer_questions(work):
+    """Balance k and filter coverage before looking at any search result."""
+    questions = []
+    for tenant_index, tenant in enumerate(answer_quality.TENANTS):
+        count = CORPUS[tenant]
+        docs, sizes = corpus_sizes(work, tenant, count)
+        total = sum(sizes)
+        filters = []
+        for condition in workload.FILTERS:
+            matches = sum(size for d, size in zip(docs, sizes) if workload.matches(d, condition))
+            if matches > 8 and .001 <= matches / total <= .5:
+                filters.append(condition)
+        need(len(filters) >= 2, f"{tenant} insufficient distinct large filters")
+        default = work.config["tenants"][tenant]["default_template"]
+        other = "rag-v2" if default == "rag-v1" else "rag-v1"
+        seen = set()
+        for filtered, kind in enumerate(("semantic", "filtered")):
+            # Separate query numbers from retrieve and long-stream probes. Cycle
+            # through eligible predicates so a common filter cannot dominate.
+            number = 512
+            for k in answer_quality.KS:
+                for i in range(answer_quality.PER_K):
+                    while True:
+                        query = workload.query(work.seed, tenant, kind, number, population=count)["query"]
+                        number += 1
+                        if query not in seen:
+                            seen.add(query)
+                            break
+                    position = (k - 1) * answer_quality.PER_K + i
+                    condition = filters[position % len(filters)] if filtered else None
+                    template = (None, other, default, other)[(i + k) % 4]
+                    stream = (i // 2 + i + tenant_index + filtered + k) % 2 == 0
+                    gateway = (i // 2 + k + filtered) % 2
+                    questions.append(dict(tenant=tenant, text=query, condition=condition, k=k, template=template,
+                                          stream=stream, gateway=gateway, max_tokens=8 if i < 3 else 2,
+                                          replay=i == 0 and k in (1, 4, 8)))
+
+        # Ask the same question under both templates. The two nonempty pairs
+        # share a document and differ in k, exercising the cache across requests.
+        small = next(((d, n) for d, n in zip(docs, sizes) if 0 < n < 8), None)
+        need(small, f"{tenant} no small answer control")
+        doc, size = small
+        prefix = {"doc_id_prefix": doc.doc_id}
+        for k, condition, templates in ((8, {"doc_id_prefix": "absent"}, (None, other)),
+                                        (8, prefix, ("rag-v1", "rag-v2")), (size, prefix, (other, None))):
+            for i, template in enumerate(templates):
+                questions.append(dict(tenant=tenant, text=work.first(doc)[:180], condition=condition, k=k,
+                                      template=template, stream=bool(i), gateway=i, max_tokens=8, replay=False))
+    return questions
+
+
+def send_answers(work):
+    questions = answer_questions(work)
+
+    def generate(number):
+        row = questions[number].copy()
+        replay = row.pop("replay")
+        default = work.config["tenants"][row["tenant"]]["default_template"]
+        label = row["template"] or default.replace("rag-", "default-")
+        row.update(seed=str(work.seed), key=f"quality-{number}")
+        work.answer(**row, purpose="template:" + label)
+        if replay:
+            # Reuse this worker immediately. Waiting for the whole batch can
+            # outlive the key retention period of the first few requests.
+            row["gateway"] = 1 - row["gateway"]
+            work.answer(**row, purpose="template:replay")
+
+    work.parallel(generate, range(len(questions)), workers=4)
+
+
 def score_quality(grade, work):
     docs, ingests = work.seed_corpus(CORPUS)
     if not any(reply[0] in (200, 201) for reply in ingests):
@@ -98,34 +176,17 @@ def score_quality(grade, work):
     work.parallel(lambda pair: work.send("GET", work.chunkpath(*pair, "?include=vector"), tenant=pair[0].tenant,
                                          kind="get_chunk", purpose="vector"), vectors)
 
-    probes, filtered = [], {}
+    probes = []
     for tenant, count in CORPUS.items():
         for number in range(24):
             q = workload.query(work.seed, tenant, "semantic", number, population=count)
             probes.append((tenant, q["query"], "recall", None))
-        filtered[tenant] = filtered_queries(work, tenant, count)
-        probes.extend((tenant, text, "recall-filtered", condition) for text, condition in filtered[tenant])
+        probes.extend((tenant, text, "recall-filtered", condition)
+                      for text, condition in filtered_queries(work, tenant, count))
     time.sleep(max(0, fresh - time.monotonic()))
     work.parallel(lambda row: work.query(row[1], row[0], row[2], k=10, condition=row[3]), probes)
 
-    candidate_templates = (("rag-v1", "alpha", "rag-v1"), ("rag-v2", "alpha", "rag-v2"),
-                           ("default-v1", "alpha", None), ("default-v2", "beta", None))
-    questions = []
-    for i in range(104):
-        label, tenant, template = candidate_templates[i % 4]
-        question = workload.query(work.seed, tenant, "semantic", i // 4, population=CORPUS[tenant])["query"]
-        condition = None
-        if i // 4 < 5:
-            question, condition = filtered[tenant][i // 4]
-        questions.append((i, label, tenant, template, question, condition))
-    def generate(row):
-        number, label, tenant, template, question, condition = row
-        return work.answer(question, tenant, "template:" + label, template=template, stream=number % 2 == 0,
-                           k=8 if condition else 3, condition=condition,
-                           seed=str(work.seed), key=f"quality-{number}")
-    work.parallel(generate, questions, workers=4)
-    for row in questions[:12]:
-        generate(row)
+    send_answers(work)
     long = [workload.query(work.seed, "beta", "semantic", 40 + i, population=CORPUS["beta"])["query"] for i in range(8)]
     work.parallel(lambda question: work.answer(question, "beta", "stream-long", stream=True, max_tokens=128), long, workers=4)
     for i in range(3):
@@ -149,12 +210,15 @@ def score_quality(grade, work):
     def generation_measure(rt, data, name):
         scheduled = pred.ops_of(data,"template")
         exchanges = [pred.final(data,op) for op in scheduled]
-        require(len(exchanges) == len(questions)+12,"generation schedule did not produce all attempts")
-        successes = [x for x in exchanges if x.ok]
+        require(len(exchanges) == answer_quality.ORIGINALS + answer_quality.REPLAYS,
+                "generation schedule did not produce all attempts")
+        successes = [x for x in exchanges if answer_quality.completed(x)]
         minimum = 20 if name == "templates" else 100
         streams = sum(x.is_stream for x in successes)
         replays = sum(x.header("idempotent-replay") == "true" for x in successes)
-        short = len(successes) < minimum or (name == "streaming_and_tags" and (streams < 50 or replays < 10))
+        # The replay predicate checks each scheduled pair against the retention
+        # period before deciding whether the repeat needed a replay header.
+        short = len(successes) < minimum or (name == "streaming_and_tags" and streams < 50)
         if short:
             # Judge a shortfall only after observing every scheduled HTTP response and
             # independently validating the subset that actually reached the API client.

@@ -19,6 +19,7 @@ type Request struct {
     Expected,TTL,Client,Seq,Epoch uint64; Shard string; Budget int; QuotaRefused bool
 }
 type Result struct {
+    uncertain bool // Local routing detail. KVP retains its ordinary status.
     Status int; Version,Epoch uint64; Value,Cursor []byte; Entries []engine.ScanEntry; Hint string; More bool; QuotaBytes int64; Applied uint64
 }
 func result(o replica.Outcome)Result{
@@ -119,7 +120,8 @@ func (s *Service) onShard(sh Shard, q Request) Result {
                 // A failed RPC can conceal a committed write.
                 indefinite = true
                 if !q.Session {
-                    return Result{Status: proto.StUnavailable}
+                    _, unsent := err.(unsentRPC)
+                    return Result{Status: proto.StUnavailable, uncertain: !unsent}
                 }
             }
             continue

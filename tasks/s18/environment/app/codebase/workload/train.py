@@ -28,12 +28,13 @@ import numpy as np  # noqa: E402
 import torch  # noqa: E402
 import torch.distributed as dist  # noqa: E402
 
-from audit import Audit  # noqa: E402
+from audit import Audit, poll_stop  # noqa: E402
 from corpus import Corpus, file_sha256  # noqa: E402
 from digest import dense_digest, full_digest  # noqa: E402
 from model import SLOTS, build_model, evaluate, validate_model_config  # noqa: E402
 from optim_math import EVAL_INTERVAL  # noqa: E402
 from sampling import EpochPermutations, dropout_seed, sample_digest, slot_sample_ids  # noqa: E402
+from updates import run_step  # noqa: E402
 
 RUNTIME_LOCK = Path("/opt/osprey/runtime-lock.json")
 CORPUS = Path("/datasets/corpus-v1")
@@ -106,11 +107,12 @@ def main():
                backend=dist.get_backend(), dense_sha256=dense_digest(model),
                full_sha256=full_digest(model))
 
+    stop_before = audit.stop_before()
     warmup = job["model"]["memory_warmup_steps"]
     interval = job["checkpoint"]["interval_steps"]
     next_step = start
     for step in range(start, job["max_steps"]):
-        if engine.should_stop():
+        if poll_stop(engine, step, stop_before):
             audit.emit("stopped", next_step=step)
             break
         audit.emit("step_begin", step=step)
@@ -132,8 +134,8 @@ def main():
             engine.end_slot(step, slot, value)
             audit.emit("slot_end", step=step, slot=slot, loss_hex=f32hex(value),
                        sample_digest=sample_digest(ids), noise_digest=noise.digest())
-        result = engine.step(step)
-        record = {"step": step, "slots": slots, "loss_global_hex": f32hex(result["loss_global"]),
+        result, update = run_step(engine, step)
+        record = {"step": step, "update": update, "slots": slots, "loss_global_hex": f32hex(result["loss_global"]),
                   "dense_sha256": dense_digest(model)}
         if ctx.rank == 0 and ((step + 1) % 10 == 0 or step + 1 == job["max_steps"]):
             record["full_sha256"] = full_digest(model)

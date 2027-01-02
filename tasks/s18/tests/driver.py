@@ -251,6 +251,7 @@ def legacy(format, seed, dump, target, init, state):
 
 
 def memory(cluster):
+    start = time.monotonic_ns()
     rows = {}
     for node in cluster.nodes:
         cg = cluster.cg(node)
@@ -258,7 +259,7 @@ def memory(cluster):
                   for name in ("current", "peak", "max", "events")}
         rows[node] = {key: int(cgroup[key]) for key in ("current", "peak", "max")}
         rows[node]["oom_kill"] = int(dict(line.split() for line in cgroup["events"].splitlines())["oom_kill"])
-    return dict(at_ns=time.monotonic_ns(), nodes=rows)
+    return dict(read_from_ns=start, at_ns=time.monotonic_ns(), nodes=rows)
 
 
 def mutate(format, damage, seed, path, snapshot):
@@ -653,7 +654,8 @@ def case_run(cluster, devices, case, output, checks_ref, inspector, validate_sna
         if kind == "resize_inflight":
             probe_resize(RESIZE_DURING_RESIZE)
 
-    deadline = timing_deadline if timing_deadline is not None else time.monotonic() + 600
+    watchdog = schedule.LARGE_WATCHDOG if kind == "large_state" else 600
+    deadline = timing_deadline if timing_deadline is not None else time.monotonic() + watchdog
     view, terminal, silent_since = {}, None, None
     try:
         while time.monotonic() < deadline:
@@ -664,8 +666,9 @@ def case_run(cluster, devices, case, output, checks_ref, inspector, validate_sna
                     observer.observe_attempt(view["attempt"])
                 except (ValueError, LookupError, TypeError) as error:
                     api_errors.append(f"attempt in the job view: {error}")
-                # Send the stop as soon as the second attempt is visible, before any other request.
-                if resize and resize[0].when == "attempts" and view["attempt"] and due(resize[0]):
+                # Both the zero-step stop and the large-state resize precede slower API probes.
+                if (resize and (resize[0].when == "attempts" or kind == "large_state")
+                        and view["attempt"] and due(resize[0])):
                     request_resize()
             catalog = observer.get("catalog_poll", route + "/checkpoints")
             if None in (status["status"], catalog["status"]):
@@ -762,7 +765,7 @@ def case_run(cluster, devices, case, output, checks_ref, inspector, validate_sna
         if terminal is None:
             if timing_deadline is not None:
                 raise TimeoutError("no remaining time for the supplementary timing observation")
-            raise Failure("the job reached no terminal state within 600 s")
+            raise Failure(f"the job reached no terminal state within {watchdog} s")
         # The job can complete before a killed daemon is replaced.
         while (is_down(writer) or is_down(agent)) and time.monotonic() < deadline:
             look_for_daemons()

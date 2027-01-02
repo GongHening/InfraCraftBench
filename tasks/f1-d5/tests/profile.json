@@ -1,6 +1,6 @@
 {
   "task": "F1-D5",
-  "profile": "single-host-v9-shard-state-paired",
+  "profile": "single-host-v10-clock-paired",
   "seeds": [
     17
   ],

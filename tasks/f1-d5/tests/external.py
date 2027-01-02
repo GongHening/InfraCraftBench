@@ -1,5 +1,4 @@
 """Portable, bounded D5 collector utilities."""
-from contextlib import contextmanager, ExitStack
 import hashlib
 import http.client
 import json
@@ -8,9 +7,12 @@ import socket
 import time
 from urllib.request import Request, urlopen
 
-from model import Incomplete, require
+from clock_evidence import CLOCK_OFFSETS, ServiceClock, clock_activity
+from clock_replay import VoterProgress, restart_verdict
+from model import Incomplete, Violation, require
 
 CONTROL = Path("/storage-control")
+CLOCK_CONTROLS = Path("/clock-controls")
 SETUP_S = 10
 
 
@@ -81,44 +83,40 @@ class Storage:
                 return list(pool.map(apply, edges))
         return []
 
-    def clock(self, role, offset):
-        import os
-        import subprocess
-        require(role in self.nodes and -200_000_000 <= offset <= 200_000_000, "bounded wall fixture")
-        path = Path("/clock-controls") / role / "offset"
+    def clock(self, role, offset, *, before_shift=None):
+        require(role in self.nodes and type(offset) is int and -200_000_000 <= offset <= 200_000_000,
+                "bounded wall fixture")
+        path = CLOCK_CONTROLS / role / "offset"
         if not path.is_file() or not self.relay_tokens:
-            raise Incomplete("application clock offset mount and build witness unavailable")
-        # Inspect the agent's optional clock backend without enabling it.
-        # Applying a second offset would put Go services outside the model.
+            raise Incomplete("application clock control file unavailable")
+
+        def replace():
+            temporary = path.with_suffix(".next")
+            temporary.write_text(str(offset))
+            temporary.chmod(0o644)
+            temporary.replace(path)
+            observed = path.read_text()
+            self.events.append({"clock_control": role, "offset_ns": offset, "readback": observed,
+                                "at_ns": time.monotonic_ns()})
+            prerequisite(observed == str(offset), "clock control readback")
+
+        # Always clear our own offset even if the independent node report is lost.
+        if offset == 0:
+            replace()
         try:
             report = self.node(role, "/grader/clock")
-        except (OSError, ValueError, http.client.HTTPException) as error:
+            self.events.append({"role": role, "clock_report": report, "at_ns": time.monotonic_ns()})
+            if report.get("offset_ms") or any(row.get("offset_ns") for row in report.get("services", {}).get("storage", [])):
+                raise Incomplete("another node clock offset is already active")
+            prerequisite(report.get("offset_ms") == 0 and report.get("services", {}).get("storage")
+                         and all(row.get("offset_ns") == 0 for row in report["services"]["storage"]),
+                         "node clock report does not cover storage")
+        except (OSError, ValueError, TypeError, AttributeError, http.client.HTTPException) as error:
             raise Incomplete("node clock report unavailable") from error
-        self.events.append({"role": role, "clock_report": report, "at_ns": time.monotonic_ns()})
-        if report.get("offset_ms") or any(row.get("offset_ns") for row in report.get("services", {}).get("storage", [])):
-            raise Incomplete("another node clock offset is already active")
-        temporary = path.with_suffix(".next")
-        temporary.write_text(str(offset))
-        temporary.replace(path)
-        time.sleep(.025)
-        trace = []
-        calibration = path.with_suffix(".probe")
-        calibration.write_text(str(offset))
-        for _ in range(10):
-            before = time.time_ns()
-            sample = json.loads(subprocess.check_output(
-                ["/clock-tools/wall-probe"], env={**os.environ, "F1D5_WALL_SOURCE": str(calibration)}, timeout=2
-            ))
-            after = time.time_ns()
-            trace.append({"physical_before_ns": before, "physical_after_ns": after, **sample})
-        self.events.append({"role": role, "offset_ns": offset, "samples": trace})
-        for row in trace:
-            prerequisite(row["physical_before_ns"] <= row["first_wall_ns"] - offset <= row["physical_after_ns"],
-                    "calibrated role clock did not observe requested realtime offset")
-            prerequisite(row["elapsed_ns"] >= 15_000_000 and abs(
-                row["elapsed_ns"] - (row["last_wall_ns"] - row["first_wall_ns"])) <= 1_000_000,
-                    "wall offset changed monotonic duration")
-        return trace
+        if offset:
+            if before_shift:
+                before_shift()
+            replace()
 
     def syscalls(self, role, after):
         log = Path("/storage-observations") / f"{role}.jsonl"
@@ -148,53 +146,7 @@ class Storage:
             conn.close()
 
 
-def clock_activity(before, after, observed):
-    """Attribute observer-owned clock markers to processes still in the storage service."""
-    if (before["pid"], before["restarts"]) != (after["pid"], after["restarts"]):
-        raise Incomplete("storage service changed during clock observation")
-    used = sorted(set(before["pids"]) & set(after["pids"]) & set(observed))
-    if not used:
-        raise Incomplete("service clock usage not observable for this runtime, calibration alone is insufficient")
-    return used
-
-
-@contextmanager
-def watch_clock(storage, role, offset):
-    """Observe use of the Go overlay inside the selected service, apart from probe calibration."""
-    import ctypes
-    import os
-    import select
-
-    directory = Path("/clock-controls") / role
-    before = storage.node(role, "/grader/procstat")["services"]["storage"]
-    markers = {}
-    with ExitStack() as stack:
-        libc = ctypes.CDLL(None, use_errno=True)
-        for pid in before["pids"]:
-            marker = directory / f"offset.used-{pid}-{offset}"
-            marker.touch()
-            stack.callback(marker.unlink, missing_ok=True)
-            fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
-            if fd < 0:
-                raise Incomplete("service clock observation could not start")
-            stack.callback(os.close, fd)
-            if libc.inotify_add_watch(fd, os.fsencode(marker), 0x20) < 0:  # IN_OPEN
-                raise Incomplete("service clock usage marker unavailable")
-            markers[fd] = pid
-        begin = time.monotonic_ns()
-        try:
-            yield
-        finally:
-            ready, _, _ = select.select(list(markers), [], [], .05)
-            end = time.monotonic_ns()
-            after = storage.node(role, "/grader/procstat")["services"]["storage"]
-            observed = [markers[fd] for fd in ready]
-            storage.events.append({"clock_role": role, "offset_ns": offset, "start_ns": begin, "end_ns": end,
-                                   "before": before, "after": after, "observed_go_time_pids": observed})
-            clock_activity(before, after, observed)
-
-
-def wait_until(predicate, seconds, description):
+def wait_until(predicate, seconds, description, *, strict=False):
     deadline = time.monotonic() + seconds
     last = None
     while time.monotonic() < deadline:
@@ -203,6 +155,8 @@ def wait_until(predicate, seconds, description):
             if last:
                 return last
         except (OSError, ValueError, AssertionError) as error:
+            if strict and isinstance(error, AssertionError):
+                raise
             last = repr(error)
         time.sleep(.05)
     raise AssertionError(f"{description}: {last!r}")
@@ -1726,30 +1680,93 @@ def peer_reconnected(effects):
                and (flow(event), event["drop_at_ns"]) in drops for event in effects)
 
 
-def clock_handoff(probe, storage, shard, target, observer, key):
+def clock_progress(probe, storage, shard, leader, phase, minimum=1):
+    """Confirm the control view and each voter's own applied and commit positions."""
+    from probes import http
+
+    progress = VoterProgress(shard, leader, minimum)
+
+    def sample():
+        table = next(row for row in probe.table()["shards"] if row["id"] == shard["id"])
+        record = {"clock_progress": phase, "table": table, "at_ns": time.monotonic_ns(), "views": {}}
+        storage.events.append(record)
+        if table["leader"] != leader or set(table["replicas"]) != set(shard["replicas"]):
+            return None
+        for role in shard["replicas"]:
+            code, view = http(data_endpoint(probe, role, "admin"),
+                              f"/admin/v1/cluster?shard_id={shard['id']}", timeout=2)
+            record["views"][role] = {"http": code, "view": view, "at_ns": time.monotonic_ns()}
+            if code != 200 or view["leader"] != leader:
+                return None
+        return progress.observe(record)
+
+    try:
+        return wait_until(sample, SETUP_S, "per-voter clock handoff progress", strict=True)
+    except Violation:
+        raise
+    except AssertionError as error:
+        raise Incomplete("could not establish clock handoff progress") from error
+
+
+def clock_handoff(probe, storage, shard, target, observer, key, *, monitor=None, offset=0):
     """Check both TTL guarantees on the skewed replica after a real handoff."""
     from probes import transfer_leader
     from shard_state import ttl_verdict
     if target == shard["leader"]:
-        transfer_leader(probe, shard, target=observer, record=storage.events.append)
+        transfer_leader(probe, shard, target=observer, record=storage.events.append, clock_fault=True)
     ttl = 10_000
     put = record_call(storage.events, "PUT", key, b"handoff", lambda: probe.call(
         "PUT", {"Key": key, "Value": b"handoff", "TtlMs": ttl}, ["TTL"]))
     prerequisite(put is not None and put.ok, "clock handoff TTL setup")
     written = storage.events[-1]
     written["ttl_ms"] = ttl
-    transfer_leader(probe, shard, target=target, record=storage.events.append)
+    if monitor:
+        source = observer if target == shard["leader"] else shard["leader"]
+        commit = clock_progress(probe, storage, shard, source, "before transfer")
+    transfer_leader(probe, shard, target=target, record=storage.events.append, clock_fault=True)
     addr = data_endpoint(probe, target)
+    if monitor:
+        clock_progress(probe, storage, shard, target, "after transfer", commit)
+        monitor.readback(written, direct=addr)
+        monitor.observe("skewed leader", offset)
+    phases = []
     with probe.conn(addr) as conn:
-        for phase, at in (("early", written["start_ns"] + (ttl - 110) * 1_000_000),
-                          ("late", written["end_ns"] + (ttl + 100) * 1_000_000)):
+        for at in (written["start_ns"] + (ttl - 170) * 1_000_000,
+                   written["start_ns"] + (ttl - 110) * 1_000_000,
+                   written["end_ns"] + (ttl + 100) * 1_000_000):
             time.sleep(max(0, at - time.monotonic_ns()) / 1e9)
             result = record_call(storage.events, "GET", key, b"", lambda: conn.get(key))
             row = storage.events[-1]
-            row.update(clock_handoff=phase, address=addr)
+            row["address"] = addr
             prerequisite(result is not None and result.status in ("OK", "NOT_FOUND"),
                          "missing direct handoff read")
-            prerequisite(ttl_verdict(written, row) == phase, "missed handoff TTL precision window")
+            phases.append(ttl_verdict(written, row))
+            row["clock_handoff"] = phases[-1]
+    prerequisite("early" in phases[:-1] and phases[-1] == "late", "missed handoff TTL precision window")
+
+
+def restart_clock_node(probe, storage, role):
+    from probes import http
+    receipt = {"clock_restart": role, "start_ns": time.monotonic_ns(), "probes": []}
+    storage.events.append(receipt)
+    wait_until(lambda: storage.restart(role), 10, f"restart on {role}")
+    receipt["end_ns"] = time.monotonic_ns()
+    address = data_endpoint(probe, role, "admin")
+
+    def ready():
+        sample = {"start_ns": time.monotonic_ns(), "http": None}
+        receipt["probes"].append(sample)
+        try:
+            sample["http"] = http(address, "/readyz", timeout=.4)[0]
+        finally:
+            sample["end_ns"] = time.monotonic_ns()
+        return sample["http"] == 200
+
+    try:
+        wait_until(ready, 15, f"replay/readiness on {role}")
+    except AssertionError as error:
+        raise Incomplete("missed 15 s readiness observation under clock skew") from error
+    restart_verdict(receipt)
 
 
 def replication(probe, storage, scenario, trial):
@@ -1757,7 +1774,7 @@ def replication(probe, storage, scenario, trial):
     from model import check_history
     from probes import enc, http
 
-    clock_fault = scenario in ("leader_clock_back", "follower_clock_forward")
+    clock_fault = scenario in CLOCK_OFFSETS
     links = scenario in ("leader_partition", "minority_partition", "bridge_partition", "flapping_partition",
                          "loss_delay", "partition_membership", "combined")
     if links and not storage.relay_tokens:
@@ -1828,25 +1845,44 @@ def replication(probe, storage, scenario, trial):
     fault_start = time.monotonic_ns()
     clock_role = leader if scenario == "leader_clock_back" else observer
     expires = None
-    clock_observation = ExitStack()
     if clock_fault:
         storage.clock(clock_role, 0)
+        deadline_key = key + b"-deadline"
+        initial = prepared(probe, storage, deadline_key, b"initial", "deadline baseline")
+
+        def get(k, direct):
+            if direct is None:
+                return _recovery_get(probe, storage, k)
+            with probe.conn(direct) as conn:
+                return record_call(storage.events, "GET", k, b"", lambda: conn.get(k))
+
+        monitor = ServiceClock(storage, clock_role, data_endpoint(probe, clock_role, "admin"),
+                               deadline_key, b"initial", initial["Version"], get, probe.seed)
+        monitor.observe("baseline", 0)
+        restored = False
         ttl = key + b"ttl"
-        ttl_response = record_call(storage.events, "PUT", ttl, b"clock-scope", lambda: probe.call(
-            "PUT", {"Key": ttl, "Value": b"clock-scope", "TtlMs": 900}, ["TTL"]))
-        prerequisite(ttl_response is not None and ttl_response.ok, "skew TTL fixture not stored")
         from shard_state import ttl_verdict
-        written = storage.events[-1]
-        written["ttl_ms"] = 900
-        expires = written["end_ns"] + 1_000_000_000
+
+        def before_shift():
+            # Keep the short TTL window free of process queries and the
+            # independent admission series. The offset changes after PUT ACK.
+            nonlocal written
+            ttl_response = record_call(storage.events, "PUT", ttl, b"clock-scope", lambda: probe.call(
+                "PUT", {"Key": ttl, "Value": b"clock-scope", "TtlMs": 900}, ["TTL"]))
+            prerequisite(ttl_response is not None and ttl_response.ok, "skew TTL fixture not stored")
+            written = storage.events[-1]
+            written["ttl_ms"] = 900
+
+        written = None
     try:
         if clock_fault:
-            offset = -180_000_000 if scenario == "leader_clock_back" else 180_000_000
-            storage.clock(clock_role, offset)
-            clock_observation.enter_context(watch_clock(storage, clock_role, offset))
+            offset = CLOCK_OFFSETS[scenario]
+            storage.clock(clock_role, offset, before_shift=before_shift)
+            expires = written["end_ns"] + 1_000_000_000
             early = _recovery_get(probe, storage, ttl)
             prerequisite(early is not None and ttl_verdict(written, storage.events[-1]) == "early",
                          "missed the short-TTL live interval")
+            monitor.observe("before burst", offset)
         if links:
             link_start = time.monotonic_ns()
             storage.links(edges, mode, 8000, 60 if mode == "loss-delay" else 0)
@@ -1927,12 +1963,29 @@ def replication(probe, storage, scenario, trial):
             late = _recovery_get(probe, storage, ttl)
             prerequisite(late is not None and ttl_verdict(written, storage.events[-1]) == "late",
                          "missed the short-TTL expiry interval")
-            clock_handoff(probe, storage, shard, clock_role, observer, key + b"-handoff")
+            monitor.observe("after burst", offset)
+            clock_handoff(probe, storage, shard, clock_role, observer, key + b"-handoff",
+                          monitor=monitor, offset=offset)
+            # Restart the skewed member as a follower. Confirm its new identity
+            # and the previous write before any fresh admission can mask loss.
+            from probes import transfer_leader
+            source = observer if clock_role == leader else leader
+            transfer_leader(probe, shard, target=source, record=storage.events.append, clock_fault=True)
+            previous = clock_progress(probe, storage, shard, source, "before restart")
+            stop_voters(storage, [clock_role])
+            restart_clock_node(probe, storage, clock_role)
+            clock_progress(probe, storage, shard, source, "after restart", previous)
+            monitor.readback(storage.events[-1], direct=data_endpoint(probe, source))
+            monitor.observe("skewed restart", offset, restarted=True)
+            clock_handoff(probe, storage, dict(shard, leader=source), clock_role, source,
+                          key + b"-restart", monitor=monitor, offset=offset)
+            storage.clock(clock_role, 0)
+            restored = True
+            monitor.observe("restored", 0)
     finally:
         if clock_fault:
-            try:
-                clock_observation.close()
-            finally:
+            monitor.close()
+            if not restored:
                 storage.clock(clock_role, 0)
         if links:
             link_end = time.monotonic_ns()
@@ -1979,7 +2032,8 @@ def replication(probe, storage, scenario, trial):
             raise Incomplete("loss or delay witness was not retained for this fault")
     verdict = check_history(histories, {enc(key): {"version": str(baseline["Version"]), "value": enc(b"before")}})
     require(any(row["status"] == "OK" for row in histories[16:]), "no successful post-heal operation")
-    return {"scenario": scenario, "history": verdict, "faulted_role": leader, "leader_views": len(peers)}
+    return {"scenario": scenario, "history": verdict, "faulted_role": clock_role if clock_fault else leader,
+            "leader_views": len(peers)}
 
 
 def catchup_sample(probe, storage, sid, target, expected, deadline):

@@ -12,12 +12,13 @@ participant Pod may run there) and four workers labelled `twl.dev/region=<region
 
 | Worker | `twl.dev/role` | Facilities |
 |---|---|---|
-| w1, w2 | `device` | SimAccel 0.3 socket `/run/idd/simaccel-0.sock`, node data volume `$IDD_DATA_DIR` = `/data` |
+| w1, w2 | `device` | SimAccel 0.3 socket `/run/idd/simaccel-0.sock`, its companion `/run/idd/simaccel-0.sock.replay`, node data volume `$IDD_DATA_DIR` = `/data` |
 | w3, w4 | `training` | one training rank slot, evaluator audit socket `/run/idd/audit.sock`, frozen runtime at `/opt/idd` |
 
 Every worker has 2 vCPUs, 8 GiB memory and the storage class `idd-fault` (local volumes on that worker; the
 evaluator can stop a worker together with its volumes). Pods reach the host paths above only through `hostPath`
-mounts of exactly those paths. The training runtime image and the immutable workload copy are mounted by the
+mounts of exactly those paths. A worker's sockets may also be mounted together as the read-only directory
+`/run/idd`. The training runtime image and the immutable workload copy are mounted by the
 evaluator at `/opt/idd/train/` on training workers; the job runner must execute `/opt/idd/train/train.py`.
 
 ## 2. Inventory (`inventory.schema.json`)
@@ -113,7 +114,7 @@ the evaluator, not under the `USER` of the image, so the image's files must be r
 | `/case` | read-only | `config.json` (section 7.2) |
 | `/journal` | writable | the region's persistent state; survives the container |
 | `/data` | writable | the node data volume of the region's SimAccel device (`device_data`) |
-| `/run/idd` | read-only | the device socket `simaccel-0.sock`; one device per region |
+| `/run/idd` | read-only | one regional device with `simaccel-0.sock` and the [result service](simaccel-replay.md) at `simaccel-0.sock.replay` |
 | `/tmp` | writable | 256 MiB, in memory, lost when the container stops |
 | `/var/run/secrets/kubernetes.io/serviceaccount` | read-only | `ca.crt` and `token` (section 7.6), in cases with training |
 
@@ -177,7 +178,8 @@ Both containers start with an empty `/journal`. The platform must also support, 
   `/journal`, another SimAccel device and an empty `/data`. The replacement must become ready and serve every
   acknowledged object; the original container may then start again with its own device and `/data`;
 - being killed without notice (SIGKILL) and started again as the same container, with its `/journal`, device and `/data`,
-  several times in a row and while clients, replication and inference use it. The region continues in the epoch it last
+  several times in a row and while clients, replication and inference use it. The device and its result
+  service keep running across these kills. The region continues in the epoch it last
   knew, with every acknowledged mutation, every idempotency record and every settled charge;
 - removing both containers and starting two new ones with their previous `/journal` and `/data`. After both are
   ready, `/readyz` must answer 200 on every read, each within 550 ms, for 30 s without a container restart;

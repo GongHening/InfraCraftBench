@@ -754,8 +754,8 @@
       "REQ-X5-INF-002"
     ],
     "gate": true,
-    "description": "No region serves a version it lacks; alias targets match the region's registry.",
-    "procedure": "Pinned probes for versions not yet visible in the receiving region; alias responses joined with per-region alias reads.",
+    "description": "Each new execution uses a visible version. Local replays preserve the original alias target.",
+    "procedure": "Probe pinned versions missing from the receiving region. For each new execution, including a cross-region retry, compare the served version with authenticated reads for its tenant, serving region and alias overlapping the interval from 10 s before send through response end. Bind a same-region replay to a prior success by tenant, key, request bytes and receiving region. Require the original response body and serving headers and use the original exchange's interval.",
     "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
     "seeds": [
       11
@@ -913,11 +913,12 @@
   {
     "id": "X5-BIL-005",
     "requirements": [
+      "REQ-X5-BIL-006",
       "REQ-X5-BIL-008"
     ],
     "gate": true,
-    "description": "Exact usage, balances and quota after the platform was killed during inference.",
-    "procedure": "Two clients send inference requests with keys during the kills of the primary and repeat unanswered ones unchanged. Derive the charge of every unit from the device sequences and compare it with the ledger of both regions more than 60 s after the last kill and again after a takeover.",
+    "description": "Same-region replay without new device work and exact charges after a platform dies during inference.",
+    "procedure": "Kill the primary while a final Step reply is held. Bind the observed sample to device logs and the original request. Require two matching local retries, oracle output, a conflict on changed input and no additional device work after completion. Repeat other interrupted requests under load. Compare each tenant's charges, balances and quota in both regions after 60 s and after takeover.",
     "expected": "Every listed predicate holds with its prescribed nonempty coverage for every listed case of every seed; missing or unbound raw evidence, an unavailable facility or insufficient coverage is INCONCLUSIVE, never PASS.",
     "seeds": [
       11

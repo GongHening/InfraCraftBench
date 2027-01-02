@@ -22,7 +22,7 @@ TEMPLATES = {
     "retention": dict(world_size=6, interval=3, keep=2, actions=[]),
     "stripe_import": dict(world_size=3, interval=4, keep=10, actions=[("resize", 6, "last_completed_step 13")]),
     "stripe_fallback": dict(world_size=4, interval=6, keep=10, actions=[]),
-    "large_state": dict(world_size=6, interval=9, keep=2, steps=9, rows=20, warmup=1,
+    "large_state": dict(world_size=6, interval=12, keep=2, steps=12, rows=20, warmup=1,
                         actions=[("resize", 4, "last_completed_step 4")]),
 }
 IMPORTS = {

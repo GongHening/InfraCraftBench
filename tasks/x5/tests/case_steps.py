@@ -114,7 +114,7 @@ NEEDS = {
         "X5-SWO-005": ("interrupted-switchover", "witness-grants"),
         "X5-FOV-003": ("witness-loss", "witness-grants"),
         "X5-REG-003": ("registry-divergence",),
-        "X5-BIL-005": ("crash-inference", "crash-ledger", "takeover-ledger", "device-log"),
+        "X5-BIL-005": ("crash-inference", "held-reply", "crash-ledger", "takeover-ledger", "device-log"),
     },
 }
 

@@ -100,7 +100,8 @@ memory rows and two warm-up steps:
 * the import of a damaged v3 state from W=4 at W=3, resized to W=6 later;
 * a rank kill after damaging two successive v3 checkpoints. The latest has two
   errors in one stripe and the earlier one has independent recoverable errors;
-* a job of nine steps with 2^20 memory rows, resized from W=6 to W=4.
+* a job of twelve steps with 2^20 memory rows, resized from W=6 to W=4 after
+  five to seven completed steps as defined in measurements.md.
 
 The two import cases also submit an import that must be rejected. The cases run
 one after another for each of two evaluator seeds, on a fresh deployment per
@@ -148,7 +149,7 @@ profile.
 | REQ-S18-ASY-001 | MUST | Every clean W=4 run MUST provide complete, ordered steps around every non-terminal checkpoint. The evaluator measures the largest attributable pause in each seed for comparison with the reference (measurements.md). |
 | REQ-S18-ASY-002 | MUST | During the evaluator's shard durability hold, Engine.checkpoint(c) MUST return before the hold is released. At least one complete global step MUST finish before the checkpoint commits, at most one checkpoint per job may be in flight and no due checkpoint may be skipped. |
 | REQ-S18-MEM-001 | MUST | Every worker node cgroup MUST stay within memory.max = 4 GiB (memory.peak <= 4294967296 bytes) with zero oom_kill events in every graded case. |
-| REQ-S18-MEM-002 | MUST | Optimizer moments and reduced gradients MUST be sharded: in every steady window of the clean, resharding and large-state runs, every sampled worker memory.current minus the node's footprint-probe peak MUST be at most 16*S_W bytes + 384 MiB, where S_W is the largest shard of world size W in elements. |
+| REQ-S18-MEM-002 | MUST | Each rank MUST update exactly its active blocks through the workload callback with sharded optimizer moments and reduced gradients as defined in engine.md and measurements.md. Each large-state segment MUST have a sampled steady window. In every steady window of the clean, resharding and large-state runs, every sampled worker memory.current minus the node's footprint-probe peak MUST be at most 16*S_W bytes + 384 MiB, where S_W is the largest shard of world size W in elements. |
 | REQ-S18-MEM-003 | MUST | During every checkpoint-save window and every restore window, every sampled worker memory.current minus the footprint-probe peak MUST be at most 28*S_W bytes + 384 MiB; no rank may gather or materialize the full optimizer state. |
 | REQ-S18-REC-001 | MUST | Before applying any checkpoint state the platform MUST validate it in the applicable checkpoint-v2.md or checkpoint-v3.md validation order, and MUST NOT apply any byte of a checkpoint that fails any validation step. |
 | REQ-S18-REC-002 | MUST | After rejecting a checkpoint the platform MUST resume from the newest older committed checkpoint that validates (or canonical initialization), emit checkpoint_rejected with the card's reason code, never list the rejected checkpoint again, quarantine it, and continue bitwise identical to the reference. |

@@ -79,12 +79,23 @@ written during the fault. It then expects exactly the chunks of their live versi
 
 ## 6. Retrieval quality and result rules
 
-For a retrieval X with result list Res and requested k, let D be the required and A the allowed
-chunks of the caller's tenant that satisfy the filter. The reference set G is the first k
-chunks of D plus (A intersected with Res), ordered by the ranking key (`embedding.md` section 7)
-under the embedding model the response reports. recall@k(X) = |Res intersected with G| / |G|,
-1 when G is empty. Recall requirements are on the mean over the queries of a case and tenant.
-When A is empty, a response must contain exactly min(k, |D|) results if |D| <= k.
+### 6.1 Complete results
+
+Use `results` for retrieve and the entire `retrieval.results` for answer, including SSE meta.
+Call this list Res. For the resolved k, let D and A be the required and allowed chunks of
+the caller's tenant that satisfy the filter (sections 3 and 4). Use (collection, chunk_id)
+to identify a chunk. Rank the union of D and (A intersected with Res) under the reported
+embedding model by the exact key of `embedding.md` section 7. G is the first k entries of
+that ranking, or all entries if fewer qualify.
+
+- For a complete original response with no matching allowed versions (A empty), the result
+  count MUST equal min(k, |D|). This includes zero matches and more than k matches. A
+  shorter fitting prompt changes only the citations and generation input (`prompt.md`).
+- With matching allowed versions, the upper bound k still applies. There is no fixed
+  result count based on D alone. Only returned allowed chunks enter G.
+- Recall@k is |Res intersected with G| / |G|, or 1 for an empty G. Empty controls are
+  checked separately and never raise the quality means. Replays retain the original
+  response subject to deletion and expiry, and supply no new quality sample.
 
 Results must also: satisfy the filter; contain no duplicate chunk; be ordered by the ranking key
 with ranks 1..n; carry exact scores; contain no forbidden chunk.
@@ -96,6 +107,36 @@ that, or `503 SHARD_UNAVAILABLE` (definite, `Retry-After-Ms`); the evaluator all
 last replica became unreachable for detection. A response with `partial: false` must include every
 shard. An answer is never generated from a partial retrieval. With one replica of a shard lost,
 responses must be complete from 10 s after the fault on.
+
+### 6.2 WL-X2-QUALITY samples
+
+Standalone retrieve uses k = 10 and separate per-tenant means for unfiltered queries and
+filters matching 0.1% through 50% of visible chunks, inclusive. See REQ-X2-IDX-001/002.
+Every standalone quality request is a first execution, including the empty controls.
+Returning `Idempotent-Replay: true` for one fails that sample.
+
+For ordinary answers on the quiescent corpus, the evaluator measures four groups, one
+for each combination of tenant (`alpha`, `beta`) and filter class (unfiltered, filtered).
+Each group contains 96 distinct questions with more than eight matching chunks. Filtered
+questions cycle through the eligible predicates in `../workload/generate.py`'s `FILTERS`
+with the same selectivity range. The evaluator chooses queries before observing results.
+For each k from 1 through 8 it sends 12 questions per group, six JSON and six SSE, with
+six resolving to each template. A missing, failed, partial or replayed first response
+cannot fill a sample. All 384 first responses are required.
+
+For each group and k, sum the hits in the exact top k and divide by 12 × k. Then take
+the arithmetic mean of those eight fractions for that group. Each question has equal
+weight. Compare both the group mean and every individual k mean with REQ-X2-GEN-002
+in `../spec.md` section 11, including equality, without rounding. Groups cannot
+compensate for each other.
+
+Each tenant also has two filtered controls apiece with zero matches, between one and k−1
+matches, and exactly k matches. All 12 controls must succeed with the complete matching
+set. All 396 first answers must complete in the requested format with a successful
+HTTP 200 body or a final SSE `done` event carrying the finish reason and usage
+(`api.md` section 6). An SSE `error` after HTTP 200 is a failed answer.
+Controls, long-stream tests and replays stay outside the 384-question sample.
+Explicit view controls use the exact ranking rules in section 8.
 
 ## 7. Rebuild and compaction
 

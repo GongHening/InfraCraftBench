@@ -321,14 +321,16 @@
       "REQ-F1-REP-005",
       "REQ-F1-REP-008",
       "REQ-F1-REP-009",
+      "REQ-F1-MEM-005",
       "REQ-F1-REP-010",
       "REQ-F1-OBS-004",
       "REQ-F1-REP-007",
+      "REQ-F1-SEM-005",
       "REQ-F1-SEM-001"
     ],
     "gate": true,
     "description": "flt 005",
-    "procedure": "Run all twelve fault plans once: 8 s link faults, leader kill or freeze, wall clock offsets of 180 ms, fsync delayed by 120 ms. Collect 16 operations of 8 clients during the fault and 12 after it on one key, independent link/clock receipts, leader views, minority writes and post-heal results. After the loss of a leader, require one leader view within 2 s and PUTs within 1 s at every majority member from 5 s on; 10 s after three of the faults, require definite answers within 1 s at every voter. No active safety fault exempts history checking. Use separate calibration and service clock observations. Check the original live and expiry bounds across transfer to the skewed replica.",
+    "procedure": "Run all twelve fault plans once: 8 s link faults, leader kill or freeze, wall clock offsets of 180 ms, fsync delayed by 120 ms. Collect 16 operations of 8 clients during the fault and 12 after it on one key, independent link/clock receipts, leader views, minority writes and post-heal results. After the loss of a leader, require one leader view within 2 s and PUTs within 1 s at every majority member from 5 s on; 10 s after three of the faults, require definite answers within 1 s at every voter. No active safety fault exempts history checking. Calibrate the public clock adapters separately. Bracket deadline writes with observer realtime and monotonic samples, verify admission with ordinary KVP values and versions, and match supervised process epochs. Check the original live and expiry bounds and voter progress across transfer both before and after restarting the skewed node. Verify restoration at zero offset.",
     "expected": "All required scenarios are observed and their assertions hold. Missing prerequisites or witnesses are INCONCLUSIVE, observed violations FAIL.",
     "seeds": [
       17

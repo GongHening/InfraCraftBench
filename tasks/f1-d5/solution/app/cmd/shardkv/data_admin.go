@@ -12,6 +12,7 @@ import (
 )
 
 func (s *Service) registerDataAdmin(mux *http.ServeMux) {
+	mux.HandleFunc("POST /admin/v1/put-before", s.putBefore)
 	mux.HandleFunc("GET /admin/v1/cluster", s.serveDataAdmin)
 	mux.HandleFunc("GET /admin/v1/stats", s.serveDataAdmin)
 	mux.HandleFunc("POST /admin/v1/snapshot", s.serveDataAdmin)

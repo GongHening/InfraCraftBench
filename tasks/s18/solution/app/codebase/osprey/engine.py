@@ -5,7 +5,7 @@ import torch.distributed as dist
 
 from model import CONTEXT, MICRO_BATCH, SLOTS
 from noise import SlotNoise
-from optim_math import adamw_block, global_loss, group_active, group_lr
+from optim_math import global_loss, group_active, group_lr
 from osprey_format.layout import BLOCK, layout, ownership
 from . import control
 from .exchange import RangeExchange, RowExchange
@@ -89,17 +89,17 @@ class Engine:
             exchange.fold()
         self.posted.clear()
 
-    def step(self, step):
+    def step(self, step, update):
         self.finish_round()
         for group in self.desc["groups"]:
             if self.active(group, step):
-                self.update(group, step)
+                self.update(group, step, update)
         self.synchronize_parameters(self.desc["n_pad"] if self.active("memory", step) else self.memory_start)
         losses = self.gather_losses()
         self.unsaved = step
         return dict(loss_global=global_loss(losses), lr=group_lr("dense", step, self.job["max_steps"]))
 
-    def update(self, group, step):
+    def update(self, group, step, update):
         counter = group + "_step"
         self.counters[counter] += 1
         lr = group_lr(group, step, self.job["max_steps"])
@@ -108,8 +108,8 @@ class Engine:
         end = min(self.end, (blocks["first_block"] + blocks["block_count"]) * BLOCK)
         for at in range(start, end, BLOCK):
             own = slice(at - self.first, at - self.first + BLOCK)
-            adamw_block(self.flat[at:at + BLOCK], self.gradient[own], self.avg[own], self.square[own],
-                        group=group, lr=lr, step=self.counters[counter])
+            update(at // BLOCK, self.flat[at:at + BLOCK], self.gradient[own], self.avg[own], self.square[own],
+                   group=group, lr=lr, step=self.counters[counter])
 
     def synchronize_parameters(self, end):
         """Every owner sends its blocks below end to all ranks."""

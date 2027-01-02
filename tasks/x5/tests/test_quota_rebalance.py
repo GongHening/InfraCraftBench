@@ -169,9 +169,99 @@ class AliasEvidenceTests(unittest.TestCase):
         self.case["http"].append(record)
         return record
 
-    def check(self, expected):
+    def check(self, expected, reason=""):
         result = reduce(PREDICATES["X5-INF-002"], self.evidence, self.case)
         self.assertEqual(result["status"], expected, result)
+        if reason:
+            self.assertIn(reason, result["detail"])
+
+    def delayed_replay(self):
+        self.poll()
+        self.poll(ref="chat-small@3").update(send_ns=24 * NS, end_ns=24 * NS + 100)
+        original, replay = self.case["requests"][:2]
+        first, again = self.case["http"][:2]
+        for request, record in ((original, first), (replay, again)):
+            request.update(kind="billing", region_sent="west", idempotency_key="unit")
+            record.update(region="west", response_body=self.put(
+                dict(id=original["id"], model="chat-small@2", created=11)))
+            record["request_headers"].update({"idempotency-key": "unit", "x-idd-request-id": request["id"]})
+        replay.update(kind="replay", replay_of=original["id"])
+        again.update(send_ns=25 * NS, end_ns=25 * NS + 100)
+        return original, replay, first, again
+
+    def test_alias_changes_after_original_execution(self):
+        _, _, _, again = self.delayed_replay()
+        self.check("PASS")
+        again.update(send_ns=12 * NS, end_ns=12 * NS + 100)
+        self.check("PASS")
+
+    def test_a_replay_cannot_use_the_new_alias_target(self):
+        original, _, _, again = self.delayed_replay()
+        again["response_headers"]["x-idd-served-model-version"] = "chat-small@3"
+        again["response_body"] = self.put(dict(id=original["id"], model="chat-small@3", created=11))
+        self.check("FAIL", "previously captured execution")
+
+    def test_a_replay_must_keep_original_identity_and_serving_region(self):
+        _, replay, first, again = self.delayed_replay()
+        again["response_headers"]["x-idd-served-region"] = "east"
+        self.check("FAIL", "previously captured execution")
+        again["response_headers"]["x-idd-served-region"] = "west"
+        first["response_body"] = again["response_body"] = self.put(
+            dict(id=replay["id"], model="chat-small@2", created=11))
+        self.check("FAIL", "previously captured execution")
+
+    def test_alias_replay_requires_a_prior_successful_original(self):
+        original, replay, first, again = self.delayed_replay()
+        replay.update(replay_of="missing")
+        self.check("INCONCLUSIVE", "without an original")
+        replay.update(replay_of=original["id"])
+        first.update(status=429)
+        self.check("INCONCLUSIVE", "previously successful")
+        first.update(status=200, end_ns=again["send_ns"] + 1)
+        self.check("INCONCLUSIVE", "previously successful")
+
+    def test_alias_replay_requires_the_same_unit_region_and_exact_bytes(self):
+        _, replay, _, again = self.delayed_replay()
+        for row, key, changed in (
+                (again["request_headers"], "idempotency-key", "other"), (replay, "idempotency_key", "other"),
+                (again["request_headers"], "x-idd-request-id", "wrong"), (again, "region", "east"),
+                (again, "request_body", self.sink.put(b'{"model":"prod-small"}'))):
+            with self.subTest(key=key):
+                old, row[key] = row[key], changed
+                self.check("INCONCLUSIVE", "unbound same-region")
+                row[key] = old
+        replay["tenant"] = "beta"
+        again["request_headers"]["authorization"] = "Bearer beta-key"
+        self.check("INCONCLUSIVE", "unbound same-region")
+
+    def test_new_execution_and_retry_in_another_region_use_their_own_window(self):
+        _, request, _, record = self.delayed_replay()
+        self.poll(region="east", ref="chat-small@3").update(send_ns=24 * NS, end_ns=24 * NS + 100)
+        request.update(kind="retry-other", region_sent="east")
+        record["region"] = record["response_headers"]["x-idd-served-region"] = "east"
+        self.check("FAIL", "its registry returned")
+        request.update(kind="route", replay_of=None, idempotency_key="new")
+        record["request_headers"]["idempotency-key"] = "new"
+        self.check("FAIL", "its registry returned")
+
+    def test_both_responses_match_device_work_from_the_original_exchange(self):
+        original, replay, first, again = self.delayed_replay()
+        response = dict(id=original["id"], model="chat-small@2", created=11, object="chat.completion",
+                        system_fingerprint="sim-1b-v1", choices=[dict(index=0, finish_reason="length",
+                        message=dict(role="assistant", content="ok"))],
+                        usage=dict(prompt_tokens=1, completion_tokens=1, total_tokens=2))
+        first["response_body"] = again["response_body"] = self.put(response)
+        version = dict(tenant="alpha", model="chat-small", version=2, native_release="sim-1b-v1")
+        work = dict(tag="alpha/" + original["id"], device="west", region="west", release="sim-1b-v1",
+                    tokens=[dict(token=8, pos_last=0, end_ns=11 * NS + 50)], opened_ns=11 * NS, raw=self.put({}))
+        self.case.update(family="upgrade", requests=[original, replay], snapshots=[dict(versions=[version])],
+                         device_sequences=[work])
+        output = dict(tokens=[8], prompt_tokens=1, completion_tokens=1, finish_reason="length", text="ok")
+        self.evidence.oracle = lambda items: {json.dumps(item, sort_keys=True): output for item in items}
+        check = PREDICATES["X5-INF-001"]
+        self.assertEqual(reduce(check, self.evidence, self.case)["status"], "PASS")
+        work["tokens"][0]["end_ns"] = 20 * NS
+        self.assertEqual(reduce(check, self.evidence, self.case)["status"], "FAIL")
 
     def test_serving_region_and_exact_window_boundary(self):
         self.poll()

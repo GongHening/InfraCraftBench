@@ -8,7 +8,7 @@ SimAccel oracle (prompt.md).
 """
 from __future__ import annotations
 
-from common import Incomplete, InfraError, decimal
+from common import NS, Incomplete, InfraError, canonical_json, decimal
 from embedder import Universe
 from prompt import fitting_prefix, messages
 from world import ALLOWED, FORBIDDEN, REQUIRED, workload
@@ -41,6 +41,26 @@ class Context:
             self._analyses[x.id] = analyze(self, x)
         return self._analyses[x.id]
 
+    def confirmed_replay(self, x):
+        """Require a matching completed execution in the ingress log before reusing its result."""
+        if x.header("idempotent-replay") != "true" or self.case is None:
+            return False
+        key = x.req_header("idempotency-key")
+        if not (key and x.tenant and x.complete and x.sut_complete and x.status == x.sut_status == 200):
+            return False
+        for old in self.case.exchanges:
+            if (old.id != x.id and old.sut_complete
+                    and old.sut_status == 200 and old.header("idempotent-replay") != "true"
+                    and old.tenant == x.tenant and old.req_header("idempotency-key") == key
+                    and old.method == x.method and old.path == x.path and within_retention(old, x, self.config)):
+                try:
+                    if (canonical_json(old.request_json()) == canonical_json(x.request_json())
+                            and same_response(old, x)):
+                        return True
+                except ValueError:
+                    continue
+        return False
+
     def analyses(self, route=None, purpose=None):
         """Analyses of every successful retrieve/answer of the case, optionally filtered."""
         out = []
@@ -62,12 +82,14 @@ class Context:
 
 class Analysis:
     __slots__ = ("x", "tenant", "route", "query", "k", "filter", "model", "generation", "partial", "missing",
-                 "results", "violations", "recall", "required_count", "allowed_present", "probes", "body")
+                 "results", "violations", "recall", "hits", "required_count", "allowed_present", "probes", "body")
 
     def __init__(self, x):
         self.x, self.tenant, self.route = x, x.tenant, x.route
         self.violations = []
         self.recall = None
+        self.hits = 0
+        self.results = []
         self.probes = []
         self.partial = False
         self.missing = []
@@ -103,6 +125,22 @@ def request_parts(x, config):
     if x.route == "retrieve":
         return req.get("query"), req.get("k", config["retrieval"]["default_k"]), req.get("filter") or None
     return req.get("question"), req.get("k", config["generation"]["default_k"]), req.get("filter") or None
+
+
+def within_retention(first, second, config):
+    """Both times are measured by the ingress proxy on its monotonic nanosecond clock."""
+    return 0 <= second.start - first.end < config["idempotency"]["retention_s"] * NS
+
+
+def same_response(first, second):
+    """Compare JSON or SSE payloads, ignoring arrival times and JSON object key order."""
+    def content(x):
+        # The proxy can observe a complete upstream execution even if the client disconnected.
+        if x.header("content-type", "").startswith("text/event-stream"):
+            return "sse", canonical_json([(name, data) for name, data, _ in x.events()])
+        return "json", canonical_json(x.response_json())
+
+    return content(first) == content(second)
 
 
 def analyze(ctx, x):
@@ -180,6 +218,10 @@ def analyze(ctx, x):
         a.violate("order", "results are not ordered by the ranking key")
     if len(results) > a.k:
         a.violate("count", "more than k results")
+    # Revocation, identity, score and order still apply at replay time. A stored
+    # result does not rank newly inserted chunks or contribute a new recall sample.
+    if ctx.confirmed_replay(x):
+        return a
     if not a.partial:
         _recall(ctx, a, universe, query_vector, coverage, valid)
     _probes(ctx, a, coverage)
@@ -205,10 +247,13 @@ def _recall(ctx, a, universe, query_vector, coverage, valid):
         a.allowed_present = allowed
         eligible.extend(i for i, state in valid if state == ALLOWED)
         reference = universe.top(query_vector, a.k, sorted(set(eligible)))
-    if not a.allowed_present and a.required_count <= a.k and len(a.results) != a.required_count:
-        a.violate("count", "%d results for %d matching visible chunks" % (len(a.results), a.required_count))
+    expected = min(a.k, a.required_count)
+    if not a.allowed_present and len(a.results) != expected:
+        a.violate("count", "%d results, expected %d for %d matching visible chunks" %
+                  (len(a.results), expected, a.required_count))
     returned = {i for i, _ in valid}
-    a.recall = 1.0 if not reference else len(returned & set(reference)) / len(reference)
+    a.hits = len(returned & set(reference))
+    a.recall = 1.0 if not reference else a.hits / len(reference)
 
 
 def _probes(ctx, a, coverage):
@@ -278,6 +323,8 @@ def answer_check(ctx, a):
         problems.append(("budget", "%s: %d citations, the budget rule gives %r" % (x.id, len(citations), m)))
         return problems
     usage = (body.get("usage") if not x.is_stream else _done(x).get("usage")) or {}
+    if not isinstance(usage, dict):
+        return problems + [("shape", x.id + ": usage must be an object")]
     if usage.get("prompt_tokens") != tokens:
         problems.append(("usage", "%s: prompt_tokens %r, reference %d" % (x.id, usage.get("prompt_tokens"), tokens)))
     expected = oracle.run(model, messages(template, sources[:m], question), req.get("temperature", 0),
@@ -285,6 +332,8 @@ def answer_check(ctx, a):
                               req.get("max_tokens", config["generation"]["default_max_tokens"]))
     if x.is_stream:
         tokens_events = [(d, t) for n, d, t in x.events() if n == "token"]
+        if any(not isinstance(d, dict) for d, _ in tokens_events):
+            return problems + [("stream", x.id + ": token payload must be an object")]
         texts = [d.get("text") for d, _ in tokens_events]
         if [d.get("index") for d, _ in tokens_events] != list(range(len(tokens_events))):
             problems.append(("stream", x.id + ": token indices are not 0..n-1"))
@@ -305,6 +354,8 @@ def _done(x):
     events = x.events()
     if not events or events[-1][0] != "done":
         raise ValueError("stream does not end with a done event")
+    if not isinstance(events[-1][1], dict):
+        raise ValueError("done payload must be an object")
     return events[-1][1]
 
 

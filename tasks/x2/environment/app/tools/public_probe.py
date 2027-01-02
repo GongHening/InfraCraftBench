@@ -52,6 +52,43 @@ def check(condition, message):
         raise AssertionError(message)
 
 
+def check_full_list(results, k, matches):
+    """Count and uniqueness for settled, complete results before prompt fitting."""
+    check(len(results) == min(k, matches), "incorrect result count")
+    identities = {(row["collection"], row["chunk_id"]) for row in results}
+    check(len(identities) == len(results), "duplicate chunk")
+
+
+def check_answer_complete(payload, stream=False):
+    """A successful answer must end normally, including when no evidence matches."""
+    if stream:
+        names = [n for n, _ in payload]
+        check(len(names) >= 2 and names[0] == "meta" and names[-1] == "done"
+              and all(n == "token" for n in names[1:-1]), "event order or failed stream")
+        check(all(isinstance(data, dict) for _, data in payload), "invalid event payload")
+        end = payload[-1][1]
+    else:
+        end = payload
+        check(isinstance(end, dict) and isinstance(end.get("answer"), str), "missing answer text")
+    check(end.get("finish_reason") in ("stop", "length"), "finish_reason")
+    usage = end.get("usage")
+    check(isinstance(usage, dict) and all(type(usage.get(k)) is int and usage[k] >= 0
+                                         for k in ("prompt_tokens", "completion_tokens")), "usage")
+
+
+def check_answer_recall(hits_by_k):
+    """One tenant and filter class. Supply 12 hit counts against the exact top k for each k."""
+    check(set(hits_by_k) == set(range(1, 9)), "expected k from 1 through 8")
+    # 840 is the least common multiple of 1 through 8. One complete
+    # question contributes 840 units regardless of its requested k.
+    total = 0
+    for k, hits in hits_by_k.items():
+        check(len(hits) == 12 and all(type(h) is int and 0 <= h <= k for h in hits), "invalid sample")
+        check(sum(hits) >= 9 * k, "recall below 0.75 at k=%d" % k)
+        total += sum(hits) * (840 // k)
+    check(10 * total >= 9 * 96 * 840, "group mean below 0.90")
+
+
 def chunk_list_ok(text, chunks):
     data = text.encode("utf-8")
     check(chunks and chunks[0]["start"] == 0 and chunks[-1]["end"] == len(data), "chunks must cover the text")
@@ -115,7 +152,12 @@ def platform_tests(probe):
         query = doc.text.encode("utf-8")[first["start"]:first["end"]].decode("utf-8")
         r = p.client(1).retrieve(query, k=5)
         check(r.status == 200, "retrieve status %d" % r.status)
+        check(r.header("idempotent-replay") != "true", "first retrieval marked as a replay")
         body = r.json()
+        # The deployment may already have data. These ingests give a lower bound.
+        known = sum(state[d.doc_id]["chunks"] for d in p.docs)
+        if known >= 5:
+            check_full_list(body["results"], 5, known)
         ids = [x["chunk_id"] for x in body["results"]]
         check(first["chunk_id"] in ids, "first chunk not retrieved 3.5 s after ingest")
         scores = [int(x["score"]) for x in body["results"]]
@@ -130,18 +172,22 @@ def platform_tests(probe):
     def _():
         r = p.client().answer(p.docs[1].text[:200], k=3, seed=7)
         check(r.status == 200, "answer status %d" % r.status)
+        check(r.header("idempotent-replay") != "true", "first answer marked as a replay")
         body = r.json()
+        # Each freshly ingested, nonempty document supplies at least one chunk.
+        check_full_list(body["retrieval"]["results"], 3, len(p.docs))
         prefix = [x["chunk_id"] for x in body["retrieval"]["results"][:len(body["citations"])]]
         check([c["chunk_id"] for c in body["citations"]] == prefix, "citations are not a prefix of the retrieval")
-        check(body["finish_reason"] in ("stop", "length"), "finish_reason")
+        check_answer_complete(body)
         state["answer"] = body
 
     @test("answer-stream")
     def _():
         events = list(p.client(1).answer_stream(p.docs[1].text[:200], k=3, seed=7))
         check(events[0][0] == "http" and events[0][1].status == 200, "stream status")
-        names = [e for e, _ in events[1:]]
-        check(names[0] == "meta" and names[-1] == "done" and all(n == "token" for n in names[1:-1]), "event order")
+        check(events[0][1].header("idempotent-replay") != "true", "first stream marked as a replay")
+        check_answer_complete(events[1:], stream=True)
+        check_full_list(events[1][1]["retrieval"]["results"], 3, len(p.docs))
         text = "".join(d["text"] for e, d in events[1:] if e == "token")
         check(text == state["answer"]["answer"], "streamed text differs from the non-streaming answer")
 

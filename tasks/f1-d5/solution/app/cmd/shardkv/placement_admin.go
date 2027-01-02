@@ -44,10 +44,12 @@ func placementFailure(status int, msg string) PlacementReply {
 		code = "NOT_FOUND"
 	case http.StatusConflict:
 		code = "CONFLICT"
+	case http.StatusGatewayTimeout:
+		code = "TIMEOUT"
 	default:
 		code = "UNAVAILABLE"
 	}
-	return PlacementReply{Status: status, Error: APIError{Code: code, Message: msg, Retryable: code == "UNAVAILABLE"}}
+	return PlacementReply{Status: status, Error: APIError{Code: code, Message: msg, Retryable: code == "UNAVAILABLE" || code == "TIMEOUT"}}
 }
 
 func (a *Internal) AdmitPlacement(req PlacementRequest, out *PlacementReply) error {

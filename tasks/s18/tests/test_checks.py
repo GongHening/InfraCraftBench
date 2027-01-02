@@ -1,6 +1,8 @@
 # INFRACRAFTBENCH-CANARY ade47ada-1df6-4764-ad18-f1a7a737c444
 """A synthetic compliant capture of every case passes all of its checks. One violation at a time fails its own."""
 import copy
+from functools import lru_cache
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -37,12 +39,45 @@ ATTEMPTS = {
     "retention": [(6, 0, 18, (2, 5, 8, 11, 14, 17)), (6, 18, 23, (20, 23))],
     "stripe_import": [(3, 8, 13, (11, 13)), (6, 14, 23, (15, 19, 23))],
     "stripe_fallback": [(4, 0, 13, (5, 11)), (4, 6, 23, (11, 17, 23))],
-    "large_state": [(6, 0, 4, (4,)), (4, 5, 8, (8,))],
+    "large_state": [(6, 0, 4, (4,)), (4, 5, 11, (11,))],
 }
 
 
 def loss(step):
     return 1 + step / 64
+
+
+@lru_cache(maxsize=256)
+def block_hashes(name, step, blocks):
+    return [hashlib.sha256(f"{name}-{step}-{block}".encode()).hexdigest() for block in range(blocks)]
+
+
+@lru_cache(maxsize=512)
+def update_capture(step, rank, world, rows, warmup):
+    desc = L.layout(rows)
+    first, count = L.ownership(desc.num_blocks, world)[rank]
+    end = desc.num_blocks if step >= warmup else desc.dense_blocks
+    owned = list(range(first, min(first + count, end)))
+
+    def digest(name, when):
+        return hashlib.sha256(b"".join(hashlib.sha256(f"{name}-{when}-{block}".encode()).digest()
+                                       for block in owned)).hexdigest()
+
+    groups = ["dense" if block < desc.dense_blocks else "memory" for block in owned]
+    controls = {
+        "group": b"".join(g.encode("ascii") + b"\0" for g in groups),
+        "lr": b"".join(struct.pack("<d", .001 if g == "dense" else .002) for g in groups),
+        "step": b"".join(struct.pack("<Q", step + 1 if g == "dense" else step + 2) for g in groups),
+    }
+    size = L.BLOCK_BYTES * len(owned)
+    allocation = count * L.BLOCK_BYTES if owned else 0
+    return dict(blocks=owned, moment_bytes=2 * size, gradient_bytes=size, operand_bytes=3 * size,
+                storage_bytes=3 * allocation, largest_section_bytes=allocation,
+                sha256=dict(gradient=digest("gradient", step), params_in=digest("params", step - 1),
+                            avg_in=digest("exp_avg", step - 1),
+                            square_in=digest("exp_avg_sq", step - 1), params=digest("params", step),
+                            exp_avg=digest("exp_avg", step), exp_avg_sq=digest("exp_avg_sq", step),
+                            **{k: hashlib.sha256(value).hexdigest() for k, value in controls.items()}))
 
 
 def reference(start, count, blocks):
@@ -53,9 +88,16 @@ def reference(start, count, blocks):
                                                        noise_digest=f"n{step}.{s}") for s in range(12)])
         if step in (9, count - 1):
             row["evaluation"] = dict(loss_hex=f"e{step}", sample_digest="s")
+        # Distinct synthetic rates and a carried memory counter make swaps visible.
+        row["group_lr_hex"] = dict(dense=struct.pack("<d", .001).hex(), memory=struct.pack("<d", .002).hex())
+        row["state"] = dict(blocks={name: block_hashes(name, step, blocks).copy() for name in L.SECTIONS},
+                            counters=dict(dense=step + 1, memory=step + 2))
+        row["gradient_blocks"] = block_hashes("gradient", step, blocks).copy()
         steps.append(row)
-    return dict(start_step=start, steps=steps, runtime="lock", initial=dict(dense_sha256=f"d{start - 1}",
-                full_sha256=f"f{start - 1}"), layout=dict(num_blocks=blocks, block_elems=L.BLOCK))
+    initial = {name: block_hashes(name, start - 1, blocks).copy() for name in L.SECTIONS}
+    return dict(start_step=start, steps=steps, runtime="lock", initial=dict(blocks=initial, dense_sha256=f"d{start - 1}",
+                full_sha256=f"f{start - 1}"), layout=dict(num_blocks=blocks, block_elems=L.BLOCK,
+                                                          groups=dict(dense=dict(block_count=81))))
 
 
 class Capture:
@@ -67,7 +109,8 @@ class Capture:
         self.spec = self.case["spec"]
         self.v3 = "parity" in self.spec["checkpoint"]
         self.last = self.spec["max_steps"] - 1
-        self.blocks = L.layout(self.spec["model"]["memory_log2_rows"]).num_blocks
+        self.model = self.spec["model"]
+        self.blocks = L.layout(self.model["memory_log2_rows"]).num_blocks
         self.ref = reference(ATTEMPTS[kind][0][1], self.spec["max_steps"], self.blocks)
         self.ranks, self.peers, self.disk, self.events, self.faults, self.polls = [], [], [], [], [], []
         self.snapshots, self.catalog, self.timeline = {}, {}, []
@@ -96,7 +139,7 @@ class Capture:
         self.disk.append(dict(ts=ts, op=op, path=path, other=other, size=size, pid=pid, **extra))
 
     def record(self, now, name, rank, pid, attempt, world, **extra):
-        self.ranks.append(dict(at_ns=now, pid=pid, record=dict(
+        self.ranks.append(dict(at_ns=now, pid=pid, node=f"worker-{rank}", record=dict(
             event=name, job_id=JOB, attempt_id=attempt, rank=rank, world_size=world, **extra)))
 
     def attempt(self, now, index, world, first, last, commits, final):
@@ -143,6 +186,8 @@ class Capture:
                 for slot in slots:
                     self.record(done - 1, "slot_end", rank, pid, name, world, step=step, slot=slot, **truth["slots"][slot])
                 self.record(done + rank, "step_end", rank, pid, name, world, step=step, slots=slots,
+                            update=copy.deepcopy(update_capture(step, rank, world, self.model["memory_log2_rows"],
+                                                                self.model["memory_warmup_steps"])),
                             loss_global_hex=truth["loss_global_hex"], dense_sha256=truth["dense_sha256"])
                 if rank == 0 and "evaluation" in truth:
                     self.record(done + 1, "eval_end", rank, pid, name, world, step=step, **truth["evaluation"])
@@ -368,15 +413,17 @@ class Capture:
                      refused_import=refusal,
                      inventory_samples=[dict(at_ns=getattr(self, "held", 0), directories={"step-00000017": True})],
                      events_tail=dict(after=3, reply=dict(status=200, body=json.dumps({"events": self.events[3:]}))))
+        self.probe = {f"worker-{i}": 100 for i in range(6)}
         nodes = {node: dict(current=size, peak=size, max=4 * 1024**3, oom_kill=0)
-                 for node, size in (("controller", 100), ("worker-0", self.worker_bytes))}
-        memory = [dict(at_ns=t, nodes=nodes) for t in range(0, self.end + 3 * SECOND, SECOND // 4)]
+                 for node, size in {**self.probe, "controller": 100, "worker-0": self.worker_bytes}.items()}
+        self.memory = [dict(read_from_ns=t - 1, at_ns=t, nodes=nodes.copy())
+                       for t in range(0, self.end + 3 * SECOND, SECOND // 4)]
         change(self, final, responses)
         verdicts, details = {}, {}
         def record(key, ok, detail):
             verdicts[key], details[key] = ok, detail
         checks.reduce_case(self.kind, final, self.ref, self.ranks, self.peers, sorted(self.disk, key=lambda r: r["ts"]),
-                           responses, memory, record, dict(comparator_ns=None, footprint={"worker-0": 100}))
+                           responses, self.memory, record, dict(comparator_ns=None, footprint=self.probe))
         json.dumps(details)
         return verdicts, details
 
@@ -864,7 +911,7 @@ class CaseTest(unittest.TestCase):
             capture.worker_bytes = allowance * 1_000_000
             verdicts, details = capture.judge()
             self.assertEqual({key for key, ok in verdicts.items() if not ok}, expected)
-        self.assertEqual(details["MEM-002"]["steady"]["4"]["windows"], 0)
+        self.assertEqual(details["MEM-002"]["steady"]["4"]["windows"], 3)
         self.assertEqual(details["MEM-002"]["steady"]["6"]["windows"], 1)
         self.assertEqual(details["MEM-003"]["save"]["4"]["windows"], 1)
         self.assertEqual(details["MEM-003"]["restore"]["4"]["windows"], 1)
@@ -877,14 +924,150 @@ class CaseTest(unittest.TestCase):
             diagnostic = details["MEM-002"]["training_diagnostics"][attempt]
             self.assertEqual(diagnostic["world_size"], world)
             self.assertGreater(diagnostic["samples"], 0)
-            self.assertEqual(diagnostic["peak_delta_bytes"], {"worker-0": capture.worker_bytes - 100})
+            self.assertEqual(diagnostic["peak_delta_bytes"]["worker-0"], capture.worker_bytes - 100)
             self.assertEqual(sum(diagnostic["expected_moment_bytes"].values()), full_moments)
-        # A shorter second segment has neither kind of sample. No extra gate applies to the diagnostic.
-        plan = [(6, 0, 6, (6,)), (4, 7, 8, (8,))]
-        with patch.dict(ATTEMPTS, large_state=plan):
-            verdicts, details = Capture("large_state").judge()
-            self.assertTrue(verdicts["MEM-002"])
-            self.assertEqual(details["MEM-002"]["training_diagnostics"]["a2"]["samples"], 0)
+
+    def test_large_job_both_sizes_need_a_steady_window(self):
+        for switch in (4, 5, 6, 7, 8):
+            plan = [(6, 0, switch - 1, (switch - 1,)), (4, switch, 11, (11,))]
+            with self.subTest(switch=switch), patch.dict(ATTEMPTS, large_state=plan):
+                verdict, details = Capture("large_state").judge()
+                self.assertEqual(verdict["MEM-002"], 5 <= switch <= 7)
+                memory = details["MEM-002"]
+                self.assertEqual(memory["steady"]["6"]["windows"], switch - 4)
+                self.assertEqual(memory["steady"]["4"]["windows"], 8 - switch)
+                self.assertEqual(memory["ownership"]["rank_steps"], switch * 6 + (12 - switch) * 4)
+                self.assertEqual(memory["ownership"]["blocks"], 81 + 11 * 1106)
+
+    def test_nine_step_control_is_missing_the_second_window(self):
+        plan = [(6, 0, 4, (4,)), (4, 5, 8, (8,))]
+        with patch.dict(ATTEMPTS, large_state=plan), patch.dict(schedule.LARGE, steps=9):
+            verdict, detail = Capture("large_state").judge()
+        self.assertFalse(verdict["MEM-002"])
+        self.assertEqual(detail["MEM-002"]["steady"]["4"]["windows"], 0)
+        self.assertEqual(detail["MEM-002"]["steady"]["6"]["windows"], 1)
+
+    def test_large_job_steady_windows_exclude_io_and_enforce_every_worker_limit(self):
+        plan = [(6, 0, 6, (6,)), (4, 7, 11, (11,))]
+        for flaw in ("overlap", "on_limit", "over_limit", "missing_restore", "missing_save"):
+            def change(capture, _, __):
+                last = [r["at_ns"] for r in capture.ranks if r["record"]["event"] == "step_end"
+                        and r["record"]["attempt_id"] == "a2" and r["record"]["rank"] == 3]
+                lo, hi = last[1:3]
+                if flaw == "overlap":
+                    for r in capture.ranks:
+                        if r["record"]["event"] == "checkpoint_call" and r["record"]["step"] == 11:
+                            r["at_ns"] = hi
+                elif flaw == "missing_restore":
+                    capture.ranks[:] = [r for r in capture.ranks if r["record"]["event"] != "process_start"
+                                        or r["record"]["attempt_id"] != "a2"]
+                elif flaw == "missing_save":
+                    capture.ranks[:] = [r for r in capture.ranks if r["record"]["event"] != "checkpoint_call"
+                                        or r["record"]["step"] != 11]
+                else:
+                    node = "worker-5"  # Idle, but still subject to the cgroup limit.
+                    scan = next(r for r in capture.memory if lo < r["read_from_ns"] <= r["at_ns"] < hi)
+                    limit = 16 * 277 * L.BLOCK + 384 * 1024**2
+                    current = capture.probe[node] + limit + int(flaw == "over_limit")
+                    scan["nodes"][node] = dict(scan["nodes"][node], current=current, peak=current)
+            with self.subTest(flaw=flaw), patch.dict(ATTEMPTS, large_state=plan):
+                verdict, _ = Capture("large_state").judge(change)
+                if flaw.startswith("missing"):
+                    self.assertFalse(verdict["MEM-003"])
+                    self.assertFalse(verdict["MEM-002"])
+                else:
+                    self.assertEqual(verdict["MEM-002"], flaw == "on_limit")
+
+    def test_missing_or_straddling_scans_do_not_cover_a_window(self):
+        for world in (4, 6):
+            for flaw in ("absent", "other_node", "straddling", "late", "missing_probe"):
+                def corrupt(capture, _, __):
+                    if flaw == "missing_probe":
+                        del capture.probe["worker-5"]
+                        return
+                    ends = [row["at_ns"] for row in capture.ranks
+                            if row["record"]["event"] == "step_end" and row["record"]["world_size"] == world
+                            and row["record"]["rank"] == world - 1]
+                    lo, hi = ends[1:3]
+                    for sample in list(capture.memory):
+                        if lo <= sample["at_ns"] <= hi:
+                            if flaw == "absent":
+                                capture.memory.remove(sample)
+                            elif flaw == "other_node":
+                                del sample["nodes"]["worker-5"]
+                            elif flaw == "late":
+                                sample["at_ns"] = hi + 1
+                            else:
+                                sample["read_from_ns"] = lo - 1
+                with self.subTest(world=world, flaw=flaw):
+                    verdict, details = Capture("large_state").judge(corrupt)
+                    self.assertFalse(verdict["MEM-002"])
+                    if flaw != "missing_probe":
+                        intervals = details["MEM-002"]["steady"][str(world)]["intervals"]
+                        self.assertEqual(intervals[0]["complete_scans"], 0)
+
+    def test_update_observations_cover_every_owner_and_step(self):
+        def bad_update(change):
+            def apply(capture, _, __):
+                row = next(r for r in capture.ranks if r["record"]["event"] == "step_end"
+                           and r["record"]["step"] == step and r["record"]["rank"] == 2)
+                change(row["record"]["update"])
+            return apply
+
+        # The job, cgroup measurements, checkpoint content and reported optimizer bytes remain correct.
+        for step in (0, 2, 4, 5, 8, 11):
+            for change in (lambda u: u.clear(), lambda u: u["blocks"].append(0),
+                           lambda u: u.update(moment_bytes=1), lambda u: u.update(storage_bytes=553 * 1024**2),
+                           lambda u: u.update(operand_bytes=u["moment_bytes"] or 1)):
+                with self.subTest(step=step):
+                    self.assertEqual(self.violations("large_state", bad_update(change)), {"MEM-002"})
+        step = 5
+        for key in ("avg_in", "square_in", "params_in", "group", "lr", "step",
+                    "exp_avg", "exp_avg_sq", "gradient", "params"):
+            self.assertEqual(self.violations("large_state", bad_update(
+                lambda u: u["sha256"].update({key: "0" * 64}))), {"MEM-002"})
+
+    def test_update_parameters_follow_initial_import_and_previous_step(self):
+        first, count = L.ownership(86, 4)[3]
+        for start in (0, 8):
+            with self.subTest(start=start):
+                ref = reference(start, start + 2, 86)
+
+                def verify(step):
+                    proof = update_capture(step, 3, 4, 12, 0)
+                    return checks.ownership.verify_update(proof, ref, step, range(first, first + count), count)
+
+                self.assertIsNone(verify(start))
+                ref["initial"]["blocks"]["params"][first] = "00" * 32
+                self.assertEqual(verify(start), "params_in")
+                self.assertIsNone(verify(start + 1))
+                ref["steps"][0]["state"]["blocks"]["params"][-1] = "00" * 32
+                self.assertEqual(verify(start + 1), "params_in")
+
+        # A block changes owner at resize. Its last output must be the new owner's first input.
+        capture = Capture("large_state")
+        capture.ref["steps"][4]["state"]["blocks"]["params"][-1] = "00" * 32
+        verdicts, details = capture.judge()
+        self.assertFalse(verdicts["MEM-002"])
+        failures = details["MEM-002"]["ownership"]["failures"]
+        self.assertEqual([(x["step"], x["rank"], x["reason"]) for x in failures],
+                         [(4, 5, "params"), (5, 3, "params_in")])
+
+    def test_update_controls_follow_replay_by_group(self):
+        # This owner has both dense and memory blocks, with different carried counters.
+        first, count = L.ownership(86, 4)[3]
+        proof = update_capture(8, 3, 4, 12, 0)
+        for key in ("group", "lr", "step"):
+            with self.subTest(key=key):
+                ref = reference(8, 9, 86)
+                row = ref["steps"][0]
+                if key == "group":
+                    ref["layout"]["groups"]["dense"]["block_count"] -= 1
+                elif key == "lr":
+                    row["group_lr_hex"]["dense"] = struct.pack("<d", .00100000000001).hex()
+                else:
+                    row["state"]["counters"]["memory"] -= 1
+                self.assertEqual(checks.ownership.verify_update(proof, ref, 8, range(first, first + count), count), key)
 
     def test_uninterpretable_data_stays_in_its_check(self):
         def garbled(_, final, __):

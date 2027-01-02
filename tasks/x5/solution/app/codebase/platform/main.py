@@ -41,6 +41,7 @@ STATUS = {
 RETRYABLE = {"VERSION_NOT_IN_REGION", "REGION_NOT_PRIMARY", "SWITCHOVER_PRECONDITION", "RESYNC_INCOMPLETE",
              "SWITCHOVER_IN_PROGRESS", "REGION_FENCED", "NOT_SERVING", "UNAVAILABLE", "TIMEOUT"}
 HEALTH = {"/readyz", "/livez", "/geo/v1/status", "/geo/v1/policy", "/geo/v1/alerts", "/geo/v1/dashboard", "/metrics"}
+REQUEST_ID = re.compile(r"[A-Za-z0-9._-]{1,48}")
 TRACEPARENT = re.compile(r"00-(?!0{32}-)[0-9a-f]{32}-(?!0{16}-)[0-9a-f]{16}-[0-9a-f]{2}")
 
 
@@ -72,9 +73,8 @@ class Platform:
         self.ledger = Ledger(self.journal, config, self.replica) if "quotas" in config else None
         if config.get("simaccel_socket"):
             from inference import Inference
-            from completions import recover
             self.inference = Inference(self.journal, self.store, config)
-            recover(self.ledger, self.inference.tokenizer)
+            self.inference.restore(self.ledger)
             self.replica.serving = lambda: self.inference.ready
         self.jobs = Jobs(self.journal, self.lease, self.replica, self.store, config)
         if config.get("training_image"):
@@ -215,6 +215,8 @@ class Platform:
 
     def update_device_health(self):
         while not self.lease.stop.wait(0.35):
+            if self.inference.blocked is not None:
+                self.inference.restore(self.ledger)
             if self.inference.healthy():
                 self.inference.probe_idle_device()
 
@@ -246,20 +248,36 @@ class Platform:
             conn.close()
             self.telemetry.close(span)
 
+    def previous_completion(self, tenant, unit, fingerprint):
+        if self.ledger is None:
+            return
+        with self.journal.lock:
+            replay = self.ledger.replay(tenant, unit, fingerprint)
+            if replay is not None:
+                return self.completion(replay)
+            blocked = self.inference.blocked
+            if blocked is not None and blocked.unit[:2] == (tenant, unit):
+                raise APIError("UNAVAILABLE" if blocked.unit[2] == fingerprint else "CONFLICT")
+            if (tenant, unit) in self.ledger.reserved:
+                raise APIError("CONFLICT", retry_after_ms=200)
+
     def infer(self, tenant, headers, raw, gateway):
         if self.inference is None:
             raise APIError("NOT_SERVING")
         rid = headers.get("x-idd-request-id")
-        parsed = self.inference.request(raw, rid)
+        if rid is None or not REQUEST_ID.fullmatch(rid):
+            raise APIError("BAD_REQUEST")
         unit = headers.get("idempotency-key", rid)
         if not re.fullmatch(r"[ -~]{1,128}", unit):
             raise APIError("BAD_REQUEST")
         fingerprint = digest(raw)
-        if self.ledger is not None:
-            with self.journal.lock:
-                replay = self.ledger.replay(tenant, unit, fingerprint)
-            if replay is not None:
-                return self.completion(replay)
+        blocked = self.inference.blocked
+        if blocked is not None and blocked.unit[:2] == (tenant, unit):
+            self.inference.restore(self.ledger)
+        replay = self.previous_completion(tenant, unit, fingerprint)
+        if replay is not None:
+            return replay
+        parsed = self.inference.request(raw)
         try:
             version = self.inference.version(tenant, parsed[0]["model"])
             if not self.inference.healthy():
@@ -267,13 +285,19 @@ class Platform:
         except APIError as error:
             if error.code not in ("NOT_SERVING", "VERSION_NOT_IN_REGION"):
                 raise
+            # Another caller could have finished or entered recovery while
+            # this one was checking device health or resolving the alias.
+            replay = self.previous_completion(tenant, unit, fingerprint)
+            if replay is not None:
+                return replay
             if hmac.compare_digest(headers.get("x-twl-forwarded", ""), self.forwarding_key):
                 raise
             if not self.replica.connected or not (self.replica.remote_state or {}).get("serving"):
                 raise
             return self.forward_inference(headers, raw, gateway)
         if self.ledger is not None:
-            replay = self.ledger.reserve(tenant, unit, fingerprint, len(parsed[1]) + parsed[3])
+            owner = object()
+            replay = self.ledger.reserve(tenant, unit, fingerprint, len(parsed[1]) + parsed[3], owner)
             if replay is not None:
                 return self.completion(replay)
         forwarded = hmac.compare_digest(headers.get("x-twl-forwarded", ""), self.forwarding_key)
@@ -283,8 +307,9 @@ class Platform:
         try:
             result = self.inference.complete(tenant, rid, parsed, version, self.ledger, unit, fingerprint)
         except BaseException as error:
-            if self.ledger is not None:
-                self.ledger.abort(tenant, unit)
+            blocked = self.inference.blocked
+            if self.ledger is not None and (blocked is None or blocked.unit[:2] != (tenant, unit)):
+                self.ledger.abort(tenant, unit, owner)
             if isinstance(error, APIError) and error.code == "NOT_SERVING" and not forwarded:
                 return self.forward_inference(headers, raw, gateway)
             raise

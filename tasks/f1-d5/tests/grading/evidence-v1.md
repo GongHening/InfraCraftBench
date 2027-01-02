@@ -25,8 +25,10 @@ records alone make it INCONCLUSIVE. Invalid outer record intervals are collector
 input errors, not measured service violations.
 
 Every record has scenario,seed,round,start_ns,end_ns,fault plus its reducer fields.
-All *_ns are nonnegative integer **evaluator monotonic nanoseconds** from a common
-clock, and intervals have start<end. No service clock is used for deadlines.
+Durations use **evaluator monotonic nanoseconds** from a common clock, and
+intervals have start<end. The clock witness also records observer UTC, signed
+offsets and service readings as described below. Only the evaluator measures
+whether a service meets an elapsed-time limit.
 Bytes are canonical padded base64; all protocol u64 values are decimal strings.
 Physical counts/byte lengths and monotonic nanoseconds are JSON integers. The
 collector preserves invocations, responses, raw syscall observations and fault
@@ -46,7 +48,7 @@ or full-volume tests. `witness.kind` selects these exact required fields:
 | powerloss | engine:idfs-v1 or lazyfs-verified-v1, unsynced_bytes_before:int>0, unsynced_bytes_after:0, all_target_processes_dead:true, target_volumes:[same target IDs] |
 | network | link_probes:[{from,to,sent,received,rtt_ms}], at least10; both directional cuts must be probed for symmetric partitions |
 | freeze | state_while_frozen:"FROZEN", same_pid_after:true; duration <=10s |
-| clock | clock_pairs:[{server_realtime_ns,reference_realtime_ns}], >=10; leader backward/follower forward offsets are 180ms +/-10ms |
+| clock | At least 10 `clock_pairs` of integer `server_realtime_ns` and `reference_realtime_ns`, plus the raw `service_events` array for each clock scenario below |
 | disk | syscalls:[{node,call,errno,latency_ns}]; full uses ENOSPC on every target, EIO includes fsync/fdatasync, slow disk includes >=90ms observed I/O |
 | admin | http_status:200 or202, request:object containing actual path/method/body |
 | corruption | processes_stopped:true, offset:int>=0, before_hex,after_hex (different); raw file bytes captured before/after |
@@ -59,6 +61,43 @@ checks.json, including alive connected majorities for liveness assertions.
 A partial partition, unverified unsynced-byte discard, missing fsync mapping, or
 an overloaded observer does not meet a fault fixture and must be withheld or
 marked missing; it is not an excuse to fabricate a successful receipt.
+
+### Service clock observations
+
+Both `leader_clock_back` and `follower_clock_forward` require `witness.kind`
+equal to `clock` and a single supervised target. The signed difference of
+each pair must have the specified direction and magnitude 170–210 ms. This
+independent cross-check accompanies an application offset of exactly −180 ms
+or +180 ms. Pairs without the service observations are INCONCLUSIVE.
+
+`witness.service_events` uses the evaluator event array produced by
+[replication](../external.py) with the record's seed. The multi-host collector
+must preserve the same order, units and fields for the following observations.
+
+- Three `clock_control` events carry the target, offset in signed nanoseconds,
+  file readback and monotonic timestamp. Three `clock_report` events cover the
+  storage processes and exclude an additional active offset.
+- Seven `clock_role` events each include `admin`, `phase`, `offset_ns`,
+  `before` and `after` supervised process snapshots, and `requests`. Phases
+  in order are `baseline`, `before burst`, `after burst`, `skewed leader`,
+  `skewed restart`, `skewed leader`, `restored`. Only the first and last
+  use zero offset. Each snapshot records running state, root PID, PID list
+  and restart count in the target namespace.
+- Each request preserves the [deadline write](../../environment/app/task/interfaces/admin.md#deadline-write)
+  body, HTTP status, reply and ordinary KVP readback. It also records the full
+  observer interval in `start_ns` and `end_ns`, with independent Unix
+  `utc_start_ns` and `utc_end_ns`. Deadline, service realtime and monotonic
+  readings and versions are canonical unsigned decimal strings. Preserve
+  ambiguous requests as well as the ten independently decisive samples.
+- Include the initial KVP PUT and each separate GET with its interval, key,
+  status and returned version and value. Include live and expiry observations
+  for the 900 ms and both 10 s TTL writes, the original burst history, the
+  `clock_restart` call interval and readiness probes, `clock_progress` voter
+  views, and `leader_transfer` and `leader_sample` records for each transfer.
+
+[Replay](clock_replay.py) recomputes the [single-host clock predicates](../../README.md#durability-and-clock-evidence)
+from these events. Derived flags and intervals cannot establish coverage.
+The multi-host history, session and ledger requirements still apply independently.
 
 ## Histories, ledgers, sessions and scans
 

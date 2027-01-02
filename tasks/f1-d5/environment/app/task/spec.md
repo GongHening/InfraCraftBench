@@ -78,8 +78,8 @@ Safety holds for any combination of malformed/disconnected/slow clients,
 SIGTERM/SIGKILL, all-node power loss, torn final unsynced writes, full volumes,
 3 s write/fsync EIO, stopped-file corruption, symmetric/asymmetric partitions,
 repeatedly cut connections, 20% loss, up to 200 ms delay/reordering, a node
-frozen up to 10 s, realtime clock offsets up to +/-200 ms (monotonic time
-unaffected), and fsync delayed by 120 ms on every voter of a shard. D5 also
+frozen up to 10 s, [application clock](interfaces/deploy.md#application-clock)
+offsets up to +/-200 ms (monotonic time unaffected), and fsync delayed by 120 ms on every voter of a shard. D5 also
 includes one failed controller, join/retire, and router restart. No Byzantine
 server behavior or irrecoverable majority-volume loss.
 
@@ -92,12 +92,22 @@ process is not a substitute for power loss.
 Availability deadlines apply only after faults stop and the relevant data and
 control majorities are alive and mutually reachable. Election <=5 s, stable
 post-heal recovery <=10 s, then each request <=1000 ms after <=3 leader redirects.
-After a restart, readiness <=25 s when all voters of a shard restarted together
-and <=15 s for a single node. Explicit split <=35 s, move <=40 s, automatic
+For recovery, readiness must satisfy the 25 s limit in REQ-F1-REC-001
+and the 15 s limit for the single-node workload in REQ-F1-REC-002. Explicit split <=35 s, move <=40 s, automatic
 split <=35 s after its trigger, join/retire balance <=45 s. Scan/session safety
 is never excused by transition. Only the grader's monotonic clock measures
 timing. All integer units are bytes, milliseconds or counts as named, never
 inferred from runtime clock units.
+
+During application clock skew, the evaluator waits up to 15 s after a restart
+acknowledgment to observe readiness. Missing this window leaves that clock
+observation inconclusive. REQ-F1-MEM-005 still requires a transfer response
+within 5 s. A transfer under skew need not succeed. The evaluator confirms
+a successful transfer with the shard table and the new leader's local view.
+It records a fixed leader commit index and waits for every voter to commit
+and apply at least that index. Concurrent writes may advance the leader.
+If the evaluator cannot establish a transfer and voter progress, it lacks
+the evidence to verify TTL behavior under that transfer.
 
 ## Durability and file layout
 

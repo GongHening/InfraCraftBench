@@ -15,6 +15,15 @@ HTTP listener and, behind it, the role that `QUARRY_ROLE` names.
 `quarry.py` (calls, validation, tokens, chunking), `storage.py` (objects in the bucket) and
 `observability.py` are shared. `deploy.py` implements `deploy.sh` for a kind cluster.
 
+## Retrieval and answer evidence
+
+Both routes search the same index. Each shard filters its live chunks, scores the
+matches and includes ties at the cutoff before ordering by the full key. The
+coordinator merges the local top k lists and keeps the first k entries globally.
+The generator sends every retrieved identity and score in the answer metadata.
+It shortens only the prompt and citations to meet the token budget. A replay
+reuses the stored metadata and checks all returned versions, including uncited ones.
+
 ## Durable state
 
 Containers have no volumes, so everything that must survive is an object in the run's bucket.

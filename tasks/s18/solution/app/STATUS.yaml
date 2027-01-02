@@ -128,6 +128,7 @@ claims:
   p_pass: 0.9
   evidence:
   - codebase/osprey/engine.py
+  - codebase/tests/rank/train.py
   - codebase/osprey/exchange.py
 - req: REQ-S18-MEM-003
   status: done

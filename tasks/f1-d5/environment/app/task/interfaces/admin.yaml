@@ -5,6 +5,31 @@ info:
   version: 1.0.0-dev
   description: admin.md is normative for timing, routing and per-shard binding.
 paths:
+  /admin/v1/put-before:
+    post:
+      description: Apply the receiving node's local deadline before routing one ordinary PUT.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PutBefore'
+      responses:
+        '200':
+          description: Committed write or expired admission
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PutBeforeResult'
+        '400': &deadlineError
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409': *deadlineError
+        '503': *deadlineError
+        '504': *deadlineError
   /admin/v1/shards:
     get:
       responses:
@@ -789,4 +814,32 @@ components:
         snapshot_index: *id001
       required:
       - snapshot_index
+      additionalProperties: false
+    PutBefore:
+      type: object
+      properties:
+        key_b64:
+          type: string
+          contentEncoding: base64
+          minLength: 4
+          maxLength: 1368
+        value_b64:
+          type: string
+          contentEncoding: base64
+          maxLength: 1398104
+        deadline_ns: *id001
+      required: [key_b64, value_b64, deadline_ns]
+      additionalProperties: false
+    PutBeforeResult:
+      type: object
+      properties:
+        status:
+          enum: [OK, EXPIRED]
+        version: *id001
+        wall_ns: *id001
+        monotonic_ns: *id001
+        pid:
+          type: integer
+          minimum: 1
+      required: [status, version, wall_ns, monotonic_ns, pid]
       additionalProperties: false

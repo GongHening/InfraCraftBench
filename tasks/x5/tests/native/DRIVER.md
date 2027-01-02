@@ -18,6 +18,11 @@ side has independent credentials. Paired cases share a private device salt, quot
 offsets. The grader records CPU and disk limits and uses the submission's concurrency on both sides. A reference
 without sufficient capacity for that concurrency is inconclusive.
 
+Each device container runs its daemon and the public result relay for the lifetime of that device. The evaluator
+waits for the daemon's ready file and a successful query of an absent key on the relay socket before starting
+the platforms. Both sockets share the read-only public mount. The capture controls and operation log live in the
+device's private admin directory. Killing a platform leaves its device and the retained results running.
+
 The submission's `build.sh`, `selftest.sh` and `deploy.sh` run once, after the local checks, in `operator_rehearsal.py`
 against the simulated clusters of `operator_host.py` (`environment/app/task/interfaces/deploy.md` section 7.8). In the
 cases the adapter performs the container operations itself.
@@ -39,7 +44,8 @@ timestamps. `case-index.json` holds `family`, `seed`, `started_ns`, `ended_ns`, 
 * `timeline`: `{event, at_ns, region, detail}` for `skew-set`, `wan-throttle-start/end`, `wan-partition-start/end`,
   `loss-start`, `promotion-observed`, `region-blackout-start/end`, `region-isolation-start/end`, `rejoin`, `device-fault-start/end`,
   `worker-stop`, `worker-start`, `release-publish`, `upgrade-start/end`, `quota-quiescent`, and in recovery
-  `platform-kill` (detail `ended_ns`, `started_ns`), `target-fault-start/end`, `witness-loss-start/end`,
+  `platform-kill` (detail `container`, `signal`, `kill_exit`, `exit_code`, `ended_ns`, `started_ns`, and for the held
+  reply `released_ns` and `timed_out`), `target-fault-start/end`, `witness-loss-start/end`,
   `divergence-loss`, `divergence-rejoin`.
 * `writes`: one record per attempt of a mutation: `id`, `http_id`, `writer` (`routed`, `direct-east`, `direct-west`,
   `marker`, `chain`, `alias`, `registry`, `seed`, `probe`, `crash`, `divergence`), `kind` (`put`, `delete`, `alias`,
@@ -65,7 +71,11 @@ timestamps. `case-index.json` holds `family`, `seed`, `started_ns`, `ended_ns`, 
 * `requests`: inference requests `{id, tenant, kind, body, idempotency_key, region_sent, attempt_http_ids, scheduled_ns,
   replay_of, final_status}`. Kinds: `route` (follows the routing documents as in `environment/app/task/interfaces/sdk.md`
   section 4), `stale`, `local`, `missing-version`, `billing`, `replay`, `retry-other`, `quota`, `quota-first`,
-  `quota-second`, `quota-over`, `crash`, `recovery`.
+  `quota-second`, `quota-over`, `crash`, `held-reply`, `recovery`.
+  For `replay`, `replay_of` identifies an earlier successful request to the same region. Bind both requests to
+  the same tenant, explicit key and exact input bytes, and both responses to the original identity, version,
+  serving region and full JSON. The original exchange fixes the device tag and alias observation window
+  (10 s before its send through its response). A new execution, including `retry-other`, uses its own window.
 * `transfer_ticks` records the schedule time, label, planned count, actual sends, unavailable routes, unavailable
   targets and client saturation for each transfer tick. Success rates use request send times. Selection failures
   are reported separately from saturation.
@@ -80,14 +90,20 @@ timestamps. `case-index.json` holds `family`, `seed`, `started_ns`, `ended_ns`, 
   `checkpoints` (`{region, generation, step, attempt_id, first_listed_ns, list_http_id, members}`, with the member bytes
   read from that region by version when the observer first sees the group and again during the handoff and final
   retention checks).
-* `devices` `{uid, region}` and `device_sequences`: every sequence of the daemons' event logs `{tag, device, region,
-  release, adapter, seq_id, opened_ns, closed_ns, tokens: [{token, pos_last, end_ns}], raw}`.
+* `device-ready` records `uid`, `ready_ns` and the daemon and relay process IDs in the device container.
+  `devices` records `uid`, `region` and `rotation`. `device_sequences` records every sequence in the daemon logs
+  as `{tag, device, region, release, adapter, seq_id, opened_ns, closed_ns, tokens: [{token, pos_last, step_id, end_ns}], raw}`.
+  In recovery, `devices` includes `log_status` and an artifact `relay_log` of successful opens and Steps.
+  Sequences include `epoch` and `steps` with `step_id`, `start_ns`, `end_ns` and `pos_last`, including Steps with
+  no sample. The observer joins the sealed Step and entry files with the sequence and token files.
 * `roles`, `network-roles`, `networks` (container and network inspections), `wan-observations` (the proxy's log),
   `docker_commands`, `readiness`, `restart_samples`, `durability_reads`, `listeners`, `pod_logs`, `otlp_exports`
   (`{collector_region, received_ns, body}`).
 * Recovery only: `interrupted_switchovers` (including `caught_up_http_id` for the source status and
   `source_poll_http_id`, `target_poll_http_id` for the two reports after replication catches up),
   `crash_operations` (`{id, kind, attempt_http_ids, ...}`), `crash_replays`,
+  `held_replies` (`{id, device, result, held_http_id, conflict_http_id}`, where `result` includes `held_ns`, `tag`, `epoch`, `seq`,
+  `step_id`, `pos_last` and `token`),
   `crash_reads`; `takeover_replays` (`{http_id, original_http_id}`); `divergent_changes`, `divergence_resolutions`
   (`{name, action, http_id}`), `divergence_inference`.
 * Diagnostics that no predicate reads: `case-events`, `wan-control`, `device-actuation`, `failed_transfers`,
@@ -187,8 +203,16 @@ the offsets of the kills are drawn once per independent run or pair.
   link of the secondary is cut while the primary container gets SIGKILL and starts again three times; then the secondary
   once. Repeat answered mutations, then read both regions. Every live object must have the acknowledged bytes
   and version. Deleted keys must return 404. Each region must list every acknowledged model version
-  exactly once, with the original record. The ledger of tenant beta is read from
-  61 s after the last kill and again after the next takeover.
+  exactly once, with the original record.
+* During the first primary kill, send a separate single-token request for tenant alpha to its local
+  `chat-small@1`. The relay holds the Step reply after retaining its sample. Confirm SIGKILL and exit status 137,
+  then release the reply and restart the same container. The original HTTP exchange must have received no response
+  bytes. Repeat it twice with the original credentials, key, request ID and bytes, then vary the seed under the
+  same key. Check both local replies against the oracle and the sealed sample, and require a definite conflict on
+  changed input. For both tenants match opens and Steps to the relay log and reject new work in a region after a
+  complete execution there. An unfinished prefix may be retried. Read usage, balance and quota in both regions
+  61 s after the last kill and again after the next takeover. Alpha has just one charge until the later registry
+  probes. Beta's totals come from the ordinary crash requests.
 * Target without a device. `FAULT_HANG` on both devices of the secondary; a switchover is requested 31 s later
   (`switchover_probes` name `unhealthy-target`). After `ClearFault` the region has to serve again.
 * Primary without witness. Another 12 MiB object is on its way at 1 MB/s when only the witness link of the primary is cut.

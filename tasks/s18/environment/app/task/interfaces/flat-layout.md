@@ -80,9 +80,9 @@ elements: 369, 277 and 185 blocks times 65536 for W = 3, 4, 6 at k = 20.
 For each step s the reduced gradient of block b is the IEEE binary32 fold
 `G_b = (((g_0,b + g_1,b) + g_2,b) + ... ) + g_11,b` of the per-slot gradients
 in slot order (workload.md). Every block of an active group is then updated by
-exactly one call `optim_math.adamw_block(param_b, G_b, exp_avg_b, exp_avg_sq_b,
+exactly one call `update(b, param_b, G_b, exp_avg_b, exp_avg_sq_b,
 group=g, lr=group_lr(g, s, max_steps), step=t_g)` on four contiguous float32
-tensors of 65536 elements, where `t_g` is the group's update counter after
+tensors of 65536 elements through the callback in engine.md, where `t_g` is the group's update counter after
 incrementing it for this step. A group is active at step s when
 `optim_math.group_active(g, s, memory_warmup_steps)`; an inactive group's blocks,
 moments and counter are untouched. Counters are part of the checkpointed state:
@@ -90,5 +90,6 @@ moments and counter are untouched. Counters are part of the checkpointed state:
 updates applied so far. They are restored as stored, never derived from the step.
 
 Padding elements start as +0.0 in parameters and moments and remain +0.0 under
-this update. The evaluator compares parameters, moments and losses bitwise; any
-implementation producing identical values is conforming.
+this update. The evaluator compares parameters, moments, reduced gradients
+and losses bitwise. Slot assignment, communication and buffer organization
+are up to the platform within the ownership and storage rules.

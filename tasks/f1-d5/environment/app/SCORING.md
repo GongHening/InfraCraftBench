@@ -7,11 +7,11 @@ This task has no separate performance points: the latency and throughput limits
 belong to a functional check. Checks of SHOULD requirements are diagnostic: they are
 reported and carry no points.
 
-PASS means every asserted predicate was observed; FAIL means a counterexample,
-contract violation, missing required submission artifact or missing observation.
-A test that does not pass earns nothing, whatever the reason: a wrong result, a
-failed build, a timeout, or behavior that was not observed. The other tests keep
-their points. A diagnostic check never changes the result of a scored one.
+PASS requires evidence for every asserted condition. Counterexamples,
+contract violations and missing submission artifacts cause FAIL. Missing
+evaluator observations, including inconclusive application clock evidence,
+are recorded as INCONCLUSIVE by the native grader. Only a PASS can earn
+points. A diagnostic check never changes the result of a scored one.
 
 A submission tree must not contain symbolic links that leave it, dangling links, sockets, or device files; such a tree scores 0.
 

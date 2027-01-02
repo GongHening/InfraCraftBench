@@ -433,24 +433,18 @@ class Client:
         self._call("close_seqs", self.lib.sa_close_seqs, arr, len(arr) if arr else 0, ctypes.byref(closed), ctypes.byref(unknown))
         return closed.value, unknown.value
 
-    def step(self, seq, flags, pos, n_in, keep, n_append, in_tokens, append_blocks, *, token_output=None):
-        """Run one Step, optionally writing the token array directly into (writable_buffer, byte_offset)."""
+    def step(self, seq, flags, pos, n_in, keep, n_append, in_tokens, append_blocks):
+        """One Step; the six columns of per-entry values have as many items as seq. Returns (tokens, step_id, t_step_ns, epoch)."""
         n = len(seq)
         for name, col in (("flags", flags), ("pos", pos), ("n_in", n_in), ("keep", keep), ("n_append", n_append)):
             if len(col) != n:
                 raise ValueError("%s has %d items, seq has %d" % (name, len(col), n))
         cols = [_array(u64, seq)] + [_array(u32, c) for c in (flags, pos, n_in, keep, n_append, in_tokens, append_blocks)]
         step_in = sa_step_in(ctypes.sizeof(sa_step_in), n, *cols, len(in_tokens), len(append_blocks))
-        array = u32 * max(n, 1)
-        tokens = array() if token_output is None else array.from_buffer(*token_output)
-        # Keep the array alive just for this call. A traceback retaining 'out'
-        # must not keep a buffer export alive after a failed Step.
-        out = sa_step_out(ctypes.sizeof(sa_step_out), n, ctypes.cast(ctypes.addressof(tokens), ctypes.POINTER(u32)))
-        try:
-            self._call("step", self.lib.sa_step, ctypes.byref(step_in), ctypes.byref(out))
-            return list(tokens[:n]), out.step_id, out.t_step_ns, out.epoch
-        finally:
-            del tokens
+        tokens = (u32 * max(n, 1))()
+        out = sa_step_out(ctypes.sizeof(sa_step_out), n, ctypes.cast(tokens, ctypes.POINTER(u32)))
+        self._call("step", self.lib.sa_step, ctypes.byref(step_in), ctypes.byref(out))
+        return list(tokens[:n]), out.step_id, out.t_step_ns, out.epoch
 
     def stats(self):
         out = sa_device_stats()

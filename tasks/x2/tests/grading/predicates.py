@@ -12,8 +12,9 @@ import math
 import random
 import re
 
-from common import MS, NS, Incomplete, InfraError, Violation, decimal, need, require
-from retrieval import Context, answer_check, stream_shape
+import answer_quality
+from common import HERE, MS, NS, Incomplete, InfraError, Violation, decimal, load_json, need, require
+from retrieval import Context, answer_check, same_response, stream_shape, within_retention
 from world import REQUIRED, World
 
 MARKER = re.compile(rb"QX2-[0-9a-f]{24}")
@@ -421,25 +422,24 @@ def citations(rt, c):
         problem = error_problem(final(c, op), 400, "PROMPT_TOO_LONG", True)
         require(problem is None, problem or "")
         require(not sequences.get(op.request_id), "%s: device work for a prompt over budget" % op.id)
-    # Answers allow k <= 8. The published recall@10 threshold is inapplicable.
-    # Small, quiescent filters must return the entire independently reconstructed set.
-    recall = {}
-    for tenant in ("alpha", "beta"):
-        rows = [a for a, _ in checked if a.tenant == tenant and a.recall is not None
-                and a.x.header("idempotent-replay") != "true"]
-        small = [a for a in rows if a.filter and not a.allowed_present and 0 < a.required_count <= a.k]
-        require(small and all(a.recall == 1 for a in small), f"{tenant}: missing filtered answer evidence")
-        recall[tenant] = {str(k): mean([a.recall for a in rows if a.k == k]) for k in sorted({a.k for a in rows})}
+    recall = answer_quality.evidence(c, ops_of(c, "template"), checked, rt.config)
     return {"answers": len(checked), "too_long": len(long_probes), "answer_recall_at_k": recall}
 
 
 def templates(rt, c):
     checked = _answer_problems(rt, c, "template")
-    kinds = {op.purpose for op in ops_of(c, "template")}
-    need({"template:rag-v1", "template:rag-v2", "template:default-v1", "template:default-v2"} <= kinds,
+    scheduled = ops_of(c, "template")
+    required = {"template:rag-v1", "template:rag-v2", "template:default-v1", "template:default-v2"}
+    need(required <= {op.purpose for op in scheduled},
          "template probes must cover pinned and default templates of both versions")
-    need(len(checked) >= 20, "too few template answers")
-    bad = [p for _, problems in checked for p in problems if p[0] in ("template", "oracle")]
+    good = set()
+    for a, _ in checked:
+        require(answer_quality.completed(a.x), f"{a.x.id} incomplete template answer")
+        if a.x.header("idempotent-replay") != "true":
+            good.add(a.x.id)
+    kinds = [op.purpose for op in scheduled if op.purpose != "template:replay" and final(c, op).id in good]
+    require(len(kinds) >= 20 and required <= set(kinds), "too few completed pinned or default template answers")
+    bad = [p for _, problems in checked for p in problems if p[0] in ("template", "oracle", "stream", "shape")]
     require(not bad, "; ".join(p[1] for p in bad[:5]))
     return {"answers": len(checked)}
 
@@ -460,6 +460,44 @@ def check_promptness(c, sequences):
     require(sum(early) >= .75 * len(early), "%d of %d streams arrived only after the whole answer had been generated"
             % (len(early) - sum(early), len(early)))
     return len(early)
+
+
+def check_answer_replays(c, config=None):
+    """Compare JSON or SSE bodies only when the replay obligation is observable."""
+    if config is None:
+        config = load_json(HERE / "config.json")
+    originals = {}
+    repeats = []
+    for op in ops_of(c, "template"):
+        key = op.tenant, op.key
+        x = final(c, op)
+        if op.purpose == "template:replay":
+            repeats.append((key, x))
+        else:
+            need(key not in originals, "ambiguous original answer for replay")
+            originals[key] = x
+    need(len(repeats) == len({key for key, _ in repeats}) == answer_quality.REPLAYS,
+         "missing distinct scheduled answer replays")
+
+    outside = []
+    for key, x in repeats:
+        original = originals.get(key)
+        need(original and original.endpoint != x.endpoint
+             and original.tenant == x.tenant == key[0] and original.req_bytes == x.req_bytes
+             and original.req_header("idempotency-key") == x.req_header("idempotency-key") == key[1],
+             "missing matching cross-gateway answer request")
+        require(answer_quality.completed(original) and original.header("idempotent-replay") != "true",
+                f"{original.id} missing or unsuccessful original answer")
+        if not within_retention(original, x, config):
+            outside.append(x.id)
+            continue
+        require(answer_quality.completed(x) and x.header("idempotent-replay") == "true"
+                and original.is_stream == x.is_stream and same_response(original, x),
+                f"{x.id} missing or inconsistent answer replay")
+    # A late probe cannot establish a violation or corroborate a pass. Check all
+    # in-window pairs first so a real counterexample still takes precedence.
+    need(not outside, f"scheduled answer replays outside key retention: {outside}")
+    return len(repeats)
 
 
 def streaming_and_tags(rt, c):
@@ -484,15 +522,16 @@ def streaming_and_tags(rt, c):
             if x.header("idempotent-replay") == "true":
                 require(not any(x.start <= s["opened_ns"] <= x.end for s in tagged), "%s: replay opened a device sequence" % x.id)
         for x, sequence in zip(sorted(runs, key=lambda y: y.start), sorted(tagged, key=lambda s: s["opened_ns"])):
+            require(answer_quality.completed(x), f"{x.id} incomplete answer execution")
             usage = (x.obj().get("usage") if not x.is_stream else x.events()[-1][1].get("usage")) or {}
             require(sequence.get("completed") and sequence.get("tokens") == usage.get("completion_tokens"),
                     "%s: device sequence tokens differ from usage" % x.id)
             require(sequence.get("model") == model, "%s: device model %r" % (x.id, sequence.get("model")))
-        executed += 1
+        executed += len(runs)
     need(executed >= 100, "too few executed answers")
-    replays = sum(1 for x in c.exchanges if x.route == "answer" and x.header("idempotent-replay") == "true")
-    need(replays >= 10, "too few answer replays")
-    return {"streams": streams, "answers": executed, "replays": replays, "long_streams": check_promptness(c, sequences)}
+    long_streams = check_promptness(c, sequences)
+    return {"streams": streams, "answers": executed, "replays": check_answer_replays(c, rt.config),
+            "long_streams": long_streams}
 
 
 # ----------------------------------------------------------------------------------------------

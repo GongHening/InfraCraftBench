@@ -30,6 +30,7 @@ import (
 	"kvref/internal/engine"
 	"kvref/internal/raft"
 	"kvref/internal/raftlog"
+	"kvref/support/wallclock"
 )
 
 // NodeInfo is one node of the inventory and its service addresses.
@@ -362,7 +363,7 @@ func Open(cfg Config) (*Node, error) {
 	n.applyHanded = commit
 	n.r = raft.New(raft.Options{
 		ID: cfg.Self, Peers: peers, ElectionTicks: electionTicks, HeartbeatTicks: heartbeatTicks,
-		MaxMsgBytes: 512 << 10, MaxInflight: 64, LeavingTicks: 1000, Seed: uint64(time.Now().UnixNano()),
+		MaxMsgBytes: 512 << 10, MaxInflight: 64, LeavingTicks: 1000, Seed: uint64(wallclock.UnixNano()),
 		CacheBytes: cmp.Or(cfg.CacheBytes, cacheBytes), FetchBytes: cmp.Or(cfg.FetchBytes, fetchBytes),
 	}, raft.Restored{
 		Hard: hard, SnapIndex: S, SnapTerm: T, First: first, Last: last, Terms: terms, Tail: tail,

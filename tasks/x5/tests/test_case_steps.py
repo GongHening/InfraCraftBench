@@ -27,7 +27,14 @@ STATUS = {"epoch": "1", "role": "primary", "replication": {
 # The parts of the recovery case. test_recovery.py has the checks of what they do and record.
 PARTS = {name: lambda recovery: None for name in ("settle", "interrupted_switchover", "unhealthy_target", "ledger",
                                                   "witness_loss", "registry_divergence")}
-PARTS["crash"] = lambda recovery: recovery.case.step("crash-inference", lambda: None)
+
+
+def simulated_crash(recovery):
+    for name in ("crash-inference", "held-reply"):
+        recovery.case.step(name, lambda: None)
+
+
+PARTS["crash"] = simulated_crash
 
 
 class Clock:

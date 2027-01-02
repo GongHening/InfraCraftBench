@@ -150,8 +150,8 @@ class Ledger:
             budgets[event["to"]] += event["tokens"]
         usage = self.totals(tenant)
         result = {}
+        reserved = sum(amount for (name, _), (amount, _) in self.reserved.items() if name == tenant)
         for region in REGIONS:
-            reserved = sum(amount for (name, _), amount in self.reserved.items() if name == tenant)
             result[region] = {"limit_tokens": budgets[region], "used_tokens": sum(usage[region][1:]),
                               "reserved_tokens": reserved if region == self.region else 0}
         return result
@@ -193,7 +193,7 @@ class Ledger:
             return data["body"]
         return None
 
-    def reserve(self, tenant, unit, fingerprint, amount):
+    def reserve(self, tenant, unit, fingerprint, amount, owner):
         for retry in (True, False):
             with self.journal.lock:
                 replay = self.replay(tenant, unit, fingerprint)
@@ -202,7 +202,7 @@ class Ledger:
                 if (tenant, unit) in self.reserved:
                     raise APIError("CONFLICT", retry_after_ms=200)    # the original is still being served
                 if self.available(tenant) >= amount:
-                    self.reserved[(tenant, unit)] = amount
+                    self.reserved[(tenant, unit)] = amount, owner
                     return None
             if retry:
                 try:
@@ -212,13 +212,23 @@ class Ledger:
         raise APIError("QUOTA_EXCEEDED")
 
     def complete(self, tenant, unit, fingerprint, body):
-        with self.journal.transaction():
-            self.add(tenant, unit, "execution", {"fingerprint": fingerprint, "body": body})
+        with self.journal.lock:
+            with self.journal.transaction():
+                existing = self.replay(tenant, unit, fingerprint)
+                if existing is None:
+                    self.add(tenant, unit, "execution", {"fingerprint": fingerprint, "body": body})
+                elif existing != body:
+                    raise APIError("CONFLICT")
+            # Never give up the reservation on a rolled-back commit.
             self.reserved.pop((tenant, unit), None)
 
-    def abort(self, tenant, unit):
+    def abort(self, tenant, unit, owner):
         with self.journal.lock:
-            self.reserved.pop((tenant, unit), None)
+            # A failed handler may finish after recovery has discarded a
+            # prefix and admitted another attempt of the same unit.
+            reservation = self.reserved.get((tenant, unit))
+            if reservation is not None and reservation[1] is owner:
+                del self.reserved[tenant, unit]
 
     def get(self, tenant, path):
         with self.journal.lock:

@@ -35,7 +35,8 @@ class Replicas:
 
     INTERVAL = .5       # seconds between two looks at an idle replica
     HEDGE = .03         # seconds after which a second replica is searched as well
-    PATIENCE = .65      # seconds that a replica gets for one search
+    PATIENCE = 2.0      # seconds per replica when the client sets no deadline
+    DEADLINE_PATIENCE = .65  # retain the shorter RPC bound for requests with a deadline
 
     def __init__(self, settings, state, telemetry):
         self.state, self.telemetry, self.token = state, telemetry, settings["credentials"]["internal"]
@@ -157,6 +158,8 @@ class Replicas:
 
         Each shard is searched on one replica, and on another one as well if the first fails or takes long."""
         tenant, heads = req["tenant"], self.state.heads(req["tenant"])
+        deadline = req.get("deadline")
+        per_replica = self.DEADLINE_PATIENCE if deadline else self.PATIENCE
         candidates = [self.preference(shard, model) for shard in range(len(self.shards))]
         running, found, silent = {}, {}, set()
 
@@ -165,12 +168,12 @@ class Replicas:
             if replica:
                 request = dict(shard=shard, tenant=tenant, position=heads[shard], model=model, vector=vector, k=k,
                                filter=req["body"].get("filter", {}), cut=cut and cut[shard])
-                running[self.pool.submit(self.ask, replica, request, req["trace"], generation)] = shard
+                running[self.pool.submit(self.ask, replica, request, req["trace"], generation, per_replica)] = shard
 
-        patience = 2 * self.PATIENCE
-        if req["deadline"]:
+        patience = 2 * per_replica
+        if deadline:
             # Taken before the clock below, so that a search that gives up at the deadline does not end before it.
-            patience = min(patience, max(0, req["deadline"] - now_ms()) / 1000)
+            patience = min(patience, max(0, deadline - now_ms()) / 1000)
         began = time.monotonic()
         until = began + patience
         for shard in range(len(self.shards)):
@@ -194,7 +197,7 @@ class Replicas:
                 for shard in range(len(self.shards)):
                     if shard not in found:
                         start(shard)
-        if req["deadline"] and now_ms() >= req["deadline"]:
+        if deadline and now_ms() >= deadline:
             raise Error("DEADLINE_EXCEEDED")
         missing = [shard for shard in range(len(self.shards)) if shard not in found]
         if silent.union(running.values()).intersection(missing):
@@ -207,12 +210,12 @@ class Replicas:
         rows.sort(key=lambda row: (-int(row["score"]), row["collection"], row["chunk_id"]))
         return [dict(row, rank=rank) for rank, row in enumerate(rows[:k], 1)], missing
 
-    def ask(self, replica, request, trace, generation):
+    def ask(self, replica, request, trace, generation, timeout):
         began = time.time_ns()
         with self.state.changed:
             replica.searches += 1
         try:
-            return internal(replica.host, "search", self.token, request, timeout=self.PATIENCE)
+            return internal(replica.host, "search", self.token, request, timeout=timeout)
         finally:
             with self.state.changed:
                 replica.searches -= 1

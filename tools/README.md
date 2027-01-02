@@ -18,7 +18,8 @@ python3 tasks/f3-d3/tests/throughput.py --submission /srv/cb-inputs/f3-d3 --out 
 
 Run `bash tools/check-offline` in the root of a Linux checkout. The [offline checks](../.github/workflows/offline.yml) of pull requests use the same entry point. The full checks need Python 3.11 or later, PyYAML, jsonschema 4 with support for Draft 2020-12, Bash and a C compiler. They build no images and run no real submissions. If you already have verified simulator libraries, you can set `SIMACCEL_LIB` and `SIMTOK_LIB` before the run to the absolute paths of `libsimaccel.so` and `libsimtok.so` to also run the search tests of the F2-D2 reference implementation.
 
-The script copies the checkout into a temporary directory, runs the [framework checks](../tests/),
+The script copies the checkout into a temporary directory, runs the [framework checks](../tests/) and the
+[device replay tests](../infrastructure/simaccel/client/tests/),
 assembles task-specific F2 and S11 sources and discovers each task's unit tests in its own Python process.
 Each task can use its own module names and import paths.
 

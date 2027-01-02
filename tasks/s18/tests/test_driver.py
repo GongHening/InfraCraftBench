@@ -254,12 +254,48 @@ class PublicPlanTest(unittest.TestCase):
         for kind, case in cases.items():
             with self.subTest(case=kind):
                 self.assertEqual(described[kind]["job"], case["spec"])
+                if kind == "large_state":
+                    self.assertEqual(described[kind]["watchdog_seconds"], schedule.LARGE_WATCHDOG)
+                    self.assertEqual(schedule.stop_before(case["spec"]), 7)
+                    self.assertEqual(schedule.stop_before(dict(case["spec"], world_size=4)), 0)
+                else:
+                    self.assertEqual(schedule.stop_before(case["spec"]), 0)
                 self.assertEqual(generated[kind]["job"], case["spec"])
                 # The second resize of resize_inflight has to be refused.
                 accepted = [row for row in described[kind].get("actions", []) if "expected" not in row]
                 for actions in (accepted, generated[kind]["actions"]):
                     self.assertEqual([row["world_size"] for row in actions],
                                      [change.world for change in case.get("resize", [])])
+
+    def test_memory_timestamps_bracket_all_workers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cgroup = Path(tmp)
+            for key, value in (("current", "12"), ("peak", "13"), ("max", "42"), ("events", "oom_kill 0")):
+                (cgroup / ("memory." + key)).write_text(value)
+            with patch.object(driver.time, "monotonic_ns", side_effect=[20, 90]):
+                sample = driver.memory(SimpleNamespace(nodes=cluster.NODES, cg=lambda _: cgroup))
+        self.assertEqual((sample["read_from_ns"], sample["at_ns"]), (20, 90))
+        self.assertEqual(set(sample["nodes"]), set(cluster.NODES))
+        self.assertTrue(all(row["current"] == 12 for row in sample["nodes"].values()))
+
+    def test_stop_boundary_waits_for_an_actual_request(self):
+        workload = runpy.run_path(str(HERE / "grading/oracle_workload/audit.py"))
+        poll = workload["poll_stop"]
+        spec = schedule.cases(SEED)["large_state"]["spec"]
+        client, server = socket.socketpair()
+        with client, server:
+            server.sendall(bytes([schedule.stop_before(spec)]))
+            limit = workload["Audit"].stop_before(SimpleNamespace(socket=client))
+            self.assertEqual(limit, 7)
+            server.shutdown(socket.SHUT_WR)
+            with self.assertRaises(RuntimeError):
+                workload["Audit"].stop_before(SimpleNamespace(socket=client))
+        for step, boundary, decisions, expect in ((6, limit, [False], False), (6, limit, [True], True),
+                                                   (7, 0, [False], False), (7, limit, [False, False, True], True)):
+            with self.subTest(step=step), patch("time.sleep") as pause:
+                replies = iter(decisions)
+                self.assertIs(poll(SimpleNamespace(should_stop=lambda: next(replies)), step, boundary), expect)
+                self.assertEqual(pause.call_count, len(decisions) - 1)
 
 
 class DaemonTest(unittest.TestCase):

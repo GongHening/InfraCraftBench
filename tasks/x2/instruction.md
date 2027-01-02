@@ -10,6 +10,14 @@ kind deployment that survives faults and rolling upgrades. The base repository c
 contracts, the immutable library and workload generator, raw clients, SDK testee skeletons and a
 deployment skeleton. The platform itself does not exist yet; that is the task.
 
+## Answer evidence
+
+When visibility is settled, fill every position up to k or the number of matching chunks,
+whichever is smaller. This applies to complete retrievals and to the full ranked list of
+each answer. Only the citations and prompt may use a shorter prefix. Ordinary answers have
+their own recall@k requirements for k from 1 through 8. See `task/interfaces/index.md` section 6 for the
+samples and `task/spec.md` section 11 for the thresholds.
+
 ## Historical evidence views
 
 Support explicit `view: "new"` and follow-up tokens on both retrieve and answer, including

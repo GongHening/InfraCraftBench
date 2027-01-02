@@ -24,6 +24,8 @@ the build and 95 seconds per `deploy.sh` invocation. It polls readiness up to
 
 `task/interfaces/deploy.md` lists the ports, the `--bind ADDRESS` option of the
 `storage` service, the build environment and the inventories used for grading.
+Use its application clock for realtime reads on each node. Implement the
+deadline-based write in `task/interfaces/admin.md` in the same key space as KVP.
 `task/spec.md` ("Durability and file layout") lists the file names and durability
 calls that fault injection relies on.
 

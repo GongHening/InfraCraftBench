@@ -283,12 +283,13 @@
   {
     "id": "X2-IDX-001",
     "requirements": [
-      "REQ-X2-IDX-001"
+      "REQ-X2-IDX-001",
+      "REQ-X2-IDX-003"
     ],
     "gate": true,
     "description": "Unfiltered recall@10 per tenant including the scale tenant.",
     "procedure": "Compute the exact top-10 over the visible corpus for every unfiltered quality query of alpha, beta, gamma and scale.",
-    "expected": "Mean recall@10 >= 0.95 per tenant with at least 24 queries each.",
+    "expected": "Mean recall@10 >= 0.95 per tenant with at least 24 queries each. Complete responses without matching allowed versions must contain min(10, matching required chunks) ordered, distinct results.",
     "seeds": [
       5
     ],
@@ -305,7 +306,7 @@
     "gate": true,
     "description": "Filtered recall, result counts and ranking order.",
     "procedure": "Compute the exact top-10 among matching visible chunks for every filtered query; check counts, filter compliance, ordering, duplicates and ranks of every response. Use 24 probes per tenant matching 0.1% to 50% of the visible chunks and check six empty controls separately.",
-    "expected": "Mean filtered recall@10 >= 0.95 per tenant with at least 24 in-band queries each, exact counts when matches <= k (at least 5 nonempty such queries), no filter violation, correct order.",
+    "expected": "Mean filtered recall@10 >= 0.95 per tenant with at least 24 in-band queries each. Require min(10, matching visible chunks) ordered, distinct results on the quiescent corpus, including at least five nonempty small sets. Every result must satisfy the filter.",
     "seeds": [
       5
     ],
@@ -648,12 +649,13 @@
     "id": "X2-GEN-002",
     "requirements": [
       "REQ-X2-GEN-002",
-      "REQ-X2-GEN-003"
+      "REQ-X2-GEN-003",
+      "REQ-X2-IDX-003"
     ],
     "gate": true,
-    "description": "Citation identity, offsets, prefix rule and prompt budget.",
-    "procedure": "Check each citation against the reference chunk and the response's retrieval list; recompute the largest fitting prefix with simtok; send over-long questions. Measure evidence recall per tenant and k. Include small quiescent filters for both tenants.",
-    "expected": "Citations exact and equal to the fitting prefix; PROMPT_TOO_LONG before device work and charge. All matches must be returned for quiescent filters with at most k matches.",
+    "description": "Full answer evidence, recall@k, citation identity, offsets and prompt budget.",
+    "procedure": "Independently rank visible matches for each answer. For alpha and beta separately sample 12 distinct large-set questions at each k from 1 through 8 in each filter class. Check 12 additional empty, smaller and equal-size controls. Exclude replays and long streams from the means. Recompute the fitting prefix with simtok and send over-long questions.",
+    "expected": "All 396 original answers complete successfully in the requested format, including a final done event for SSE. Require min(k, matches) before prompt truncation, exact controls, mean recall >= 0.90 per tenant and filter class, and >= 0.75 at each k within each group. Require exact fitting citations and PROMPT_TOO_LONG before device work or charge.",
     "seeds": [
       5
     ],
@@ -668,8 +670,8 @@
     ],
     "gate": true,
     "description": "Prompt template resolution and caching.",
-    "procedure": "Ask identical questions with rag-v1, rag-v2 and the tenant default, also as consecutive repeats.",
-    "expected": "template_version and header equal the resolved template and the oracle matches that template for every answer (at least 20).",
+    "procedure": "Ask paired control questions with different resolved templates and cover pinned and tenant-default templates in both JSON and SSE. Include cross-gateway replays.",
+    "expected": "At least 20 completed first answers covering both pinned and both default templates. For every answer, template_version and header equal the resolved template and the oracle matches that template.",
     "seeds": [
       5
     ],
@@ -681,12 +683,13 @@
     "id": "X2-GEN-004",
     "requirements": [
       "REQ-X2-GEN-005",
-      "REQ-X2-GEN-006"
+      "REQ-X2-GEN-006",
+      "REQ-X2-API-002"
     ],
     "gate": true,
     "description": "SSE answer contract and device request tags.",
-    "procedure": "Parse streamed answers and correlate every answer and replay with the SimAccel event log by request tag. Send 8 streaming answers with 128 tokens and compare the arrival of their events with the production times of the tokens.",
-    "expected": "Event order and content exact; one completed device sequence per executed answer with matching token count; none for replays. At least 75% of the answers with 32 tokens or more deliver their middle token before the device has produced the last one.",
+    "procedure": "Each worker immediately repeats its selected answers through the other gateway. Verify all 12 repeats start within key retention from original completion. Parse streamed answers and correlate every answer and replay with the SimAccel event log by request tag. Send 8 streaming answers with 128 tokens and compare the arrival of their events with the production times of the tokens.",
+    "expected": "Event order and content exact. Require one completed device sequence per executed answer with matching token count. All 12 repeats must succeed with the original JSON or SSE events and the replay header, without device work. At least 75% of the answers with 32 tokens or more deliver their middle token before the device has produced the last one.",
     "seeds": [
       5
     ],

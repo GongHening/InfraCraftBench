@@ -27,6 +27,30 @@ applicable measurements meet its threshold.
   salt, an independent billing model, visibility classes on the evaluator's clock, and
   percentile and ratio statistics with stated minimum sample sizes.
 
+## Ordinary answer evidence
+
+X2-GEN-002 checks the full list before the prompt budget is applied. For the sample
+definition see [index.md section 6](task/interfaces/index.md#6-retrieval-quality-and-result-rules)
+and for the thresholds see [REQ-X2-GEN-002](task/spec.md#11-requirements).
+An answer returning only three chunks when eight qualify for k = 8 fails even if only three
+fit the prompt. A full eight with those same three citations can pass.
+
+The two recall bounds serve different purposes. With 12 questions at k = 1, one miss
+changes the mean by 1/12, so applying the standalone 0.95 cutoff at each k would demand
+12 perfect first hits. The per-k floor allows up to three misses at k = 1 and requires at
+least 9 × k hits out of 12 × k at each k. The group bound separately limits the average
+loss across 96 questions to 10%. Equal question weights prevent longer result lists from
+outweighing shorter ones. These are acceptance criteria on a fixed synthetic sample.
+They do not estimate the recall of a production deployment.
+
+The public examples in `tests/test_workload.py` cover successful completion,
+exact counts and both recall boundaries. The evaluator also checks prompt construction,
+both templates and 12 cross-gateway replays. Four workers send the requests. Each
+selected first answer is immediately followed by its replay on the same worker,
+within the key retention period of [api.md section 7](task/interfaces/api.md#7-idempotency).
+Each replay must return the same JSON or SSE events with the replay header and
+open no additional device sequence.
+
 ## Historical evidence gates
 
 WL-X2-VIEWS spans the online rebuild. X2-VIEW-001 checks historical membership,
